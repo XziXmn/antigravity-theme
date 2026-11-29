@@ -37,6 +37,7 @@ import { createJudge, createRecoverer } from './recover.mjs';
 import {
   SAFE_DELIVERABLE_DIRECTIVE,
   buildGeminiSse,
+  ensureThoughtSignatures,
   extractSseText,
   extractTrajectoryId,
   injectProxySystemMessage,
@@ -52,6 +53,23 @@ import {
 } from './purify.mjs';
 import { buildDynamicSeat } from './sessions.mjs';
 import { buildSubagentRoutingPrompt, resolveSubagentTargetModel } from './subagent-routing.mjs';
+import {
+  MAGPIE_DEFAULT_AGENT_KEY,
+  injectMagpieModelsIntoAvailableModels,
+  isMagpieModelId,
+  normalizeMagpieConfig,
+  resolveMagpieRouteForRequest
+} from './magpie-client.mjs';
+import {
+  callMagpieCountTokens,
+  invokeMagpieWithQueue,
+  mergeSchemaStats
+} from './magpie-bridge.mjs';
+import {
+  detectPlanExecuteTurnRole,
+  isQuotaOrRetryableStatus,
+  resolveNativeExecutionModel
+} from './plan-execute.mjs';
 import {
   createFlowCompactor,
   estimatePayloadTokens,
@@ -232,6 +250,10 @@ export function createFlowProxyServer({
   getConfig = () => normalizeFlowConfig({}),
   getSystemPrompt = () => null,
   getSubagentRouting = () => null,
+  getMagpieConfig = () => null,
+  getMagpieApiKey = () => '',
+  getMagpieBridge = () => null,
+  magpieFetchImpl = globalThis.fetch,
   getActiveMainSessions = () => [],
   resolveCascadeId = (id) => id,
   getContextWindow = () => 0,
@@ -422,6 +444,85 @@ export function createFlowProxyServer({
       }
     }
     return await relayHttp1({ upstreamUrl: u, method: 'POST', reqPath, headers, bodyBuf, timeoutMs });
+  }
+
+  /**
+   * Forwards one attempt to the native upstream and reports whether the response was committed to
+   * the client.
+   *
+   * A refusal (`refuseStatuses` says the status is a quota/service failure) is NOT written to the
+   * client: the caller then advances to the next execution hop. The upstream body is drained and
+   * discarded so the socket can be reused. Once a 200 arrives we stream it through untouched —
+   * from that point the answer belongs to the client and no failover is possible.
+   */
+  function forwardNativeOnce(req, res, bodyBuf, upstream, reqPath, { stripContentEncoding = false, refuseStatuses = null } = {}) {
+    const u = new URL(upstream);
+    const mod = u.protocol === 'http:' ? http : https;
+    const defaultAgent = u.protocol === 'http:' ? httpAgent : httpsAgent;
+    const fwdHeaders = cleanForwardHeaders(req.headers, u.host, bodyBuf.length, { stripContentEncoding });
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let preq = null;
+      const onClientClose = () => {
+        if (!res.writableEnded && preq) {
+          try {
+            preq.destroy();
+          } catch {}
+        }
+        done({ forwarded: false, status: 0, aborted: true });
+      };
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        res.off('close', onClientClose);
+        resolve(value);
+      };
+      res.once('close', onClientClose);
+
+      preq = mod.request(
+        {
+          protocol: u.protocol,
+          hostname: u.hostname,
+          port: u.port || (u.protocol === 'http:' ? 80 : 443),
+          method: req.method,
+          path: reqPath,
+          agent: defaultAgent,
+          headers: fwdHeaders,
+          timeout: 600_000
+        },
+        (pres) => {
+          const code = pres.statusCode || 502;
+          const refuse = typeof refuseStatuses === 'function' && refuseStatuses(code);
+          if (refuse) {
+            // Drain so the connection returns to the pool, then report "not forwarded".
+            pres.on('data', () => {});
+            pres.on('end', () => done({ forwarded: false, status: code }));
+            pres.on('error', () => done({ forwarded: false, status: code }));
+            return;
+          }
+          if (!res.headersSent) res.writeHead(code, pres.headers);
+          pres.on('error', () => {
+            if (!res.writableEnded && !res.destroyed) {
+              try {
+                res.end();
+              } catch {}
+            }
+            done({ forwarded: true, status: code });
+          });
+          pres.on('end', () => done({ forwarded: true, status: code }));
+          pres.pipe(res);
+        }
+      );
+
+      preq.on('timeout', () => {
+        try {
+          preq.destroy(Object.assign(new Error('native executor timeout'), { code: 'ETIMEDOUT' }));
+        } catch {}
+      });
+      preq.on('error', () => done({ forwarded: false, status: 0 }));
+      preq.end(bodyBuf);
+    });
   }
 
   function pipePassThrough(
@@ -848,6 +949,27 @@ export function createFlowProxyServer({
     }
   }
 
+  function sendProxyError(res, isStreamReq, errMsg, modelName = '') {
+    if (!res || res.destroyed || res.writableEnded) return;
+    if (isStreamReq) {
+      sendSseResult(res, buildGeminiSse(errMsg, { finishReason: 'STOP', model: modelName }), 200);
+      return;
+    }
+    const outBuf = Buffer.from(
+      JSON.stringify({
+        response: { candidates: [{ content: { role: 'model', parts: [{ text: errMsg }] }, finishReason: 'STOP' }] }
+      }),
+      'utf8'
+    );
+    if (!res.headersSent) {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(outBuf.length)
+      });
+    }
+    res.end(outBuf);
+  }
+
   function runWithSseKeepalive(res, { isSse = true, hasContentLength = false, headerDelayMs = 0 } = {}, taskFn) {
     if (!res || res.destroyed || res.writableEnded || !isSse || hasContentLength) {
       return Promise.resolve().then(taskFn);
@@ -975,11 +1097,18 @@ export function createFlowProxyServer({
       return;
     }
 
-    if (isInternalUtilityRequest(origPayload) && !(flowCfg.compactEnabled && isNativeCompactionRequest(origPayload))) {
+    const rawIncomingModel = String(origPayload?.model || origPayload?.request?.model || '').trim();
+    const isDirectExternalIncoming = isMagpieModelId(rawIncomingModel);
+
+    if (
+      !isDirectExternalIncoming &&
+      isInternalUtilityRequest(origPayload) &&
+      !(flowCfg.compactEnabled && isNativeCompactionRequest(origPayload))
+    ) {
       pushDiag({
         bytes: bodyBuf.length,
         encoding: bodyEncoding,
-        model: String(origPayload?.model || origPayload?.request?.model || ''),
+        model: rawIncomingModel,
         bypass: 'internal-utility'
       });
       pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
@@ -1124,6 +1253,488 @@ export function createFlowProxyServer({
     const fallbackPromptTokens =
       flowCfg.compactEnabled && canTrackCompaction ? estimatePayloadTokens(workingPayload) : 0;
 
+    // Route to Magpie /v1beta if directly selected (`ag-mp-*` / M1000..M1649),
+    // or assigned to Orchestrator execution queue / Subagent execution queue.
+    const isStreamReq =
+      /streamGenerateContent/i.test(String(reqPath || '')) || /[?&]alt=sse/i.test(String(req.url || ''));
+    const magpieCfg = normalizeMagpieConfig(typeof getMagpieConfig === 'function' ? getMagpieConfig() : null);
+    const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
+    if (magpieBridge && magpieCfg.enabled && magpieBridge.getCachedModels().length === 0) {
+      try {
+        await magpieBridge.ensureCatalog({ timeoutMs: 2000 });
+      } catch {}
+    }
+    const catalogIndex = magpieBridge ? magpieBridge.getCatalogIndex() : null;
+    const nativeMeta =
+      magpieBridge && typeof magpieBridge.getNativeOrchestratorMeta === 'function'
+        ? magpieBridge.getNativeOrchestratorMeta()
+        : null;
+    const turnRole = detectPlanExecuteTurnRole({
+      payload: origPayload,
+      modelName,
+      isSubagent: isSubagent && !subInfo.heuristicOnly,
+      isOrchestratorWorker: subInfo.isOrchestratorWorker,
+      nativeMeta
+    });
+    // Respect explicit [model:<id>] subagent routing tags: do not let execution-chain override clobber them.
+    const explicitSubTag = Boolean(subRoute.matched && subRoute.reason === 'explicit-tag');
+    const isExecutionTurn = turnRole.role === 'execute' && !explicitSubTag;
+    const nativeModels =
+      magpieBridge && typeof magpieBridge.getNativeModels === 'function'
+        ? magpieBridge.getNativeModels() || []
+        : Array.isArray(catalogIndex?.nativeModels)
+        ? catalogIndex.nativeModels
+        : [];
+    const mpRoute = resolveMagpieRouteForRequest({
+      modelName,
+      isOrchestratorWorker: isExecutionTurn && turnRole.reason !== 'subagent',
+      isSubagent: isExecutionTurn && turnRole.reason === 'subagent',
+      isNativeOrchestratorPrimary: Boolean(turnRole.isNativeOrchestratorPrimary) && !isExecutionTurn,
+      magpieCfg,
+      catalogIndex,
+      nativeModels
+    });
+
+    if (mpRoute.missingOrDisabled) {
+      const msg = `[Magpie 模型不可用] 未找到或未启用模型 "${mpRoute.requestedModel}"，请在设置 → 模型中刷新模型列表。`;
+      pushDiag({
+        bytes: bodyBuf.length,
+        model: modelName,
+        traj: origTraj.slice(0, 12),
+        route: `magpie-blocked:${mpRoute.reason}`
+      });
+      sendProxyError(res, isStreamReq, msg, modelName);
+      return;
+    }
+
+    const prepareMagpieOutbound = () => {
+      let mpPayload = workingPayload;
+      const customPromptMp = resolveProxyCustomPrompt(flowCfg);
+      const mpSeat = buildPromptAssembly({
+        mode,
+        flowCfg,
+        sessionCfg,
+        runtimeState: null,
+        customPromptText: customPromptMp.active ? customPromptMp.text : '',
+        extraPromptText: subRoutingPrompt,
+        includeDynamic: false,
+        origPayload: workingPayload,
+        dedupeAgainstPayload: !customPromptMp.active
+      });
+      if (mpSeat) {
+        mpPayload = mpPayload === origPayload ? structuredClone(mpPayload) : mpPayload;
+        if (customPromptMp.active || flowCfg.systemPromptStrategy === 'seat-only') {
+          stripManagedPromptBlocks(mpPayload);
+        }
+        injectSystemSeat(mpPayload, mpSeat);
+      }
+      return mpPayload;
+    };
+
+    const prepareNativeOutbound = (targetModelId = '') => {
+      const executorCustomPrompt = resolveProxyCustomPrompt(flowCfg);
+      const executorSeat = buildPromptAssembly({
+        mode,
+        flowCfg,
+        sessionCfg,
+        runtimeState: null,
+        customPromptText: executorCustomPrompt.active ? executorCustomPrompt.text : '',
+        extraPromptText: subRoutingPrompt,
+        isSubagent,
+        includeDynamic: false,
+        origPayload: workingPayload,
+        dedupeAgainstPayload: !executorCustomPrompt.active
+      });
+      const rewritten = targetModelId
+        ? resolveNativeExecutionModel(workingPayload, targetModelId)
+        : structuredClone(workingPayload);
+      if (executorSeat) {
+        if (executorCustomPrompt.active || flowCfg.systemPromptStrategy === 'seat-only') {
+          stripManagedPromptBlocks(rewritten);
+        }
+        injectSystemSeat(rewritten, executorSeat);
+      }
+      ensureThoughtSignatures(rewritten);
+      return Buffer.from(JSON.stringify(rewritten), 'utf8');
+    };
+
+    // 1. Direct selection or Orchestrator primary-model override:
+    //    The primary model NEVER degrades and NEVER falls back to native on 429.
+    if (mpRoute.matched && mpRoute.direct && mpRoute.candidates.length > 0) {
+      const candidate = mpRoute.candidates[0];
+      if (candidate.via === 'native') {
+        const nativeBody = prepareNativeOutbound(candidate.model);
+        const diagNativeDirect = pushDiag({
+          bytes: bodyBuf.length,
+          encoding: bodyEncoding,
+          model: modelName,
+          magpieModel: candidate.model,
+          traj: origTraj.slice(0, 12),
+          mode,
+          isSubagent,
+          isOrchestratorWorker: subInfo.isOrchestratorWorker,
+          route: `native:${mpRoute.reason}`
+        });
+        const outcome = await forwardNativeOnce(req, res, nativeBody, flowCfg.upstream, reqPath, {
+          stripContentEncoding: true,
+          refuseStatuses: null
+        });
+        diagNativeDirect.primaryStatus = outcome.status || 200;
+        diagNativeDirect.verdict = outcome.forwarded ? 'ok' : 'error';
+        diagNativeDirect.ms = Date.now() - t0;
+        return;
+      }
+
+      const rawKey = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
+      const mpApiKey = rawKey || MAGPIE_DEFAULT_AGENT_KEY;
+      const mpBaseUrl = magpieBridge ? magpieBridge.getEffectiveBaseUrl() : magpieCfg.baseUrl || 'http://127.0.0.1:3425';
+      const mpPayload = prepareMagpieOutbound();
+      const diagEntryMp = pushDiag({
+        bytes: bodyBuf.length,
+        encoding: bodyEncoding,
+        model: modelName,
+        magpieModel: candidate.model,
+        magpieEffort: candidate.effort || '',
+        queueLen: 1,
+        traj: origTraj.slice(0, 12),
+        mode,
+        isSubagent,
+        isOrchestratorWorker: subInfo.isOrchestratorWorker,
+        route: `magpie:${mpRoute.reason}`
+      });
+
+      let schemaTelemetry = null;
+      const collectSchemaStats = (cleaned) => {
+        if (!cleaned) return;
+        if (!schemaTelemetry) {
+          schemaTelemetry = {
+            ...cleaned.stats,
+            notes: [...cleaned.stats.notes],
+            misfits: [...cleaned.stats.misfits],
+            repaired: cleaned.repaired || 0
+          };
+          return;
+        }
+        mergeSchemaStats(schemaTelemetry, cleaned.stats);
+        schemaTelemetry.repaired += cleaned.repaired || 0;
+      };
+
+      const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const onClientAbort = () => {
+        if (!res.writableEnded && abortCtrl) {
+          try {
+            abortCtrl.abort();
+          } catch {}
+        }
+      };
+      res.once('close', onClientAbort);
+
+      let qRes;
+      try {
+        qRes = await invokeMagpieWithQueue({
+          candidates: [candidate],
+          baseUrl: mpBaseUrl,
+          apiKey: mpApiKey,
+          payload: mpPayload,
+          res,
+          isStream: isStreamReq,
+          signal: abortCtrl ? abortCtrl.signal : undefined,
+          fetchImpl: magpieFetchImpl,
+          cooldownMap: null,
+          onSchemaStats: collectSchemaStats,
+          onUsage: onUsagePromptTokens
+            ? async (promptTokens) => {
+                await onUsagePromptTokens(promptTokens, { res, isSse: isStreamReq, hasContentLength: false });
+              }
+            : null
+        });
+      } finally {
+        res.off('close', onClientAbort);
+      }
+
+      if (schemaTelemetry) diagEntryMp.toolSchema = schemaTelemetry;
+      if (qRes.ok) {
+        diagEntryMp.primaryStatus = 200;
+        diagEntryMp.verdict = 'ok';
+        diagEntryMp.attempts = 1;
+        diagEntryMp.ms = Date.now() - t0;
+        emit('magpie-turn', {
+          cascadeId: origTraj,
+          model: candidate.model,
+          effort: candidate.effort || '',
+          reason: mpRoute.reason,
+          attempts: 1,
+          ok: true
+        });
+        return;
+      }
+
+      diagEntryMp.primaryStatus = qRes.status || 502;
+      diagEntryMp.verdict = 'error';
+      diagEntryMp.detail = qRes.error || 'magpie_primary_failed';
+      diagEntryMp.attempts = qRes.attempts?.length || 1;
+      diagEntryMp.ms = Date.now() - t0;
+      if (!qRes.committed) {
+        sendProxyError(
+          res,
+          isStreamReq,
+          `[Magpie 主模型调用失败] ${candidate.displayName || candidate.model}: ${qRes.error || '额度耗尽或服务不可用'}`,
+          modelName
+        );
+      }
+      return;
+    }
+
+    // 2. Execution chain (orchestrator worker & subagents):
+    //    Walks every hop strictly in configured order (mixing Magpie and native hops seamlessly),
+    //    sharing one cooldownMap so spent models stay cooled until recovered or expired.
+    if (mpRoute.matched && !mpRoute.direct && mpRoute.candidates.length > 0) {
+      const chain = mpRoute.candidates;
+      const cooldownMap = magpieBridge ? magpieBridge.getCooldownMap() : null;
+      const cooldownMs = (magpieCfg.fallbackCooldownSec || 120) * 1000;
+      const rawKey = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
+      const mpApiKey = rawKey || MAGPIE_DEFAULT_AGENT_KEY;
+      const mpBaseUrl = magpieBridge ? magpieBridge.getEffectiveBaseUrl() : magpieCfg.baseUrl || 'http://127.0.0.1:3425';
+
+      const diagEntryExec = pushDiag({
+        bytes: bodyBuf.length,
+        encoding: bodyEncoding,
+        model: modelName,
+        magpieModel: chain[0].model,
+        magpieEffort: chain[0].effort || '',
+        queueLen: chain.length,
+        traj: origTraj.slice(0, 12),
+        mode,
+        isSubagent,
+        isOrchestratorWorker: subInfo.isOrchestratorWorker,
+        route: `exec-chain:${mpRoute.reason}`
+      });
+
+      let schemaTelemetry = null;
+      const collectSchemaStats = (cleaned) => {
+        if (!cleaned) return;
+        if (!schemaTelemetry) {
+          schemaTelemetry = {
+            ...cleaned.stats,
+            notes: [...cleaned.stats.notes],
+            misfits: [...cleaned.stats.misfits],
+            repaired: cleaned.repaired || 0
+          };
+          return;
+        }
+        mergeSchemaStats(schemaTelemetry, cleaned.stats);
+        schemaTelemetry.repaired += cleaned.repaired || 0;
+      };
+
+      let mpPayloadCached = null;
+      const getMpPayload = () => {
+        if (!mpPayloadCached) mpPayloadCached = prepareMagpieOutbound();
+        return mpPayloadCached;
+      };
+
+      const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const onClientAbort = () => {
+        if (!res.writableEnded && abortCtrl) {
+          try {
+            abortCtrl.abort();
+          } catch {}
+        }
+      };
+      res.once('close', onClientAbort);
+
+      let triedNativeDefault = false;
+      const attempted = [];
+      let lastError = '';
+      let lastStatus = 502;
+
+      try {
+        for (let i = 0; i < chain.length; i++) {
+          if (res.destroyed || res.writableEnded) return;
+          const hop = chain[i];
+          const nextHop = chain[i + 1] || null;
+          if (cooldownMap) {
+            const cd = cooldownMap.get(hop.model);
+            if (cd && cd.until > Date.now()) continue;
+          }
+
+          if (hop.via === 'native' || hop.via === 'native-default') {
+            if (hop.via === 'native-default') triedNativeDefault = true;
+            const body = prepareNativeOutbound(hop.via === 'native-default' ? '' : hop.model);
+            const outcome = await forwardNativeOnce(req, res, body, flowCfg.upstream, reqPath, {
+              stripContentEncoding: true,
+              refuseStatuses: (status) => isQuotaOrRetryableStatus(status)
+            });
+            attempted.push({ model: hop.model, status: outcome.status, ok: outcome.forwarded });
+            if (outcome.forwarded) {
+              diagEntryExec.magpieModel = hop.model;
+              diagEntryExec.magpieEffort = '';
+              diagEntryExec.attempts = attempted.length;
+              diagEntryExec.primaryStatus = outcome.status;
+              diagEntryExec.verdict = 'ok';
+              diagEntryExec.ms = Date.now() - t0;
+              return;
+            }
+            if (outcome.aborted) return;
+            lastStatus = outcome.status || 502;
+            lastError = `HTTP ${lastStatus}`;
+            const now = Date.now();
+            if (cooldownMap) {
+              cooldownMap.set(hop.model, {
+                until: now + cooldownMs,
+                cooledAt: now,
+                lastProbedAt: now,
+                failCount: 1,
+                via: 'native',
+                reason: lastError,
+                status: lastStatus
+              });
+            }
+            log(`[Magpie] Native executor ${hop.model} (${lastError}) -> ${nextHop ? nextHop.model : 'exhausted'}`);
+            emit('magpie-failover', {
+              cascadeId: origTraj,
+              fromModel: hop.model,
+              toModel: nextHop ? nextHop.model : '',
+              reason: lastError
+            });
+            continue;
+          }
+
+          // Magpie gateway hop
+          const qRes = await invokeMagpieWithQueue({
+            candidates: [hop],
+            baseUrl: mpBaseUrl,
+            apiKey: mpApiKey,
+            payload: getMpPayload(),
+            res,
+            isStream: isStreamReq,
+            signal: abortCtrl ? abortCtrl.signal : undefined,
+            fetchImpl: magpieFetchImpl,
+            cooldownMap: null,
+            onSchemaStats: collectSchemaStats,
+            onUsage: onUsagePromptTokens
+              ? async (promptTokens) => {
+                  await onUsagePromptTokens(promptTokens, { res, isSse: isStreamReq, hasContentLength: false });
+                }
+              : null
+          });
+
+          attempted.push({ model: hop.model, status: qRes.status, ok: qRes.ok });
+          if (qRes.ok) {
+            if (schemaTelemetry) diagEntryExec.toolSchema = schemaTelemetry;
+            diagEntryExec.primaryStatus = 200;
+            diagEntryExec.verdict = 'ok';
+            diagEntryExec.magpieModel = hop.model;
+            diagEntryExec.magpieEffort = hop.effort || '';
+            diagEntryExec.attempts = attempted.length;
+            diagEntryExec.ms = Date.now() - t0;
+            emit('magpie-turn', {
+              cascadeId: origTraj,
+              model: hop.model,
+              effort: hop.effort || '',
+              reason: mpRoute.reason,
+              attempts: attempted.length,
+              ok: true
+            });
+            return;
+          }
+
+          lastStatus = qRes.status || 502;
+          lastError = qRes.error || `HTTP ${lastStatus}`;
+          if (!qRes.committed && qRes.allExhausted) {
+            const now = Date.now();
+            if (cooldownMap) {
+              cooldownMap.set(hop.model, {
+                until: now + cooldownMs,
+                cooledAt: now,
+                lastProbedAt: now,
+                failCount: 1,
+                via: 'magpie',
+                effort: hop.effort || '',
+                reason: lastError,
+                status: lastStatus
+              });
+            }
+            log(
+              `[Magpie] Failover ${hop.model}${hop.effort ? ':' + hop.effort : ''} (${lastStatus}: ${lastError}) -> ${
+                nextHop ? `${nextHop.model}${nextHop.effort ? ':' + nextHop.effort : ''}` : 'exhausted'
+              }`
+            );
+            emit('magpie-failover', {
+              cascadeId: origTraj,
+              fromModel: hop.model,
+              toModel: nextHop ? nextHop.model : '',
+              reason: lastError
+            });
+            continue;
+          }
+
+          // Committed or non-retryable failure
+          if (schemaTelemetry) diagEntryExec.toolSchema = schemaTelemetry;
+          diagEntryExec.primaryStatus = lastStatus;
+          diagEntryExec.verdict = 'error';
+          diagEntryExec.detail = lastError;
+          diagEntryExec.attempts = attempted.length;
+          diagEntryExec.ms = Date.now() - t0;
+          if (!qRes.committed) {
+            sendProxyError(res, isStreamReq, `[Magpie 调用失败] ${lastError}`, modelName);
+          }
+          return;
+        }
+      } finally {
+        res.off('close', onClientAbort);
+      }
+
+      if (schemaTelemetry) diagEntryExec.toolSchema = schemaTelemetry;
+      diagEntryExec.attempts = attempted.length;
+      diagEntryExec.primaryStatus = lastStatus;
+      diagEntryExec.ms = Date.now() - t0;
+
+      // All hops exhausted or in cooldown: fall back to the client's original native default execution
+      // request untouched (carrying the user's native Orchestrator executionModel & config).
+      if (magpieCfg.fallbackToNative && !triedNativeDefault && !res.headersSent && !res.destroyed && !res.writableEnded) {
+        log(`[Magpie] Execution chain exhausted (${lastError || 'all_in_cooldown'}); falling back to native default`);
+        pushDiag({
+          bytes: bodyBuf.length,
+          model: modelName,
+          traj: origTraj.slice(0, 12),
+          route: 'magpie:fallback-native',
+          detail: lastError || 'all_in_cooldown'
+        });
+        // The incoming payload still carries the Magpie placeholder the user picked natively, so
+        // forwarding it untouched would ask Google for a model it has never heard of. Rewrite to
+        // the native default executor placeholder instead; keep the client's config untouched.
+        const fallbackTargetModel = isMagpieModelId(modelName)
+          ? nativeMeta?.defaultExecutor?.placeholder || nativeMeta?.defaultExecutor?.id || 'MODEL_PLACEHOLDER_M669'
+          : '';
+        const nativeBody = prepareNativeOutbound(fallbackTargetModel);
+        const outcome = await forwardNativeOnce(req, res, nativeBody, flowCfg.upstream, reqPath, {
+          stripContentEncoding: true,
+          refuseStatuses: null
+        });
+        diagEntryExec.verdict = outcome.forwarded ? 'degraded' : 'error';
+        diagEntryExec.primaryStatus = outcome.status || lastStatus;
+        if (!outcome.forwarded && !outcome.aborted) {
+          sendProxyError(res, isStreamReq, `[Magpie 执行模型不可用] 执行链及原生默认执行模型均调用失败（HTTP ${outcome.status || lastStatus}）`, modelName);
+        }
+        return;
+      }
+
+      diagEntryExec.verdict = 'error';
+      diagEntryExec.detail = lastError || 'all_candidates_in_cooldown';
+      sendProxyError(
+        res,
+        isStreamReq,
+        `[Magpie 执行模型不可用] ${attempted.length > 0 ? attempted.map((a) => `${a.model}(${a.status})`).join(' -> ') : '执行链模型均处于冷却中'}`,
+        modelName
+      );
+      return;
+    }
+
+    // Native Google upstream path: ensure any historical functionCall parts emitted by external
+    // models carry `thoughtSignature: "skip_thought_signature_validator"` before reaching CloudCode.
+    const sigCheck = ensureThoughtSignatures(workingPayload);
+    const payloadMutatedForSig = sigCheck.patched > 0;
+
     const reqShape = workingPayload?.request || workingPayload || {};
     const sysPartsCount = Array.isArray((reqShape.systemInstruction || reqShape.system_instruction)?.parts)
       ? (reqShape.systemInstruction || reqShape.system_instruction).parts.length
@@ -1202,7 +1813,7 @@ export function createFlowProxyServer({
         sysParts: sysPartsCount,
         contentsLen
       });
-      if (subRoute.matched || payloadMutatedByCompactor) {
+      if (subRoute.matched || payloadMutatedByCompactor || payloadMutatedForSig) {
         const nextBuf = Buffer.from(JSON.stringify(workingPayload), 'utf8');
         pipePassThrough(req, res, nextBuf, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
@@ -1919,6 +2530,151 @@ export function createFlowProxyServer({
     }
   }
 
+  async function handleFetchAvailableModels(req, res, bodyBuf, reqPath) {
+    const flowCfg = normalizeFlowConfig(getConfig());
+    const magpieCfg = normalizeMagpieConfig(typeof getMagpieConfig === 'function' ? getMagpieConfig() : null);
+    const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
+    if (!magpieCfg.enabled || !magpieBridge) {
+      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+      return;
+    }
+    try {
+      await magpieBridge.ensureCatalog({ timeoutMs: 2500 });
+    } catch {}
+    const models = magpieBridge.getCachedModels();
+    if (!Array.isArray(models) || models.length === 0) {
+      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+      return;
+    }
+
+    let decodedReq = bodyBuf;
+    try {
+      decodedReq = decodeRequestBody(bodyBuf, req.headers).buf;
+    } catch {
+      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+      return;
+    }
+
+    const u = new URL(flowCfg.upstream);
+    const mod = u.protocol === 'http:' ? http : https;
+    const fwdHeaders = cleanForwardHeaders(req.headers, u.host, decodedReq.length, { stripContentEncoding: true });
+
+    const up = await new Promise((resolve, reject) => {
+      const preq = mod.request(
+        {
+          protocol: u.protocol,
+          hostname: u.hostname,
+          port: u.port || (u.protocol === 'http:' ? 80 : 443),
+          method: 'POST',
+          path: reqPath,
+          agent: u.protocol === 'http:' ? httpAgent : httpsAgent,
+          headers: fwdHeaders,
+          timeout: 20000
+        },
+        (pres) => {
+          const chunks = [];
+          pres.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          pres.on('end', () => {
+            resolve({ status: pres.statusCode || 502, headers: pres.headers || {}, rawBuf: Buffer.concat(chunks) });
+          });
+          pres.on('error', reject);
+        }
+      );
+      preq.on('timeout', () => {
+        try {
+          preq.destroy(Object.assign(new Error('fetchAvailableModels timeout'), { code: 'ETIMEDOUT' }));
+        } catch {}
+      });
+      preq.on('error', reject);
+      preq.end(decodedReq);
+    });
+
+    if (up.status !== 200) {
+      if (!res.headersSent) res.writeHead(up.status, up.headers);
+      if (!res.writableEnded) res.end(up.rawBuf);
+      return;
+    }
+
+    let plainBuf = up.rawBuf;
+    try {
+      plainBuf = decodeRequestBody(up.rawBuf, up.headers).buf;
+      const parsed = JSON.parse(plainBuf.toString('utf8'));
+      // Capture the native catalogue before injection adds Magpie entries: the execution chain
+      // needs to know which ids are native so it can route them upstream untouched.
+      if (typeof magpieBridge.setNativeAvailableModels === 'function') {
+        magpieBridge.setNativeAvailableModels(parsed);
+      } else if (typeof magpieBridge.setNativeModels === 'function') {
+        const nativeList = [];
+        const modelsObj = parsed?.models && typeof parsed.models === 'object' ? parsed.models : {};
+        for (const [id, meta] of Object.entries(modelsObj)) {
+          if (!id || id.startsWith(MAGPIE_MODEL_PREFIX)) continue;
+          nativeList.push({ id, displayName: String(meta?.displayName || id) });
+        }
+        magpieBridge.setNativeModels(nativeList);
+      }
+      const injected = injectMagpieModelsIntoAvailableModels(parsed, magpieCfg, models);
+      if (injected.mutated) {
+        pushDiag({
+          route: 'magpie:fetchAvailableModels',
+          models: injected.stats.models,
+          variants: injected.stats.variants
+        });
+        const outBuf = Buffer.from(JSON.stringify(injected.data), 'utf8');
+        const outHeaders = { ...up.headers };
+        delete outHeaders['content-encoding'];
+        delete outHeaders['transfer-encoding'];
+        outHeaders['content-type'] = 'application/json; charset=utf-8';
+        outHeaders['content-length'] = String(outBuf.length);
+        if (!res.headersSent) res.writeHead(200, outHeaders);
+        if (!res.writableEnded) res.end(outBuf);
+        return;
+      }
+    } catch {}
+
+    if (!res.headersSent) res.writeHead(up.status, up.headers);
+    if (!res.writableEnded) res.end(up.rawBuf);
+  }
+
+  async function handleCountTokens(req, res, bodyBuf, reqPath) {
+    try {
+      const dec = decodeRequestBody(bodyBuf, req.headers).buf;
+      const parsed = JSON.parse(dec.toString('utf8'));
+      const model = String(parsed?.model || parsed?.request?.model || '').trim();
+      const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
+      const idx = magpieBridge ? magpieBridge.getCatalogIndex() : null;
+      const meta = idx?.variantsById?.get(model) || idx?.variantsByEnum?.get(model) || null;
+      if (!meta && !isMagpieModelId(model)) return false;
+
+      let totalTokens = 0;
+      if (meta && magpieBridge) {
+        const rawKey = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
+        const ct = await callMagpieCountTokens({
+          baseUrl: magpieBridge.getEffectiveBaseUrl(),
+          apiKey: rawKey || MAGPIE_DEFAULT_AGENT_KEY,
+          model: meta.model,
+          effort: meta.effort || '',
+          payload: parsed,
+          fetchImpl: magpieFetchImpl
+        });
+        if (ct.ok) totalTokens = ct.totalTokens;
+      }
+      if (!totalTokens) {
+        totalTokens = estimatePayloadTokens(parsed);
+      }
+      const outBuf = Buffer.from(JSON.stringify({ totalTokens }), 'utf8');
+      if (!res.headersSent) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': String(outBuf.length)
+        });
+      }
+      if (!res.writableEnded) res.end(outBuf);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   const server = http.createServer((req, res) => {
     try {
       req.socket?.setKeepAlive?.(true, 15_000);
@@ -1967,7 +2723,32 @@ export function createFlowProxyServer({
         );
         return;
       }
-      if (req.method === 'POST' && reqPath.includes('GenerateContent')) {
+      if (req.method === 'POST' && reqPath.includes('fetchAvailableModels')) {
+        void handleFetchAvailableModels(req, res, bodyBuf, reqPath).catch(() => {
+          if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+            const cfg = normalizeFlowConfig(getConfig());
+            pipePassThrough(req, res, bodyBuf, cfg.upstream, reqPath);
+          }
+        });
+        return;
+      }
+      if (req.method === 'POST' && reqPath.includes('countTokens')) {
+        void handleCountTokens(req, res, bodyBuf, reqPath)
+          .then((handled) => {
+            if (!handled && !res.headersSent && !res.writableEnded && !res.destroyed) {
+              const cfg = normalizeFlowConfig(getConfig());
+              pipePassThrough(req, res, bodyBuf, cfg.upstream, reqPath);
+            }
+          })
+          .catch(() => {
+            if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+              const cfg = normalizeFlowConfig(getConfig());
+              pipePassThrough(req, res, bodyBuf, cfg.upstream, reqPath);
+            }
+          });
+        return;
+      }
+      if (req.method === 'POST' && /generateContent/i.test(reqPath)) {
         void handleGenerateContent(req, res, bodyBuf, reqPath).catch((err) => {
           log(`[Flow] handleGenerateContent unhandled error (degrading to passthrough): ${err?.message || err}`);
           if (!res.headersSent && !res.writableEnded && !res.destroyed) {
@@ -2022,6 +2803,10 @@ export function createFlowProxyController({
   getConfig,
   getSystemPrompt = () => null,
   getSubagentRouting = () => null,
+  getMagpieConfig = () => null,
+  getMagpieApiKey = () => '',
+  getMagpieBridge = () => null,
+  magpieFetchImpl = globalThis.fetch,
   getActiveMainSessions = () => [],
   resolveCascadeId = (id) => id,
   getContextWindow = () => 0,
@@ -2100,6 +2885,10 @@ export function createFlowProxyController({
         getConfig,
         getSystemPrompt,
         getSubagentRouting,
+        getMagpieConfig,
+        getMagpieApiKey,
+        getMagpieBridge,
+        magpieFetchImpl,
         getActiveMainSessions,
         resolveCascadeId,
         getContextWindow,

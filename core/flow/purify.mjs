@@ -562,3 +562,25 @@ export function stripPadUrl(u) {
 export function normalizeV1Path(u) {
   return stripPadUrl(u).replace(/^\/+v1internal/, '/v1internal');
 }
+
+/**
+ * Ensures every historical `functionCall` part in `role === 'model'` turns has a `thoughtSignature`
+ * (using Google's built-in `skip_thought_signature_validator` sentinel when missing) so native
+ * Gemini models never reject trajectories containing tool calls emitted by external models.
+ */
+export function ensureThoughtSignatures(parsed, sentinel = 'skip_thought_signature_validator') {
+  const req = parsed?.request || parsed || {};
+  const contents = Array.isArray(req.contents) ? req.contents : [];
+  let patched = 0;
+  for (const turn of contents) {
+    if (!turn || (turn.role !== 'model' && turn.role !== 'assistant') || !Array.isArray(turn.parts)) continue;
+    for (const part of turn.parts) {
+      if (!part || typeof part !== 'object') continue;
+      if ((part.functionCall || part.function_call) && !part.thoughtSignature && !part.thought_signature) {
+        part.thoughtSignature = sentinel;
+        patched += 1;
+      }
+    }
+  }
+  return { patched };
+}
