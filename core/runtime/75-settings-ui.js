@@ -1247,7 +1247,7 @@
           let agentService = cachedAgentService;
           let orchRolesProv = window.__ag_orch_roles_prov || null;
           let settingsCtx = window.__ag_native_settings_ctx || null;
-          while (q.length > 0 && (!store || !agentService || !orchRolesProv || !settingsCtx) && seen.size < 12000) {
+          while (q.length > 0 && (!store || !agentService || !orchRolesProv || !settingsCtx) && seen.size < 30000) {
             const node = q.shift();
             if (!node || seen.has(node)) continue;
             seen.add(node);
@@ -1315,6 +1315,22 @@
             orchRolesProv: window.__ag_orch_roles_prov || null,
             settingsCtx: window.__ag_native_settings_ctx || null
           };
+        }
+      }
+
+      /**
+       * True when the native model catalogue already carries at least one injected Magpie entry.
+       *
+       * The Orchestrator submenu is built from whatever `clientModelConfigs` currently holds, so
+       * patching the role provider before the model list arrives patches an empty menu. This is the
+       * condition the boot sync waits for instead of trusting a single successful patch call.
+       */
+      function hasMagpieInFrontendStore(store) {
+        try {
+          const cmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+          return cmc.some((x) => x && (x.tagTitle === 'Magpie' || String(x.modelId || '').startsWith('ag-mp-')));
+        } catch {
+          return false;
         }
       }
 
@@ -1463,6 +1479,37 @@
         }
       }
 
+      /**
+       * Maps a native enum back to a Magpie gateway model, or `null` for a native model.
+       *
+       * Writing only the native preference was not enough: when the language server rejects or
+       * silently substitutes an `ag-mp-*` id (its own `orchestrator-model-roles` does not know the
+       * injected entries), the proxy never learned which gateway model the user had picked and the
+       * request went upstream to the native model instead. Keeping the Magpie-side hint in sync is
+       * what lets the proxy override the primary/executor lane reliably.
+       */
+      function resolveMagpieTargetForNativeEnum(enumVal) {
+        const want = Number(enumVal) || 0;
+        if (want <= 0) return null;
+        const cat = readNativeModelCatalogue();
+        const hit = cat.variants.find((v) => Number(v.enumVal) === want);
+        if (!hit || !String(hit.modelId || '').startsWith('ag-mp-')) return null;
+        const baseKey = nativeFamilyKeyForModel(hit.modelId, cat.grouped);
+        const grp = cat.grouped && cat.grouped[baseKey];
+        const displayName = String(grp?.displayName || '').trim();
+        const effort = (String(hit.modelId).match(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/) || [, ''])[1];
+        const models = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
+        let matched = displayName ? models.find((m) => String(m?.displayName || '') === displayName) : null;
+        if (!matched && displayName) {
+          // The picker label may carry an effort suffix the gateway display name does not.
+          matched = models.find(
+            (m) => String(m?.displayName || '').replace(/\s*\((?:[^)]*)\)\s*$/, '') === displayName
+          );
+        }
+        if (!matched) return null;
+        return { modelId: String(matched.id || ''), effort: effort || '' };
+      }
+
       async function setNativeOrchPref(prefKey, enumVal) {
         const ctx = getNativeSettingsCtx();
         const val = Number(enumVal) || 0;
@@ -1473,9 +1520,27 @@
             magpieStatusMsg = 'Native setting update failed: ' + (err && err.message ? err.message : 'unknown');
           }
         }
-        // Clear the legacy private fields so the proxy never contradicts the native preference.
+        // Mirror the choice into the gateway config as well. The native preference stays the single
+        // source of truth for the panel, but the proxy needs the `ag-mp-*` id (and its effort) to
+        // route the turn through Magpie when the language server falls back to a native model.
         const legacyField = prefKey === 'orchestratorModel' ? 'orchestratorModel' : 'executorModel';
-        if (String(magpieState?.config?.[legacyField] || '')) {
+        const mpTarget = resolveMagpieTargetForNativeEnum(val);
+        const curModel = String(magpieState?.config?.[legacyField] || '');
+        const curEffort = mpTarget
+          ? String((magpieState?.config?.defaultEfforts || {})[mpTarget.modelId] || '')
+          : '';
+        if (mpTarget) {
+          if (curModel !== mpTarget.modelId || (mpTarget.effort && curEffort !== mpTarget.effort)) {
+            magpieSaveLocal((cfg) => {
+              cfg[legacyField] = mpTarget.modelId;
+              if (mpTarget.effort) {
+                const efforts = Object.assign({}, cfg.defaultEfforts || {});
+                efforts[mpTarget.modelId] = mpTarget.effort;
+                cfg.defaultEfforts = efforts;
+              }
+            }, { rerender: false });
+          }
+        } else if (curModel) {
           magpieSaveLocal((cfg) => {
             cfg[legacyField] = '';
           }, { rerender: false });
@@ -2122,6 +2187,12 @@
           if (disposed || !res || !res.ok || !res.state) return;
           magpieState = res.state;
           magpieLoadedFromDaemon = true;
+          // Re-arm the Orchestrator injection after every state refresh: a freshly enabled gateway
+          // (or a newly selected model) changes which `ag-mp-*` keys the role provider must expose.
+          syncFrontendOrchestratorRoles();
+          if (magpieState?.config?.enabled && !hasMagpieInFrontendStore(window.__ag_orch_roles_store)) {
+            void syncFrontendUserStatusFromAgentService();
+          }
           updateMagpieSection();
         });
       }
@@ -5677,33 +5748,69 @@
       tryMountInSettingsModal();
 
       const bootSyncTimers = [];
+      /**
+       * Keeps the native Orchestrator role list in step with the injected Magpie models.
+       *
+       * Two failure modes had to be handled:
+       *   1. The provider is found before `clientModelConfigs` carries any `ag-mp-*` entry, so the
+       *      submenu is patched against an empty list and the red-boxed rows never appear.
+       *   2. The provider did not exist yet in the first few seconds (slow startup, settings tree
+       *      not mounted) and the old fixed 5s budget gave up permanently.
+       * The retry budget therefore ends only once the injection is *actually visible*, and a cheap
+       * pointerdown re-arm covers anything mounted later.
+       */
       const scheduleOrchBootSync = () => {
-        let done = false;
         const attempt = () => {
-          if (disposed || done) return;
+          if (disposed) return false;
           // Bind to the native SettingsContext as early as possible: it is what makes the native
           // Orchestrator panel and this card the same setting instead of two copies.
           getNativeSettingsCtx();
           const res = syncFrontendOrchestratorRoles();
-          if (res && res.ok) {
-            done = true;
-            const { store } = findReactStoreAndAgentService();
-            const cmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
-            const hasMagpie = cmc.some(
-              (x) => x && (x.tagTitle === 'Magpie' || String(x.modelId || '').startsWith('ag-mp-'))
-            );
-            if (magpieState?.config?.enabled && !hasMagpie) {
-              void syncFrontendUserStatusFromAgentService();
-            }
+          if (!res || !res.ok) return false;
+          const { store } = findReactStoreAndAgentService();
+          const enabled = Boolean(magpieState?.config?.enabled);
+          if (!enabled) {
             if (window.__ag_settings_tab_open) updateMagpieSection();
+            return true;
           }
+          if (!hasMagpieInFrontendStore(store)) {
+            // The catalogue has not received the injected entries yet; asking the agent service for
+            // a fresh userStatus is what eventually brings them in. Keep retrying until it lands.
+            void syncFrontendUserStatusFromAgentService();
+            return false;
+          }
+          if (window.__ag_settings_tab_open) updateMagpieSection();
+          return true;
         };
-        attempt();
-        for (const delay of [800, 2500, 5000]) {
-          bootSyncTimers.push(setTimeout(attempt, delay));
+        if (attempt()) return;
+        for (const delay of [800, 2500, 5000, 10000, 20000]) {
+          bootSyncTimers.push(
+            setTimeout(() => {
+              if (disposed || attempt()) return;
+            }, delay)
+          );
         }
       };
       scheduleOrchBootSync();
+
+      // Late-mount safety net: opening the chat model picker is exactly when the missing rows are
+      // noticed, so re-patch (throttled) on the first interaction if the provider is still absent.
+      let orchReArmAt = 0;
+      const reArmOrchRoles = () => {
+        if (disposed) return;
+        const now = Date.now();
+        if (now - orchReArmAt < 800) return;
+        orchReArmAt = now;
+        const prov = window.__ag_orch_roles_prov || null;
+        const patched = Boolean(prov && prov.__ag_orig_getState);
+        if (patched && window.__ag_orch_roles_store) return;
+        getNativeSettingsCtx();
+        syncFrontendOrchestratorRoles();
+      };
+      document.addEventListener('pointerdown', reArmOrchRoles, true);
+      manualRemovers.push(() => {
+        try { document.removeEventListener('pointerdown', reArmOrchRoles, true); } catch {}
+      });
 
       if (Array.isArray(window.__ag_cleanup_fns)) {
         window.__ag_cleanup_fns.push(() => {

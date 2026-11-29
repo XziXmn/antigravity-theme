@@ -365,6 +365,50 @@ function warnRelayDisabledWithPatchedAsar(cfg) {
   );
 }
 
+/**
+ * Re-applies the `app.asar` endpoint rewrite when the relay is active but the patch is gone.
+ *
+ * An Antigravity update restores the stock `app.asar`, and every model call then fails with
+ * `connection refused` until somebody clicks "开启接管" by hand. Self-healing is the difference
+ * between "the plugin broke after an update" and "the plugin kept working". Throttled so a locked
+ * file (the IDE is running) cannot spam the log on each sync tick.
+ */
+let asarAutoPatchLastAt = 0;
+let asarAutoPatchWarned = false;
+function ensureAsarPatchedIfNeeded(cfg) {
+  if (!flowAsarMod) return;
+  if (process.platform === 'darwin') return; // signing; only the explicit UI action may patch
+  if (cfg?.flow?.autoPatchAsar === false) return;
+  const now = Date.now();
+  if (now - asarAutoPatchLastAt < 60000) return;
+  asarAutoPatchLastAt = now;
+  const port = cfg.flow?.port || 18100;
+  let status = null;
+  try {
+    status = flowAsarMod.getAsarPatchStatus({ port, backupDir: flowBackupDir });
+  } catch {
+    return;
+  }
+  if (!status || !status.found || status.patched) return;
+  if (status.status !== 'original') return;
+  const res = flowAsarMod.applyAsarPatch({ port, backupDir: flowBackupDir, allowDarwin: false });
+  if (res && res.ok) {
+    asarAutoPatchWarned = false;
+    console.log(
+      `[Flow] 已自动接管 app.asar（端口 ${port}）` +
+        (res.needsRestart ? '，重启 Antigravity 后生效。' : '。')
+    );
+    return;
+  }
+  if (!asarAutoPatchWarned) {
+    asarAutoPatchWarned = true;
+    console.warn(
+      `[Flow] 自动接管 app.asar 失败：${res?.error || 'unknown'}。` +
+        '将在 IDE 关闭后自动重试，也可在「设置 → 代理与接管」手动开启。'
+    );
+  }
+}
+
 const flowController =
   flowSessionStore
     ? {
@@ -385,6 +429,7 @@ const flowController =
           const cfg = bundleCtrl.getState().activeConfig;
           const active = Boolean(!cliOpts.safeMode && !cliOpts.runOnce && cfg.enabled && cfg.modules?.flow);
           if (!active) warnRelayDisabledWithPatchedAsar(cfg);
+          else ensureAsarPatchedIfNeeded(cfg);
           syncMagpieRecoveryTimer();
           if (flowProxyCtrl) return await flowProxyCtrl.syncState({ enabled: active });
           return { running: false, port: cfg.flow?.port || 18100, error: '' };
@@ -444,19 +489,29 @@ const flowController =
         applyAsarPatch: ({ allowDarwin = false } = {}) => {
           if (!flowAsarMod) return { ok: false, error: 'asar-patch module unavailable' };
           const cfg = bundleCtrl.getState().activeConfig;
-          return flowAsarMod.applyAsarPatch({
+          const res = flowAsarMod.applyAsarPatch({
             port: cfg.flow?.port || 18100,
             backupDir: flowBackupDir,
             allowDarwin
           });
+          // An explicit patch means "keep it patched from now on", so self-healing resumes.
+          if (res && res.ok && cfg.flow?.autoPatchAsar === false) {
+            bundleCtrl.updateUserConfig({ flow: { autoPatchAsar: true } });
+          }
+          return res;
         },
         rollbackAsarPatch: () => {
           if (!flowAsarMod) return { ok: false, error: 'asar-patch module unavailable' };
           const cfg = bundleCtrl.getState().activeConfig;
-          return flowAsarMod.rollbackAsarPatch({
+          const res = flowAsarMod.rollbackAsarPatch({
             port: cfg.flow?.port || 18100,
             backupDir: flowBackupDir
           });
+          // Cancelling the redirect is a deliberate choice: never re-patch it behind the user's back.
+          if (res && res.ok) {
+            bundleCtrl.updateUserConfig({ flow: { autoPatchAsar: false } });
+          }
+          return res;
         },
         getMagpieState: () => {
           const rawCfg = bundleCtrl.getState().activeConfig?.magpie || {};

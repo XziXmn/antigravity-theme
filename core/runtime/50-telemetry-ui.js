@@ -429,11 +429,26 @@
       const isHijacked = compactEnabled && proxy.running && asar.patched;
       const isPendingHijack = compactEnabled && (!proxy.running || !asar.patched);
       const modePillCls = isHijacked ? 'is-hijacked' : isPendingHijack ? 'is-pending' : 'is-native';
+      // This pill describes the *redirect* (is traffic going through the local relay), not the
+      // number of compactions. Saying "已接管" here while the row below read "0 次" made users think
+      // the redirect had failed. Traffic state and compaction count are now separate statements.
       const modePillTxt = isHijacked
-        ? (isEn ? 'Hijacked' : '已接管')
+        ? isEn
+          ? 'Relay Active'
+          : isTw
+          ? '流量已接管'
+          : '流量已接管'
         : isPendingHijack
-        ? (isEn ? 'Pending' : '待接管')
-        : (isEn ? 'Native' : '原生');
+        ? isEn
+          ? 'Relay Pending'
+          : isTw
+          ? '流量待接管'
+          : '流量待接管'
+        : isEn
+        ? 'Native'
+        : isTw
+        ? '原生模式'
+        : '原生模式';
 
       const nativeTone = nRunning ? 'is-active' : nPending || nCount > 0 ? 'is-ready' : 'is-idle';
       const nativeVal = nRunning
@@ -462,17 +477,18 @@
           slideTone = 'is-ready';
           const effCnt = Math.max(1, cnt);
           slideVal = isEn
-            ? `${effCnt}× triggered`
+            ? `${effCnt}× compacted`
             : isTw
-            ? `已觸發 ${effCnt} 次`
-            : `已触发 ${effCnt} 次`;
+            ? `已壓縮 ${effCnt} 次`
+            : `已压缩 ${effCnt} 次`;
         } else {
           slideTone = 'is-ready';
+          // Zero here means "not triggered yet", not "not connected": spell out the threshold.
           slideVal = isEn
-            ? `0× · ${threshPct}% / ${tailK}`
+            ? `0× · Below ${threshPct}%`
             : isTw
-            ? `0 次 · 閾值 ${threshPct}%`
-            : `0 次 · 阈值 ${threshPct}%`;
+            ? `0 次（未達 ${threshPct}% 門檻）`
+            : `0 次（未达 ${threshPct}% 阈值）`;
         }
       }
 

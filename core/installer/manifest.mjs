@@ -6,9 +6,29 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
-export function sha256File(filePath) {
+/**
+ * Reads a file the way the repository stores it.
+ *
+ * `.gitattributes` pins `* text=auto eol=lf`, so the committed bytes are always LF while a
+ * Windows working tree may hold CRLF. Hashing the raw disk bytes therefore produced a manifest
+ * that disagreed with GitHub's raw content once any editor saved a file with CRLF — which is
+ * exactly what made updater integrity checks abort with "SHA-256 mismatch".
+ *
+ * Normalising here keeps one manifest valid on every platform: text files are hashed in their
+ * LF form, binaries (anything containing NUL within the first 8 KB) are hashed untouched.
+ */
+export function readNormalizedBuffer(filePath) {
   const buf = fs.readFileSync(filePath);
-  return crypto.createHash('sha256').update(buf).digest('hex');
+  const probe = buf.subarray(0, 8192);
+  if (probe.includes(0)) return buf; // binary: never rewrite bytes
+  if (!buf.includes(13)) return buf; // no CR at all: already canonical
+  const text = buf.toString('utf8');
+  if (!text.includes('\r\n')) return buf;
+  return Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8');
+}
+
+export function sha256File(filePath) {
+  return crypto.createHash('sha256').update(readNormalizedBuffer(filePath)).digest('hex');
 }
 
 function walkRelativeCoreFiles(coreDir, subDir = '', out = []) {
@@ -49,10 +69,11 @@ export function buildManifest(baseDir) {
   const entries = {};
   for (const rel of relFiles) {
     const p = path.join(coreDir, rel);
-    const stat = fs.statSync(p);
+    // Hash and measure the canonical (LF) form so a CRLF working tree cannot poison the manifest.
+    const buf = readNormalizedBuffer(p);
     entries[rel] = {
-      sha256: sha256File(p),
-      bytes: stat.size
+      sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+      bytes: buf.length
     };
   }
   const meta = readPackageMeta(baseDir);

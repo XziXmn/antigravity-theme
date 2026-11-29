@@ -44,7 +44,16 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   compactEnabled: false,
   compactThresholdPct: 70,
   compactKeepTailTokens: 20000,
-  compactModel: ''
+  compactModel: '',
+  /**
+   * Re-apply the app.asar endpoint rewrite automatically while the relay is active.
+   *
+   * Antigravity updates restore the original `app.asar`, which silently breaks every model call
+   * (`connection refused`) until somebody clicks "开启接管" again. Keeping this on means the
+   * daemon heals itself after an update; rolling the patch back from the UI sets it to `false` so
+   * an explicit "cancel redirect" choice is never undone behind the user's back.
+   */
+  autoPatchAsar: true
 });
 
 export const Outcome = Object.freeze({
@@ -193,7 +202,8 @@ export function normalizeFlowConfig(raw) {
     compactEnabled: Boolean(src.compactEnabled),
     compactThresholdPct,
     compactKeepTailTokens,
-    compactModel
+    compactModel,
+    autoPatchAsar: src.autoPatchAsar !== false
   };
 }
 
@@ -264,6 +274,7 @@ export function sanitizeFlowPatch(base, patch) {
     if (!m) merged.compactModel = '';
     else if (!m.startsWith('-') && VALID_MODEL_ID_RE.test(m)) merged.compactModel = m;
   }
+  if (typeof p.autoPatchAsar === 'boolean') merged.autoPatchAsar = p.autoPatchAsar;
 
   base.flow = normalizeFlowConfig(merged);
 }

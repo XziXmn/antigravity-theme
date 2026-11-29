@@ -22,7 +22,7 @@ import {
   resolveMagpieRouteForRequest,
   sanitizeMagpiePatch
 } from '../core/flow/magpie-client.mjs';
-import { classifyModelLane } from '../core/flow/plan-execute.mjs';
+import { classifyModelLane, detectPlanExecuteTurnRole } from '../core/flow/plan-execute.mjs';
 import {
   SKIP_THOUGHT_SIGNATURE,
   buildMagpieV1BetaUrl,
@@ -1556,6 +1556,53 @@ test('classifyModelLane defaults native IDs to native even when nativeModels is 
   assert.equal(classifyModelLane('gemini-4-hydrogen-medium'), 'native');
   assert.equal(classifyModelLane('ag-mp-1234567890'), 'magpie');
   assert.equal(classifyModelLane('codex/gpt-6.2-sol'), 'magpie');
+});
+
+test('a plan-execute planning turn on a native model id still triggers the Magpie primary override', () => {
+  // Antigravity 2.36 stamps the planner with `gemini-4-neon-high` instead of an M537/M667/M681
+  // placeholder. Keying the Orchestrator check off the model literal alone made the override dead
+  // code there, so the panel silently kept using the native model.
+  const payload = {
+    model: 'gemini-4-neon-high',
+    request: {
+      systemInstruction: {
+        parts: [{ text: '<plan_execute_protocol>\nYou are planning.\n</plan_execute_protocol>' }]
+      },
+      tools: [{ functionDeclarations: [{ name: 'exit_plan_mode' }, { name: 'view_file' }] }],
+      contents: [{ role: 'user', parts: [{ text: 'do the thing' }] }]
+    }
+  };
+
+  const role = detectPlanExecuteTurnRole({
+    payload,
+    modelName: 'gemini-4-neon-high',
+    nativeMeta: null
+  });
+  assert.equal(role.role, 'plan');
+  assert.equal(role.reason, 'plan-execute-protocol');
+  assert.equal(role.isNativeOrchestratorPrimary, true, 'any plan-protocol turn is the orchestrator primary');
+
+  const cfg = normalizeMagpieConfig({ enabled: true, orchestratorModel: 'codex/gpt-6.2-sol' });
+  const route = resolveMagpieRouteForRequest({
+    modelName: 'gemini-4-neon-high',
+    isNativeOrchestratorPrimary: role.isNativeOrchestratorPrimary && role.role !== 'execute',
+    magpieCfg: cfg,
+    catalogIndex: buildMagpieCatalogIndex(SAMPLE_MODELS, cfg)
+  });
+  assert.equal(route.matched, true);
+  assert.equal(route.reason, 'orchestrator-primary-override');
+  assert.equal(route.candidates[0].model, 'codex/gpt-6.2-sol');
+
+  // Without the plan tool the same payload is an execution turn and must NOT be overridden.
+  const workerRole = detectPlanExecuteTurnRole({
+    payload: {
+      ...payload,
+      request: { ...payload.request, tools: [{ functionDeclarations: [{ name: 'view_file' }] }] }
+    },
+    modelName: 'gemini-4-neon-high'
+  });
+  assert.equal(workerRole.role, 'execute');
+  assert.equal(workerRole.isNativeOrchestratorPrimary, false);
 });
 
 test('settings UI mirrors native Orchestrator settings through two-level popovers', () => {

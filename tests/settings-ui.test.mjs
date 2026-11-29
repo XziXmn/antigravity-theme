@@ -1112,3 +1112,87 @@ test('Orchestrator picker mirrors native X8b / cX defaults (medium fallback, hig
   );
   assert.match(settingsSrc, /prefVal > 0 && \(families\.length === 0 \|\| familyHasModelId\(families, 'enum:' \+ prefVal\)\)/);
 });
+
+test('native Orchestrator preference writes both the native enum and the Magpie gateway model', async () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const telemetrySrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
+
+  // The native picker stores protobuf enums while the proxy routes on gateway model ids. Writing
+  // only the enum is what let a Magpie pick silently fall back to the native model whenever the
+  // language server refused or substituted the injected id.
+  const catalogue = {
+    variants: [
+      { modelId: 'ag-mp-3f2a1b-high', enumVal: 1601 },
+      { modelId: 'gemini-4-neon-high', enumVal: 1532 }
+    ],
+    grouped: {
+      'ag-mp-3f2a1b': { displayName: 'GPT-6.2-Sol · Codex' }
+    }
+  };
+
+  const sandbox = {
+    magpieState: {
+      config: { orchestratorModel: '', executorModel: '', defaultEfforts: {} },
+      status: { models: [{ id: 'codex/gpt-6.2-sol', displayName: 'GPT-6.2-Sol · Codex' }] }
+    },
+    prefs: [],
+    magpieSaveLocal(mutate) {
+      const draft = JSON.parse(JSON.stringify(sandbox.magpieState.config));
+      mutate(draft);
+      sandbox.magpieState.config = draft;
+    },
+    updateMagpieSection() {},
+    getNativeSettingsCtx() {
+      return {
+        getState: () => ({ setPrefValue: (k, v) => sandbox.prefs.push([k, v]) })
+      };
+    },
+    readNativeModelCatalogue: () => catalogue,
+    nativeFamilyKeyForModel: (id, grouped) => {
+      for (const k of Object.keys(grouped || {})) if (id === k || id.startsWith(k + '-')) return k;
+      return id;
+    }
+  };
+  vm.createContext(sandbox);
+  // `setNativeOrchPref` is declared `async function`; `extractFunctionBody` slices from the
+  // `function` keyword, so the `async` modifier has to be restored before evaluating.
+  const setPrefBody = extractFunctionBody(settingsSrc, 'setNativeOrchPref');
+  vm.runInContext(
+    [
+      extractFunctionBody(settingsSrc, 'resolveMagpieTargetForNativeEnum'),
+      'async ' + setPrefBody,
+      'this.resolveTarget = resolveMagpieTargetForNativeEnum;',
+      'this.setPref = setNativeOrchPref;'
+    ].join('\n'),
+    sandbox
+  );
+
+  // Values come from the vm realm, so compare fields instead of object identity across realms.
+  const mpTarget = sandbox.resolveTarget(1601);
+  assert.equal(mpTarget.modelId, 'codex/gpt-6.2-sol');
+  assert.equal(mpTarget.effort, 'high');
+  assert.equal(sandbox.resolveTarget(1532), null, 'a native enum has no gateway target');
+
+  await sandbox.setPref('orchestratorModel', 1601);
+  assert.equal(sandbox.prefs.at(-1)[0], 'orchestratorModel');
+  assert.equal(sandbox.prefs.at(-1)[1], 1601);
+  assert.equal(sandbox.magpieState.config.orchestratorModel, 'codex/gpt-6.2-sol');
+  assert.equal(sandbox.magpieState.config.defaultEfforts['codex/gpt-6.2-sol'], 'high');
+
+  await sandbox.setPref('orchestratorModel', 1532);
+  assert.equal(sandbox.prefs.at(-1)[1], 1532);
+  assert.equal(sandbox.magpieState.config.orchestratorModel, '', 'switching to a native model clears the override');
+
+  // Late-mount safety net: the model picker may be opened long after boot, so a cheap throttled
+  // pointerdown re-arm keeps the injected rows reachable instead of giving up after 5 seconds.
+  assert.match(settingsSrc, /document\.addEventListener\('pointerdown', reArmOrchRoles, true\)/);
+  assert.match(settingsSrc, /for \(const delay of \[800, 2500, 5000, 10000, 20000\]\)/);
+  assert.match(settingsSrc, /hasMagpieInFrontendStore/);
+
+  // Traffic redirect state and compaction count must read as two different facts; the old pill
+  // said "已接管" over a row that said "0 次", which looked like a broken redirect.
+  assert.ok(telemetrySrc.includes('流量已接管'));
+  assert.ok(telemetrySrc.includes('流量待接管'));
+  assert.ok(telemetrySrc.includes('未达 ${threshPct}% 阈值'));
+  assert.ok(!telemetrySrc.includes("? (isEn ? 'Hijacked' : '已接管')"));
+});

@@ -283,7 +283,14 @@ export function detectPlanExecuteTurnRole({
     if (!hasExitPlanModeTool) {
       return { role: 'execute', reason: 'plan-execute-protocol', isNativeOrchestratorPrimary: false };
     }
-    return { role: 'plan', reason: 'plan-execute-protocol', isNativeOrchestratorPrimary: isNativeOrchPrimary };
+    // A turn carrying `<plan_execute_protocol>` *and* the `exit_plan_mode` tool is the planner by
+    // definition, whatever model id the client stamped on it. Antigravity 2.36 sends
+    // `gemini-4-neon-high` there instead of an `M537/M667/M681` placeholder, so keying only off the
+    // model literal silently disabled the Orchestrator primary override — the user's Magpie
+    // primary model was never substituted and the panel looked broken. Step 1 of
+    // `resolveMagpieRouteForRequest` still wins for a directly-selected `ag-mp-*` id, so this only
+    // adds the native-model fallback the override exists for.
+    return { role: 'plan', reason: 'plan-execute-protocol', isNativeOrchestratorPrimary: true };
   }
 
   // 3. Dynamically discovered execution model (or fallback M669 worker flag before LS fetch)

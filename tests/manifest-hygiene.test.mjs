@@ -4,10 +4,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { verifyCoreIntegrity } from '../core/installer/manifest.mjs';
+import { buildManifest, readNormalizedBuffer, sha256File, verifyCoreIntegrity } from '../core/installer/manifest.mjs';
 import { BASE_VERSION } from '../core/daemon/paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -166,4 +168,44 @@ test('BASE_VERSION, package.json, and core/manifest.json versions stay strictly 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'manifest.json'), 'utf8'));
   assert.equal(BASE_VERSION, pkg.version);
   assert.equal(manifest.version, pkg.version);
+});
+
+test('manifest hashes text files in canonical LF form so a CRLF checkout cannot fake drift', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-lf-'));
+  try {
+    const coreDir = path.join(tmp, 'core');
+    fs.mkdirSync(coreDir, { recursive: true });
+    const body = 'export const value = 1;\nexport const other = 2;\n';
+    const crlfPath = path.join(coreDir, 'crlf.mjs');
+    const lfPath = path.join(coreDir, 'lf.mjs');
+    fs.writeFileSync(crlfPath, body.replace(/\n/g, '\r\n'), 'utf8');
+    fs.writeFileSync(lfPath, body, 'utf8');
+    fs.writeFileSync(path.join(coreDir, 'blob.bin'), Buffer.from([0x00, 0x0d, 0x0a, 0xff]), 'utf8');
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ name: 'x', version: '9.9.9' }), 'utf8');
+
+    assert.equal(sha256File(crlfPath), sha256File(lfPath), 'CRLF and LF copies must hash identically');
+    assert.equal(
+      readNormalizedBuffer(crlfPath).length,
+      Buffer.byteLength(body),
+      'normalized byte count is the LF size, not the CRLF size'
+    );
+    assert.equal(
+      crypto.createHash('sha256').update(readNormalizedBuffer(crlfPath)).digest('hex'),
+      crypto.createHash('sha256').update(body, 'utf8').digest('hex')
+    );
+    assert.deepEqual(
+      Array.from(readNormalizedBuffer(path.join(coreDir, 'blob.bin'))),
+      [0x00, 0x0d, 0x0a, 0xff],
+      'binary files keep their original bytes'
+    );
+
+    const manifest = buildManifest(tmp);
+    assert.equal(manifest.files['crlf.mjs'].sha256, manifest.files['lf.mjs'].sha256);
+    assert.equal(manifest.files['crlf.mjs'].bytes, Buffer.byteLength(body));
+    assert.equal(manifest.files['blob.bin'].sha256, sha256File(path.join(coreDir, 'blob.bin')));
+    assert.equal(manifest.files['blob.bin'].bytes, 4);
+    assert.equal(manifest.version, '9.9.9');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

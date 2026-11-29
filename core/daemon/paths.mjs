@@ -57,7 +57,8 @@ let DEFAULT_FLOW_CONFIG = {
   compactEnabled: false,
   compactThresholdPct: 70,
   compactKeepTailTokens: 20000,
-  compactModel: ''
+  compactModel: '',
+  autoPatchAsar: true
 };
 let normalizeFlowConfig = (raw) => Object.assign({}, DEFAULT_FLOW_CONFIG, raw && typeof raw === 'object' ? raw : {});
 let sanitizeFlowPatch = () => {};
