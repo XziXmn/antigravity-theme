@@ -94,6 +94,7 @@
 - **自动增量滑动压缩**：按模型真实上下文上限（512k / 200k）判定阈值（默认 `70%` / `80%`），后台自动汇总早期历史并保留最近安全尾窗，严格保护 `functionCall` / `functionResponse` 工具调用链不被拆散，支持多轮增量接力与原子回滚。
 - **原生压缩接管与主会话绑定**：拦截并改写客户端原生 `/compact` 提示词；通过 `trajectory_meta` 双向映射精准锁定主会话，不受系统提示词中 `<subagents>` 文档干扰。
 - **长连接保活与自愈守护**：解除 Node.js 默认 5 分钟请求超时与短 KeepAlive 限制，支持首包前瞬断自动重连、异常退避自愈及看门狗二次复核防误杀。
+- **`app.asar` 启动自愈与状态分离**：守护进程启动时自动检测并修复客户端入口补丁，Antigravity 升级后接管不会静默失效，无需手动重开设置开关；界面把「流量接管状态」与「压缩接管次数」拆开呈现，`hijackCount=0` 只代表本轮未触发压缩，不再被误读为接管失败。
 
 ### 3. Magpie 外部模型网关 & Orchestrator 路由
 
@@ -101,7 +102,9 @@
 
 - **本地网关自动发现**：探测 `yetone/magpie` 等本地网关的监听端口与可用模型清单，按需在模型选择器中原生注入「网关模型」分组，无需替换客户端资源文件。
 - **Orchestrator / 执行模型分层**：可将规划能力留给官方高配额模型，把执行步骤批量下沉到网关模型；两条链路各自独立选择模型与思考档位。
-- **降级链与冷却自愈**：按顺序尝试候选模型，单点失败自动冷却并在窗口结束后重新纳入；跨方言请求统一归一化 `tools` / `tool_choice` / 图片与思考字段，避免上游 Schema 差异导致的整轮失败。
+- **原生设置 ↔ 插件设置双向镜像**：原生 Orchestrator 面板与插件「模型网关」页是同一份配置的两个入口 —— 在任意一侧改规划或执行模型，另一侧实时对齐，不存在「两边各存一套、谁都不生效」的中间态。
+- **降级链、冷却自愈与自动回写**：按顺序尝试候选模型，单点失败自动冷却并在窗口结束后重新纳入；跨方言请求统一归一化 `tools` / `tool_choice` / 图片与思考字段，避免上游 Schema 差异导致的整轮失败。执行链一旦降级，后台自动把实际生效的模型回写进配置与原生选项。
+- **真实模型名与配额池隔离**：底栏悬浮卡、轮次流转、用量看板与请求明细一律展示上游响应里的真实调用模型，不再被客户端发包前写入的本地回退标签遮蔽；同族模型仍保留可读标签，带 `/` 或 `ag-mp-` / `ag-ext-` 前缀的网关模型自动排除在官方 `Gemini` / `Claude-GPT` 配额池之外。
 - **密钥与用量本地留存**：网关地址、密钥与模型别名只写入 `user/config.json`，请求明细与额度统计仍由本地面板统一呈现。
 
 ### 4. 中文体验与原生细节
@@ -118,8 +121,8 @@
 | :--- | :--- | :--- |
 | **Codex 昼夜主题** | 纯白浅色 (`codex-pure-white`) 与中性炭灰深色 (`codex-dark`)，随系统外观自动同步 | 默认开启 |
 | **额度预测与用量看板** | 顶栏 8 阶呼吸彩点、3-Card KPI 趋势、5h/7 天混合预测、24h 热力图与无限滚动请求明细 | 默认内置 |
-| **Flow 代理与滑动压缩** | 本地代理接管、自动增量滑动压缩、原生压缩改写、长连接保活与子智能体模型路由 | 按需开启接管 |
-| **Magpie 外部模型网关** | 本地网关发现、原生模型选择器注入、Orchestrator / 执行模型分层、降级链与冷却自愈 | 按需开启（随 `flow` 模块提供） |
+| **Flow 代理与滑动压缩** | 本地代理接管、自动增量滑动压缩、原生压缩改写、长连接保活与子智能体模型路由、`app.asar` 启动自愈 | 按需开启接管 |
+| **Magpie 外部模型网关** | 本地网关发现、原生模型选择器注入、Orchestrator / 执行模型分层、原生 ↔ 插件双向镜像、降级自动回写与配额池隔离 | 按需开启（随 `flow` 模块提供） |
 | **多账号凭据库管理** | 凭据捕获、OAuth2 回环登录、防串写 `pendingSwitch` 切换、低额度自动切号与平滑重启 | 默认内置 |
 | **会话统计与状态机** | 输入框底栏紧凑胶囊、四态指示灯、双栏悬浮详情卡（支持可选 **SSH Remote** 远端只读统计） | 默认开启（SSH 可选） |
 | **中文系界面本地化** | 融合精校 `3,000+` 词条，支持 **简体中文 (`zh-CN`) / 英文术语简中 (`zh-SG`) / 繁體中文 (`zh-TW`) / 英文** 即时切换，含分支/项目名防误译守卫与原生右键菜单汉化 | 默认开启 |
@@ -164,7 +167,8 @@ node install.mjs install --only theme,i18n,metrics
 | 命令 | 用途 |
 | :--- | :--- |
 | `node install.mjs install [--channel auto\|stable\|insiders] [--only <features>] [--minimal]` | 部署插件并注册后台守护服务 |
-| `node install.mjs update [--check] [--ref <branch\|tag>]` | 检查更新并升级（自动校验完整性、备份 `core.prev/`，保留 `user/`） |
+| `node install.mjs update [--check] [--ref <branch\|tag>]` | 检查更新并升级：按固定 commit SHA 拉取（避开 CDN 缓存撕裂）、未变更文件增量复用、SHA-256 全量校验、更新后强制重启守护进程，失败自动回滚（备份 `core.prev/`，保留 `user/`） |
+| `node install.mjs ensure` | 自愈巡检：守护进程失活时拉起，并复核本地转发端口与 `app.asar` 补丁状态 |
 | `node install.mjs relaunch [--channel auto\|stable\|insiders] [--force]` | 携带调试端口重启客户端并校验注入（含活跃会话保护） |
 | `node --disable-warning=ExperimentalWarning install.mjs doctor` | 检查 Node 环境、CDP 状态、`core/manifest.json` 哈希及页面挂载 |
 | `node install.mjs sync-i18n` / `npm run sync-i18n` | 同步上游中文词库与 `core/upstreams.json` |
@@ -223,8 +227,8 @@ node install.mjs build-manifest && npm run check && npm test && node install.mjs
 **antigravity-theme** is an enhancement suite for **Google Antigravity**, delivering a Codex light/dark theme, **hybrid 5h / 7-day quota forecasting & unified analytics**, **local Flow sliding-window compaction hijacking**, **a Magpie external-model gateway with Orchestrator routing**, multi-account credential management, and multi-variant Chinese localization (`3,000+` entries) via local CDP injection without modifying app UI assets.
 
 - **Quota Prediction & Analytics**: 60-minute sliding-window burn rate + Empirical Bayes cold-start smoothing, separated rolling 7-day vs calendar-month projections, manual/early reset detection, an 8-level breathing topbar badge, infinite-scroll request logs with 8-dimension per-request diagnostics, and a multi-account credential vault.
-- **Sliding Compaction Proxy (Local Flow Engine)**: Intercepts main-session requests, protects `functionCall`/`functionResponse` pairs during incremental multi-round compaction with atomic rollback, hijacks native `/compact` prompts, and keeps long-lived upstream streams resilient.
-- **Magpie Gateway & Orchestrator Routing**: Discovers local gateways, injects their models natively into the model picker, splits planning (official models) from execution (gateway models), and walks a cooling-down fallback chain while normalizing tool schemas across providers.
+- **Sliding Compaction Proxy (Local Flow Engine)**: Intercepts main-session requests, protects `functionCall`/`functionResponse` pairs during incremental multi-round compaction with atomic rollback, hijacks native `/compact` prompts, and keeps long-lived upstream streams resilient. The daemon re-asserts the `app.asar` entry patch on startup so client updates never silently drop the takeover, and the UI now separates throughput-takeover state from compaction-takeover count.
+- **Magpie Gateway & Orchestrator Routing**: Discovers local gateways, injects their models natively into the model picker, splits planning (official models) from execution (gateway models), and walks a cooling-down fallback chain while normalizing tool schemas across providers. Native Orchestrator settings and the plugin's gateway tab mirror each other in both directions, degraded execution turns write the effective model back into both, telemetry reports the upstream response model instead of the client-side fallback label, and gateway models are kept out of the official Gemini / Claude-GPT quota pools.
 - **Chinese & Native Polish**: `zh-CN` / `zh-SG` / `zh-TW` / `en` switching with code/branch/project mistranslation guards, localized Electron context menus, Antigravity `2.36.0` compatibility, and an always-on rule that enforces Chinese thinking, execution steps, and replies.
 - **Quick Start**: `git clone https://github.com/XziXmn/antigravity-theme.git && cd antigravity-theme && node install.mjs install` (requires **Node.js >= 22.13.0**).
 - **Credits & License**: Initially forked from `antigravity-codex-theme` and now evolving independently, with components from `agy-powertools`, `antigravity-context-viewer`, `antigravity-langpack`, `antigravity-zh-launcher`, `chuanban-antigravity-theme-patch`, `magpie`, `sub2api`, and `new-api`. Licensed under **GPL-3.0**.
