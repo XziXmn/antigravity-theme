@@ -4047,6 +4047,7 @@
           '</div></div>' +
           '</div>' +
           '</div>' +
+          '</div>' +
           // ==================== TAB 2: Accounts ====================
           '<div class="ag-s-tab-panel" data-settings-panel="accounts"' +
           (curSection === 'accounts' ? '' : ' hidden') +

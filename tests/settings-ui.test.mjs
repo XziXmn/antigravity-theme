@@ -961,3 +961,46 @@ test('Zero-flicker settings updates: patchNeedsFullReinject skips full reinject 
   );
   assert.match(cleanupBlock, /abortCtrl\.abort\(\)/);
 });
+
+test('Settings modal HTML structure: every tab panel is a direct sibling of .ag-s-sections', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const lines = settingsSrc.split('\n');
+  const PANELS = ['appearance', 'accounts', 'prompts', 'flow', 'magpie', 'advanced'];
+
+  let start = -1;
+  let end = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].includes('pane.innerHTML =')) start = i;
+    if (start !== -1 && i > start && /pane\.setAttribute\('data-ag-rendered-locale'/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  assert.ok(start > 0 && end > start, 'must locate the settings pane innerHTML template');
+
+  // Walk the template line by line tracking <div> nesting depth. A panel that is nested inside another
+  // panel is silently hidden together with its parent (only the first tab ever renders) — the regression
+  // this test exists to catch.
+  const seen = new Map();
+  let depth = 0;
+  for (let i = start; i < end; i += 1) {
+    const line = lines[i];
+    for (const key of PANELS) {
+      if (!seen.has(key) && line.includes(`data-settings-panel="${key}"`)) {
+        seen.set(key, { line: i + 1, depth });
+      }
+    }
+    depth += (line.match(/<div\b/g) || []).length - (line.match(/<\/div>/g) || []).length;
+  }
+
+  for (const key of PANELS) {
+    const hit = seen.get(key);
+    assert.ok(hit, `tab panel "${key}" must exist in the settings template`);
+    assert.equal(hit.depth, 1, `tab panel "${key}" must be a direct child of .ag-s-sections (got depth ${hit.depth})`);
+  }
+  assert.equal(depth, 0, 'settings template must close every <div> it opens');
+
+  const fileOpens = (settingsSrc.match(/<div\b/g) || []).length;
+  const fileCloses = (settingsSrc.match(/<\/div>/g) || []).length;
+  assert.equal(fileOpens, fileCloses, '75-settings-ui.js must keep balanced <div>/</div> counts');
+});
