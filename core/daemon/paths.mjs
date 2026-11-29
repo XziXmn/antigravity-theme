@@ -151,7 +151,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.0';
+  return '1.5.1';
 }
 
 export const BASE_VERSION = readBaseVersion();
