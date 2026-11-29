@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="#界面预览"><img src="https://img.shields.io/static/v1?label=UI%20SHOWCASE&message=4%20PANELS&color=0D9488&style=for-the-badge&labelColor=181818" alt="UI Showcase"></a>
+  <a href="#界面预览"><img src="https://img.shields.io/static/v1?label=UI%20SHOWCASE&message=6%20PANELS&color=0D9488&style=for-the-badge&labelColor=181818" alt="UI Showcase"></a>
   <a href="#ai-一键引导安装"><img src="https://img.shields.io/static/v1?label=AI%20SETUP&message=SKILL.md&color=2B7FFF&style=for-the-badge&labelColor=181818&logo=googlegemini&logoColor=white" alt="AI Setup"></a>
   <a href="#命令行安装"><img src="https://img.shields.io/static/v1?label=CLI%20INSTALL&message=--only&color=6366F1&style=for-the-badge&labelColor=181818&logo=gnubash&logoColor=white" alt="CLI Install"></a>
 </p>
@@ -63,6 +63,20 @@
     <td>
       <img src="assets/settings-accounts-panel.png" alt="6 Tab 增强设置与多账号凭据库" width="100%" />
       <p>原生嵌入 Antigravity 设置弹窗，集中管理 OAuth2 多账号捕获、防串写切换、低额度自动切号，以及主题、代理、汉化与外部模型网关开关。</p>
+    </td>
+  </tr>
+  <tr>
+    <th>Magpie 外部模型网关 & 双向镜像配置</th>
+    <th>Orchestrator 分层 & 原生模型注入</th>
+  </tr>
+  <tr>
+    <td>
+      <img src="assets/magpie-gateway-panel.png" alt="Magpie 外部模型网关与双向镜像配置" width="100%" />
+      <p>自动发现本地网关模型与默认思考档位，集中配置 Orchestrator 规划 / 执行模型与执行降级链，并与原生 Orchestrator 设置实时双向同步。</p>
+    </td>
+    <td>
+      <img src="assets/orchestrator-model-picker.png" alt="Orchestrator 分层与原生模型注入" width="100%" />
+      <p>直接在原生模型选择器与 Orchestrator 二级菜单中注入 Magpie 网关模型，支持规划走原生、执行走网关，并在失败时按降级链自动切换。</p>
     </td>
   </tr>
 </table>
