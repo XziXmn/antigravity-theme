@@ -1113,6 +1113,31 @@ test('Orchestrator picker mirrors native X8b / cX defaults (medium fallback, hig
   assert.match(settingsSrc, /prefVal > 0 && \(families\.length === 0 \|\| familyHasModelId\(families, 'enum:' \+ prefVal\)\)/);
 });
 
+test('injected Magpie role keys collapse every effort suffix into one family', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const sandbox = {};
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [extractFunctionBody(settingsSrc, 'collectMagpieOrchestratorRoleKeys'), 'this.collect = collectMagpieOrchestratorRoleKeys;'].join('\n'),
+    sandbox
+  );
+
+  const cmc = [
+    { modelId: 'ag-mp-4f6b490ff8-low' },
+    { modelId: 'ag-mp-4f6b490ff8-high' },
+    { modelId: 'ag-mp-4f6b490ff8-ultra' },
+    { modelId: 'ag-mp-dbb9899470-none' },
+    { modelId: 'ag-mp-dbb9899470' },
+    { modelId: 'ag-mp-orch-should-skip-high' },
+    { modelId: 'gemini-4-neon-high' }
+  ];
+  const keys = sandbox.collect({ getState: () => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: cmc } } }) });
+
+  // The native role walk renders one family per key. Leaving `ultra`/`none` attached produced
+  // phantom groups (`ag-mp-xxx-ultra`) that the native submenu could not resolve.
+  assert.deepEqual(Array.from(keys), ['ag-mp-4f6b490ff8', 'ag-mp-dbb9899470']);
+});
+
 test('native Orchestrator preference writes both the native enum and the Magpie gateway model', async () => {
   const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
   const telemetrySrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');

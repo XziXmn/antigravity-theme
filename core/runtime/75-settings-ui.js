@@ -1341,7 +1341,10 @@
         for (const item of cmc) {
           const mid = String(item?.modelId || '').trim();
           if (!mid || !mid.startsWith('ag-mp-') || mid.startsWith('ag-mp-orch-')) continue;
-          const roleKey = mid.replace(/-(low|medium|high|xhigh|max)$/, '');
+          // Strip the *full* effort vocabulary, not just the native five: a gateway model exposing
+          // `none`/`ultra` otherwise registers `ag-mp-xxx-ultra` as its own family, which the
+          // native role walk then tries to render as a separate group.
+          const roleKey = mid.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, '');
           if (roleKey && !seen.has(roleKey)) {
             seen.add(roleKey);
             keys.push(roleKey);
