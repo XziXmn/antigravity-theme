@@ -105,7 +105,13 @@ export function diffManifestFiles(localManifest, remoteManifest) {
 
 async function defaultFetchJson(url, { timeoutMs = 10000, headers = {} } = {}) {
   const res = await fetch(url, {
-    headers: Object.assign({ 'User-Agent': 'antigravity-theme-updater' }, headers),
+    headers: Object.assign(
+      // raw.githubusercontent.com sits behind Fastly, which happily serves a five-minute-old
+      // manifest next to freshly pushed files. Asking intermediaries not to reuse a copy is what
+      // keeps the version check honest right after a push.
+      { 'User-Agent': 'antigravity-theme-updater', 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+      headers
+    ),
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!res.ok) {
@@ -116,13 +122,66 @@ async function defaultFetchJson(url, { timeoutMs = 10000, headers = {} } = {}) {
 
 async function defaultFetchBuffer(url, { timeoutMs = 15000 } = {}) {
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'antigravity-theme-updater' },
+    headers: { 'User-Agent': 'antigravity-theme-updater', 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} for ${url}`);
   }
   return Buffer.from(await res.arrayBuffer());
+}
+
+/**
+ * Retries transient network failures. A single dropped TLS connection used to abort the whole
+ * update; a couple of retries with a short backoff makes the updater survive a flaky link while
+ * still failing fast on a genuine 4xx (which will never succeed on retry).
+ */
+function isRetryableFetchError(err) {
+  const msg = String(err?.message || err || '');
+  const status = Number((msg.match(/HTTP (\d{3})/) || [, 0])[1]) || 0;
+  if (status === 429 || (status >= 500 && status <= 599)) return true;
+  if (status >= 400 && status < 500) return false;
+  return true; // transport failure / timeout / DNS
+}
+
+async function withFetchRetry(fn, { retries = 2, delays = [400, 1000] } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries || !isRetryableFetchError(err)) break;
+      await new Promise((r) => setTimeout(r, delays[Math.min(attempt, delays.length - 1)]));
+    }
+  }
+  throw lastErr;
+}
+
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const VERSION_TAG_RE = /^v\d+\.\d+\.\d+/i;
+
+/**
+ * Turns a mutable ref (`main`) into the commit it pointed at a moment ago.
+ *
+ * `raw.githubusercontent.com/<ref>/...` resolves the branch on every request, so a push landing
+ * mid-update can mix a brand-new `manifest.json` with five-minute-old `core/*` bodies — the exact
+ * shape of a "SHA-256 mismatch" abort. Pinning one commit for the whole download removes that
+ * window. Anything that is not resolvable (rate limit, offline, mocked fetch) silently falls back
+ * to the original ref so an update still works on a degraded network.
+ */
+export async function resolveImmutableRef(ref, fetchJson = defaultFetchJson) {
+  const clean = String(ref || '').trim() || UPDATE_REPO.branch;
+  if (COMMIT_SHA_RE.test(clean) || VERSION_TAG_RE.test(clean)) return clean;
+  try {
+    const meta = await fetchJson(
+      `https://api.github.com/repos/${UPDATE_REPO.owner}/${UPDATE_REPO.name}/commits/${encodeURIComponent(clean)}`,
+      { timeoutMs: 5000, headers: { Accept: 'application/vnd.github+json' } }
+    );
+    const sha = String(meta?.sha || '').trim();
+    if (COMMIT_SHA_RE.test(sha)) return sha;
+  } catch {}
+  return clean;
 }
 
 export async function checkForUpdates({
@@ -137,9 +196,12 @@ export async function checkForUpdates({
   let releaseMeta = null;
 
   try {
-    remoteManifest = await fetchJson(buildRawGitHubUrl('core/manifest.json', UPDATE_REPO.branch), {
-      timeoutMs: 10000
-    });
+    // Read the manifest through a commit SHA so a push mid-check cannot pair a fresh manifest
+    // with stale file bodies (and so a five-minute Fastly cache cannot hide a brand-new push).
+    const mainRef = await resolveImmutableRef(UPDATE_REPO.branch, fetchJson);
+    remoteManifest = await withFetchRetry(() =>
+      fetchJson(buildRawGitHubUrl('core/manifest.json', mainRef), { timeoutMs: 10000 })
+    );
   } catch (err) {
     return {
       ok: false,
@@ -275,7 +337,12 @@ export async function applyPluginUpdate({
   const stageDir = path.join(targetDir, `.update-stage-${Date.now()}`);
 
   try {
-    const remoteManifest = await fetchJson(buildRawGitHubUrl('core/manifest.json', cleanRef), { timeoutMs: 12000 });
+    // Pin the whole download to one commit. Reading a branch name per file lets a push that lands
+    // mid-update mix a new manifest with stale bodies, which surfaces as a bogus SHA-256 mismatch.
+    const effectiveRef = await resolveImmutableRef(cleanRef, fetchJson);
+    const remoteManifest = await withFetchRetry(() =>
+      fetchJson(buildRawGitHubUrl('core/manifest.json', effectiveRef), { timeoutMs: 12000 })
+    );
     if (!remoteManifest || typeof remoteManifest !== 'object' || !remoteManifest.files || typeof remoteManifest.files !== 'object') {
       throw new Error('Invalid remote core/manifest.json');
     }
@@ -320,17 +387,46 @@ export async function applyPluginUpdate({
     fs.mkdirSync(stageCore, { recursive: true });
 
     const verifiedManifestFiles = {};
+    let reusedCount = 0;
+    let downloadedCount = 0;
     await runPool(selectedEntries, 6, async ([rel, meta]) => {
       if (!meta || typeof meta.sha256 !== 'string') {
         throw new Error(`Missing sha256 metadata for core/${rel}`);
       }
-      const rawBuf = await fetchBuffer(buildRawGitHubUrl(`core/${rel}`, cleanRef), { timeoutMs: 15000 });
-      const check = verifyBufferSha256(rawBuf, meta.sha256);
-      if (!check.ok) {
-        throw new Error(`SHA-256 mismatch for core/${rel}`);
-      }
       const dstPath = path.join(stageCore, rel);
       fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+
+      // Files whose local bytes already match the remote hash never need a round trip. On a normal
+      // release this turns ~70 HTTPS requests into a handful, which is the difference between a
+      // two-second update and one that dies on a slow link.
+      let check = null;
+      const localPath = path.join(targetCore, rel);
+      try {
+        if (fs.existsSync(localPath)) {
+          check = verifyBufferSha256(fs.readFileSync(localPath), meta.sha256);
+        }
+      } catch {
+        check = null;
+      }
+      if (check?.ok) {
+        reusedCount += 1;
+      } else {
+        check = null;
+        let rawBuf = null;
+        try {
+          rawBuf = await withFetchRetry(() =>
+            fetchBuffer(buildRawGitHubUrl(`core/${rel}`, effectiveRef), { timeoutMs: 15000 })
+          );
+        } catch (err) {
+          throw new Error(`Cannot download core/${rel}: ${err?.message || String(err)}`);
+        }
+        check = verifyBufferSha256(rawBuf, meta.sha256);
+        if (!check.ok) {
+          throw new Error(`SHA-256 mismatch for core/${rel}`);
+        }
+        downloadedCount += 1;
+      }
+
       fs.writeFileSync(dstPath, check.buf);
       verifiedManifestFiles[rel] = { sha256: meta.sha256, bytes: check.buf.length };
     });
@@ -343,10 +439,15 @@ export async function applyPluginUpdate({
     fs.mkdirSync(stageTop, { recursive: true });
     for (const topFile of TOP_LEVEL_SYNC_FILES) {
       try {
-        const buf = await fetchBuffer(buildRawGitHubUrl(topFile, cleanRef), { timeoutMs: 10000 });
+        const localTopPath = path.join(targetDir, topFile);
+        const localTopBuf = fs.existsSync(localTopPath) ? fs.readFileSync(localTopPath) : null;
+        // Docs are best-effort, so no retry ladder here: a missing README must never stall an
+        // otherwise healthy core/ update.
+        const buf = await fetchBuffer(buildRawGitHubUrl(topFile, effectiveRef), { timeoutMs: 10000 });
         if (topFile === 'package.json') {
           JSON.parse(buf.toString('utf8'));
         }
+        if (localTopBuf && localTopBuf.equals(buf)) continue;
         fs.writeFileSync(path.join(stageTop, topFile), buf);
       } catch {
         // Non-fatal for auxiliary doc files
@@ -364,9 +465,22 @@ export async function applyPluginUpdate({
       copyDirRecursive(targetCore, targetPrev);
     }
 
-    // Replace core/ atomically from verified staging copy (never touches user/)
-    fs.rmSync(targetCore, { recursive: true, force: true });
-    copyDirRecursive(stageCore, targetCore);
+    // Swap in the verified staging copy (never touches user/). A half-finished swap used to leave
+    // core/ gutted — on Windows one locked file was enough to brick the whole plugin — so a failed
+    // replace now restores the previous tree before rethrowing.
+    try {
+      fs.rmSync(targetCore, { recursive: true, force: true });
+      copyDirRecursive(stageCore, targetCore);
+    } catch (replaceErr) {
+      const restoreFrom = fs.existsSync(targetPrev) ? targetPrev : backupDir;
+      if (restoreFrom && fs.existsSync(restoreFrom)) {
+        try {
+          fs.rmSync(targetCore, { recursive: true, force: true });
+          copyDirRecursive(restoreFrom, targetCore);
+        } catch {}
+      }
+      throw new Error(`Cannot replace core/: ${replaceErr?.message || String(replaceErr)} (rolled back)`);
+    }
 
     for (const topFile of TOP_LEVEL_SYNC_FILES) {
       const stagedTopFile = path.join(stageTop, topFile);
@@ -404,7 +518,17 @@ export async function applyPluginUpdate({
             }
             const child = spawn(
               process.execPath,
-              ['--disable-warning=ExperimentalWarning', installScript, 'install', '--target-dir', targetDir, '--from-updater'],
+              [
+                '--disable-warning=ExperimentalWarning',
+                installScript,
+                'install',
+                '--target-dir',
+                targetDir,
+                // Without --force-restart the in-place install sees a healthy daemon and reuses it,
+                // so the freshly written files never actually reach the running process.
+                '--force-restart',
+                '--from-updater'
+              ],
               {
                 detached: true,
                 stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
@@ -430,6 +554,9 @@ export async function applyPluginUpdate({
       previousVersion: installed.version,
       version: newVersion,
       filesUpdated: selectedEntries.length,
+      filesReused: reusedCount,
+      filesDownloaded: downloadedCount,
+      resolvedRef: effectiveRef,
       backupDir,
       restarting: Boolean(scheduleRestart),
       error: ''

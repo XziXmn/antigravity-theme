@@ -713,6 +713,106 @@ test('updater validates semver/paths, verifies SHA-256, backs up core/, and pres
   }
 });
 
+test('updater pins one commit SHA per apply and skips files already verified on disk', async () => {
+  const PINNED_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9001122334';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-updater-pin-'));
+  try {
+    const coreDir = path.join(tmpDir, 'core');
+    fs.mkdirSync(path.join(coreDir, 'runtime'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'user'), { recursive: true });
+
+    const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+    const unchanged = Buffer.from('// already on disk\n', 'utf8');
+    const newBody = Buffer.from('// freshly published\n', 'utf8');
+    const staleBody = Buffer.from('// stale\n', 'utf8');
+    const aux = [Buffer.from('/* css */\n'), Buffer.from('{}\n'), Buffer.from('// telemetry\n')];
+
+    // A full (non-sparse) install: the three marker files must exist in the local manifest keys,
+    // otherwise the updater treats this tree as a minimal checkout and rewrites the selection.
+    const remoteFiles = {
+      'runtime/00-head.js': { sha256: sha(unchanged), bytes: unchanged.length },
+      'runtime/90-tail.js': { sha256: sha(newBody), bytes: newBody.length },
+      'styles/10-light-codex.css': { sha256: sha(aux[0]), bytes: aux[0].length },
+      'i18n.json': { sha256: sha(aux[1]), bytes: aux[1].length },
+      'runtime/50-telemetry-ui.js': { sha256: sha(aux[2]), bytes: aux[2].length }
+    };
+    const localManifest = {
+      version: '1.5.0',
+      files: {
+        'runtime/00-head.js': { sha256: sha(unchanged), bytes: unchanged.length },
+        'runtime/90-tail.js': { sha256: sha(staleBody), bytes: staleBody.length },
+        'styles/10-light-codex.css': { sha256: 'old', bytes: 1 },
+        'i18n.json': { sha256: 'old', bytes: 1 },
+        'runtime/50-telemetry-ui.js': { sha256: 'old', bytes: 1 }
+      }
+    };
+    fs.writeFileSync(path.join(coreDir, 'runtime', '00-head.js'), unchanged);
+    fs.writeFileSync(path.join(coreDir, 'runtime', '90-tail.js'), staleBody);
+    fs.writeFileSync(path.join(coreDir, 'manifest.json'), JSON.stringify(localManifest));
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'antigravity-codex-theme', version: '1.5.0' }));
+
+    const requestedFileUrls = [];
+    const committedUrls = [];
+    const res = await applyPluginUpdate({
+      targetDir: tmpDir,
+      ref: 'main',
+      scheduleRestart: false,
+      fetchJson: async (url) => {
+        committedUrls.push(url);
+        if (url.includes('/commits/')) return { sha: PINNED_SHA };
+        if (url.includes('manifest.json')) {
+          return { name: 'antigravity-codex-theme', version: '1.6.0', files: remoteFiles };
+        }
+        throw new Error('unexpected json url ' + url);
+      },
+      fetchBuffer: async (url) => {
+        requestedFileUrls.push(url);
+        if (url.includes('runtime/00-head.js')) return unchanged;
+        if (url.includes('runtime/90-tail.js')) return newBody;
+        if (url.includes('styles/10-light-codex.css')) return aux[0];
+        if (url.includes('i18n.json')) return aux[1];
+        if (url.includes('runtime/50-telemetry-ui.js')) return aux[2];
+        throw new Error('optional doc omitted');
+      }
+    });
+
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.resolvedRef, PINNED_SHA);
+    // The branch ref must be resolved exactly once, and every body must come from that commit —
+    // otherwise a push landing mid-update mixes revisions and trips a bogus SHA-256 mismatch.
+    assert.match(
+      committedUrls.find((u) => u.includes('/commits/')) || '',
+      /\/commits\/main$/
+    );
+    for (const url of requestedFileUrls) {
+      assert.ok(url.includes(PINNED_SHA), 'unpinned download url: ' + url);
+    }
+    assert.equal(res.filesReused, 1);
+    assert.equal(res.filesDownloaded, 4);
+    assert.ok(
+      !requestedFileUrls.some((u) => u.includes('runtime/00-head.js')),
+      'an already verified file must not be re-downloaded'
+    );
+    assert.equal(
+      fs.readFileSync(path.join(coreDir, 'runtime', '90-tail.js'), 'utf8'),
+      '// freshly published\n'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('self-update restart path forces a daemon restart so new core/ code actually goes live', () => {
+  const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon', 'updater.mjs'), 'utf8');
+  const installSrc = fs.readFileSync(path.join(ROOT_DIR, 'install.mjs'), 'utf8');
+
+  // Without --force-restart an in-place update sees a healthy daemon, reuses it, and the freshly
+  // written files never reach the running process.
+  assert.match(updaterSrc, /'--force-restart',\s*\n\s*'--from-updater'/);
+  assert.match(installSrc, /const forceRestart = [^;]*fromUpdater[^;]*;/);
+  assert.match(installSrc, /'--force-restart',\s*\n\s*'--from-updater'/);
+});
+
 test('Custom system prompt & lifecycle hooks: runner evaluation, destructive command guard, and non-destructive GEMINI.md/hooks.json sync', () => {
   // 1. Config patch sanitization
   const patched = sanitizeConfigPatch({}, {

@@ -406,7 +406,7 @@ async function runInstall() {
     }
   })();
 
-  const forceRestart = hasFlag('--force-restart') || hasFlag('--restart') || Boolean(backupCreated);
+  const forceRestart = hasFlag('--force-restart') || hasFlag('--restart') || fromUpdater || Boolean(backupCreated);
   const runningPids = findRunningDaemonPids({ platform: process.platform });
   let relayListening = await probeTcpEndpoint(flowPort);
   const daemonHealthy = runningPids.length === 1 && (!currentCfg.modules?.flow || relayListening);
@@ -648,9 +648,19 @@ async function runUpdate() {
   }
   const installScript = path.join(targetDir, 'install.mjs');
   if (fs.existsSync(installScript)) {
-    spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', installScript, 'install', '--target-dir', targetDir], {
-      stdio: 'inherit'
-    });
+    spawnSync(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        installScript,
+        'install',
+        '--target-dir',
+        targetDir,
+        '--force-restart',
+        '--from-updater'
+      ],
+      { stdio: 'inherit' }
+    );
   }
   console.log(JSON.stringify(applyRes, null, 2));
 }

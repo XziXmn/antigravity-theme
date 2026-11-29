@@ -2718,7 +2718,9 @@
         if (paneEl) window.__ag_settings_scroll_top = paneEl.scrollTop;
         renderPane();
 
-        const res = await callDaemonBinding('__agApplyPluginUpdate', { ref }, 60000);
+        // A cold update still downloads the daemon bundle over a slow link; 60s used to time out
+        // halfway through the swap and leave the UI claiming failure after a successful write.
+        const res = await callDaemonBinding('__agApplyPluginUpdate', { ref }, 120000);
         if (disposed) return;
         if (!res || !res.ok) {
           uiState.update = Object.assign({}, uiState.update, {

@@ -77,8 +77,8 @@
       "bytes": 7772
     },
     "daemon/updater.mjs": {
-      "sha256": "99a18fa6d80e276035e3f746463e9474c008d7d32434f5dad01b0829abacc9a1",
-      "bytes": 15929
+      "sha256": "fb7715660a2c450aa7e0d889fb2fa26d4e996412613c402616175ef2d694dd9f",
+      "bytes": 21504
     },
     "daemon/usage-analytics.mjs": {
       "sha256": "ffe3ca953c2e4ba93cc69ccf245fba31a558ab87e4508dcab89788b9ed7b36d3",
@@ -213,8 +213,8 @@
       "bytes": 46575
     },
     "runtime/75-settings-ui.js": {
-      "sha256": "465c085609bba6c133d585a11b6127fed4a744b85bd12c5c7c36184c6a2f5880",
-      "bytes": 282779
+      "sha256": "1f62e2d6637a64b8cdb67965ee60765fbfe2c3995ca447ee1123d73ea9090590",
+      "bytes": 282974
     },
     "runtime/78-flow-mode-picker.js": {
       "sha256": "3224938cc1f71cd50e37f8f277979707c7fb1175ca6d3bd11a32f9abdcde847c",
