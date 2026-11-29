@@ -57,7 +57,7 @@ export const FEATURE_GROUPS = Object.freeze({
   },
   i18n: {
     id: 'i18n',
-    label: '中文系界面本地化（2,300+ 词条，支持简中 / 英文术语简中 / 繁體）',
+    label: '中文系界面本地化（3,000+ 词条，支持简中 / 英文术语简中 / 繁體）',
     configKeys: ['i18n'],
     sparsePaths: [
       '/core/i18n.json',

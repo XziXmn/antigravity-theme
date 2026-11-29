@@ -31,12 +31,27 @@
   window.__ag_i18n_locale = ACTIVE_LOCALE;
 
   let scanBodyFn = null;
+  let i18nInitialScanDone = false;
   const I18N_OBS_OPTS = {
     childList: true,
     subtree: true,
     characterData: true,
     attributes: true,
     attributeFilter: ['title', 'aria-label', 'placeholder', 'data-tooltip-content']
+  };
+
+  // 页面补丁可能替换 Array.prototype.map；热路径兜底把原生实现还原回去
+  const restoreNativeArrayMap = () => {
+    if (window.__ag_orig_array_map && Array.prototype.map !== window.__ag_orig_array_map) {
+      try {
+        Object.defineProperty(Array.prototype, 'map', {
+          value: window.__ag_orig_array_map,
+          writable: true,
+          configurable: true,
+          enumerable: false
+        });
+      } catch (e) {}
+    }
   };
 
   if (I18N_ACTIVE) {
@@ -216,7 +231,44 @@
           dynPluginsIn: (x) => x + ' 中的外掛',
           dynFilterSkills: (x) => '篩選技能與規則：' + x,
           dynSeeNMore: (n) => '檢視另外 ' + n + ' 項',
-          dynSeeNMoreSkills: (n) => '檢視另外 ' + n + ' 項技能與規則'
+          dynSeeNMoreSkills: (n) => '檢視另外 ' + n + ' 項技能與規則',
+          stepsChip: (n) => n + ' 步',
+          daysCount: (n) => n + ' 天',
+          secondsCount: (n) => n + ' 秒',
+          moveToGroupNamed: (t) => '移至分組：' + t,
+          removeFromRecent: (t) => '從最近記錄移除 ' + t,
+          systemDefaultApp: (app) => '系統預設（' + app + '）',
+          deleteEntityPrefix: '刪除',
+          deleteEntityNoun: { project: '專案', workspace: '工作區', group: '分組', conversation: '對話' },
+          suffixDefault: '（預設）',
+          suffixExperimental: '（實驗性）',
+          pinVerb: '釘選',
+          unpinVerb: '取消釘選',
+          ephemeralBareNoun: {
+            file: '檔案',
+            files: '檔案',
+            artifact: '產物',
+            artifacts: '產物',
+            command: '指令',
+            commands: '指令'
+          },
+          ephemeralConjCount: '和 ',
+          ephemeralConjBare: '與',
+          swarmOfTasksDone: (a, b) => '已完成 ' + a + ' / ' + b + ' 項任務',
+          swarmOfDone: (a, b) => '已完成 ' + a + ' / ' + b,
+          swarmThreadsOpen: (n) => n + ' 個進行中的話題',
+          swarmWaitingOn: (h) => '等待 ' + h,
+          swarmWorkingFor: (h) => '正在為 ' + h + ' 工作',
+          swarmUpNext: (t) => '接下來 · ' + t,
+          swarmExportingPct: (p) => '正在匯出 ' + p + '%',
+          swarmRenderingFile: (f) => '正在轉譯 ' + f + '…',
+          swarmDownloadFile: (f) => '下載 ' + f,
+          swarmShowEarlierPosts: (n, older) => '顯示更早的 ' + n + ' 條發言（還有 ' + older + ' 條更早）',
+          swarmLoadingEarlier: (n) => '正在載入更早的發言…（還有 ' + n + ' 條更早）',
+          swarmOpenHandle: (h) => '開啟 ' + h,
+          swarmGotoBoard: (n) => '跳轉到看板中的 #' + n,
+          swarmTo: (h) => '發給 ' + h,
+          swarmFrom: (h) => '來自 ' + h
         }
       : {
           unitSec: '秒',
@@ -390,7 +442,49 @@
           dynPluginsIn: (x) => x + (IS_SG ? ' 中的 Plugin' : ' 中的插件'),
           dynFilterSkills: (x) => (IS_SG ? '筛选 Skill 与规则：' : '筛选技能与规则：') + x,
           dynSeeNMore: (n) => '查看另外 ' + n + ' 项',
-          dynSeeNMoreSkills: (n) => '查看另外 ' + n + (IS_SG ? ' 项 Skill 与规则' : ' 项技能与规则')
+          dynSeeNMoreSkills: (n) => '查看另外 ' + n + (IS_SG ? ' 项 Skill 与规则' : ' 项技能与规则'),
+          stepsChip: (n) => n + ' 步',
+          daysCount: (n) => n + ' 天',
+          secondsCount: (n) => n + ' 秒',
+          moveToGroupNamed: (t) => '移至分组：' + t,
+          removeFromRecent: (t) => '从最近记录移除 ' + t,
+          systemDefaultApp: (app) => '系统默认（' + app + '）',
+          deleteEntityPrefix: '删除',
+          deleteEntityNoun: {
+            project: '项目',
+            workspace: IS_SG ? 'Workspace' : '工作区',
+            group: '分组',
+            conversation: '对话'
+          },
+          suffixDefault: '（默认）',
+          suffixExperimental: '（实验性）',
+          pinVerb: '置顶',
+          unpinVerb: '取消置顶',
+          ephemeralBareNoun: {
+            file: '文件',
+            files: '文件',
+            artifact: IS_SG ? 'Artifact' : '产物',
+            artifacts: IS_SG ? 'Artifact' : '产物',
+            command: '命令',
+            commands: '命令'
+          },
+          ephemeralConjCount: '和 ',
+          ephemeralConjBare: '与',
+          swarmOfTasksDone: (a, b) => '已完成 ' + a + ' / ' + b + ' 项任务',
+          swarmOfDone: (a, b) => '已完成 ' + a + ' / ' + b,
+          swarmThreadsOpen: (n) => n + ' 个进行中的话题',
+          swarmWaitingOn: (h) => '等待 ' + h,
+          swarmWorkingFor: (h) => '正在为 ' + h + ' 工作',
+          swarmUpNext: (t) => '接下来 · ' + t,
+          swarmExportingPct: (p) => '正在导出 ' + p + '%',
+          swarmRenderingFile: (f) => '正在渲染 ' + f + '…',
+          swarmDownloadFile: (f) => '下载 ' + f,
+          swarmShowEarlierPosts: (n, older) => '显示更早的 ' + n + ' 条发言（还有 ' + older + ' 条更早）',
+          swarmLoadingEarlier: (n) => '正在加载更早的发言…（还有 ' + n + ' 条更早）',
+          swarmOpenHandle: (h) => '打开 ' + h,
+          swarmGotoBoard: (n) => '跳转到看板中的 #' + n,
+          swarmTo: (h) => '发给 ' + h,
+          swarmFrom: (h) => '来自 ' + h
         };
 
     function splitTopLevelSelectors(selStr) {
@@ -539,6 +633,13 @@
       /^Updated\s+(?:((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}|\d{1,2}月\d{1,2}日),\s*)?((?:上午|下午)?\s*\d{1,2}:\d{2}(?:\s*[AP]M)?)$/;
 
     const RE_FILES_CHANGED = /^(\d+)\s+files?\s+changed$/i;
+    const RE_STEPS_CHIP = /^(\d+(?:\/\d+)?)\s+steps?$/i;
+    const RE_DAYS_COUNT = /^(\d+)\s+days?$/i;
+    const RE_SECONDS_COUNT = /^(\d+)\s+seconds?$/i;
+    const RE_MOVE_TO_GROUP_NAMED = /^Move to Group:\s*(.+)$/i;
+    const RE_REMOVE_FROM_RECENT = /^Remove\s+(.+?)\s+from\s+Recent$/i;
+    const RE_SYSTEM_DEFAULT_APP = /^System default\s*\((.+)\)$/i;
+    const RE_DELETE_ENTITY = /^Delete\s+(project|workspace|group|conversation)$/i;
     const RE_TOOLS = /^(\d+)\s+tools?$/i;
     const RE_DEMOTED = /^(\d+)\s+demoted$/i;
     const RE_EXCLUDED = /^(\d+)\s+excluded$/i;
@@ -561,8 +662,34 @@
     const RE_RUNNING_FOR = /^Running\s+for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
     const RE_EPHEMERAL_SUMMARY =
       /^(Explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|Ran\s+(?:\d+\s+)?commands?|Edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?)(?:,\s*(explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|ran\s+(?:\d+\s+)?commands?|edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?))*$/i;
-    const RE_EPHEMERAL_COUNT_CLAUSE = /^(explored|edited|ran)\s+(\d+)\s+(files?|artifacts?|commands?)$/i;
+    const RE_EPHEMERAL_DUAL_OR_COUNT_CLAUSE =
+      /^(explored|edited|ran)\s+(?:(\d+)\s+)?(files?|artifacts?|commands?)(?:\s+and\s+(?:(\d+)\s+)?(files?|artifacts?|commands?))?$/i;
+    function formatEphemeralObjectZh(count, noun) {
+      const lowNoun = String(noun || '').toLowerCase();
+      if (count) return count + ' ' + (L.ephemeralCountNoun[lowNoun] || noun);
+      return L.ephemeralBareNoun[lowNoun] || noun;
+    }
     const RE_EPHEMERAL_ACTIVE = /^(Editing|Reading|Listing|Searching)\s+(.+)$/;
+    const RE_EPHEMERAL_PATH_OR_CODE = /[\/\\_`"'~*@#<>[\]{}=+$]|\.\w|\.\*/;
+    const RE_EPHEMERAL_SINGLE_IDENT = /^(?:[A-Z0-9_]{2,}|[a-z]+[A-Z][a-zA-Z0-9]*|[a-z0-9]+[-_][a-z0-9_-]+)$/;
+    function isEphemeralCodeOrPathTarget(obj) {
+      if (!obj) return false;
+      if (RE_EPHEMERAL_PATH_OR_CODE.test(obj)) return true;
+      if (!/\s/.test(obj) && RE_EPHEMERAL_SINGLE_IDENT.test(obj)) return true;
+      return false;
+    }
+    function translateEphemeralActive(trimmed, contextEl) {
+      if (isInHeaderOrBreadcrumb(contextEl)) return null;
+      const mActive = trimmed.match(RE_EPHEMERAL_ACTIVE);
+      if (!mActive) return null;
+      const obj = mActive[2].trim();
+      const noun = L.ephemeralActiveNoun[obj.toLowerCase()];
+      if (noun) return L.ephemeralActiveVerb[mActive[1]] + noun;
+      if (isEphemeralCodeOrPathTarget(obj)) {
+        return L.ephemeralActiveVerb[mActive[1]] + ' ' + obj;
+      }
+      return null;
+    }
     const RE_FILE_ACTION =
       /^(Analyzed|Analyzing|Editing|Edited|Creating|Created|Updating|Updated|Deleting|Deleted|Reading|Writing|Wrote|Listing|Listed|Checking|Checked|Viewing|Viewed|Exploring|Invoking|Invoked|Starting|Started|Running)\s+(Task Logs?|[^\r\n]+?\.[a-z0-9]{1,8}(?:\s+#L\d+(?:-\d+)?)?)$/i;
     const RE_RUNNING_CMD = /^Running\s+(?!commands?\b|processes\b|for\b|\(Dev\b)(.+)$/;
@@ -583,6 +710,24 @@
       /^To continue using (.+?) now, enable AI Credit overages\.(?=\s|$)\s*/i;
     const RE_QUOTA_UPGRADE_PLAN =
       /^You can upgrade to a (higher )?Google AI (Ultra|Pro) plan to receive (higher|the highest) rate limits\.?$/i;
+
+    const RE_SWARM_FROM = /^From\s+(@?[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
+    const RE_SWARM_TO = /^To\s+(@?[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
+    const RE_SWARM_OF_TASKS_DONE = /^(\d+)\s+of\s+(\d+)\s+tasks?\s+done$/i;
+    const RE_SWARM_OF_DONE = /^(\d+)\s+of\s+(\d+)\s+done$/i;
+    const RE_SWARM_THREADS_OPEN = /^(\d+)\s+threads?\s+open$/i;
+    const RE_SWARM_WAITING_ON = /^Waiting on\s+(@[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/i;
+    const RE_SWARM_WORKING_FOR = /^Working for\s+(@[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/i;
+    const RE_SWARM_UP_NEXT = /^Up next\s*·\s*(.+)$/i;
+    const RE_SWARM_EXPORTING_PCT = /^Exporting\s+(\d+(?:\.\d+)?)%$/i;
+    const RE_SWARM_RENDERING_FILE = /^Rendering\s+([^\r\n/\\]+\.[a-z0-9]{1,10})(?:…|\.\.\.)$/i;
+    const RE_SWARM_DOWNLOAD_FILE = /^Download\s+([^\r\n/\\]+\.[a-z0-9]{1,10})$/i;
+    const RE_SWARM_SHOW_EARLIER_POSTS = /^Show\s+(\d+)\s+earlier\s+posts?\s*\((\d+)\s+older\)$/i;
+    const RE_SWARM_LOADING_EARLIER_POSTS = /^Loading earlier posts(?:…|\.\.\.)\s*\((\d+)\s+older\)$/i;
+    const RE_SWARM_OPEN_HANDLE = /^Open\s+(@[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/i;
+    const RE_SWARM_GOTO_SEQ = /^Go to #(\d+) on the Board$/i;
+    const RE_SUFFIX_DEFAULT = / \(default\)$/i;
+    const RE_SUFFIX_EXPERIMENTAL = / \(experimental\)$/i;
 
     const RE_INSTALL_X = /^Install\s+([^\r\n]{1,80})$/;
     const RE_DETAILS_FOR_X = /^Details for\s+([^\r\n]{1,80})$/;
@@ -611,9 +756,14 @@
     function translateEphemeralClause(clause) {
       const low = clause.trim().toLowerCase();
       if (L.ephemeralClause[low]) return L.ephemeralClause[low];
-      const mCount = low.match(RE_EPHEMERAL_COUNT_CLAUSE);
+      const mCount = low.match(RE_EPHEMERAL_DUAL_OR_COUNT_CLAUSE);
       if (mCount) {
-        return L.ephemeralCountVerb[mCount[1]] + ' ' + mCount[2] + ' ' + L.ephemeralCountNoun[mCount[3]];
+        const verb = L.ephemeralCountVerb[mCount[1]] || mCount[1];
+        const firstObj = formatEphemeralObjectZh(mCount[2], mCount[3]);
+        const head = mCount[2] ? verb + ' ' + firstObj : verb + firstObj;
+        if (!mCount[5]) return head;
+        const secondObj = formatEphemeralObjectZh(mCount[4], mCount[5]);
+        return head + (mCount[4] ? L.ephemeralConjCount : L.ephemeralConjBare) + secondObj;
       }
       return clause.trim();
     }
@@ -623,8 +773,21 @@
       return !m || /^this model$/i.test(m) ? L.thisModel : m;
     }
 
+    function formatQuotaUpgradeZh(mUp) {
+      return L.quotaUpgradePlan(Boolean(mUp[1]), mUp[2], mUp[3].toLowerCase() === 'the highest');
+    }
+
     function translateQuotaExhaustedZh(trimmed) {
-      if (!trimmed || (!trimmed.includes('quota') && !trimmed.includes('AI Credit'))) return null;
+      if (
+        !trimmed ||
+        (!trimmed.includes('quota') && !trimmed.includes('AI Credit') && !trimmed.includes('Google AI '))
+      ) {
+        return null;
+      }
+      const mUpStandalone = trimmed.match(RE_QUOTA_UPGRADE_PLAN);
+      if (mUpStandalone) {
+        return formatQuotaUpgradeZh(mUpStandalone);
+      }
       const mReset = trimmed.match(RE_QUOTA_RESET_SWITCH);
       if (mReset) {
         return L.quotaResetSwitch(formatQuotaModelZh(mReset[1]), mReset[2].trim());
@@ -666,7 +829,7 @@
         } else {
           const mUp = rest.match(RE_QUOTA_UPGRADE_PLAN);
           if (mUp) {
-            parts.push(L.quotaUpgradePlan(Boolean(mUp[1]), mUp[2], mUp[3].toLowerCase() === 'the highest'));
+            parts.push(formatQuotaUpgradeZh(mUp));
           } else {
             parts.push(rest);
           }
@@ -752,29 +915,46 @@
       return !!(el && el.closest && el.closest('header, [data-testid="breadcrumb-segment"]'));
     }
 
-    function resolveContextualDictTranslation(trimmed, contextEl, baseVal) {
+    const BUILTIN_PROJECT_HEADER_LABELS = new Set(['Standalone', 'Archived']);
+    const BUILTIN_BREADCRUMB_LABELS = new Set(['Standalone', 'Archived', 'New Conversation', 'New conversation']);
+
+    function resolveContextualDictTranslation(trimmed, contextEl, baseVal, isAttr) {
       if (!contextEl || !contextEl.closest) return baseVal;
-      if (baseVal !== undefined && !/\s/.test(trimmed)) {
+      const isTruncatedTooltipMirror =
+        Boolean(isAttr) &&
+        typeof contextEl.textContent === 'string' &&
+        contextEl.textContent.trim() === trimmed;
+      if (!isAttr || isTruncatedTooltipMirror) {
         if (
-          contextEl.closest(
-            '[data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"], [data-testid="workspace-name"], [data-testid="sidebar-project-title"], a[data-testid="breadcrumb-segment"][href*="project="]'
-          )
+          !BUILTIN_PROJECT_HEADER_LABELS.has(trimmed) &&
+          contextEl.closest('[data-testid="project-header"]:not([data-project-icon="archived"])')
         ) {
           return null;
         }
+        if (contextEl.closest('[data-testid="conversation-group-header"]')) {
+          return null;
+        }
         if (
-          trimmed !== 'Standalone' &&
-          trimmed !== 'Archived' &&
-          contextEl.closest('[data-testid="project-header"]:not([data-project-icon="archived"])')
+          !BUILTIN_BREADCRUMB_LABELS.has(trimmed) &&
+          contextEl.closest('a[data-testid="breadcrumb-segment"][href*="project="], span[data-testid="breadcrumb-segment"]')
+        ) {
+          return null;
+        }
+      }
+      if (baseVal !== undefined && !/\s/.test(trimmed)) {
+        if (
+          contextEl.closest(
+            '[data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"], [data-testid="workspace-name"], [data-testid="sidebar-project-title"]'
+          )
         ) {
           return null;
         }
       }
       if (trimmed === 'Pin' && contextEl.closest('[data-testid="conversation-pin-menu-item"]')) {
-        return IS_TW ? '釘選' : '置顶';
+        return L.pinVerb;
       }
       if (trimmed === 'Unpin' && contextEl.closest('[data-testid="conversation-pin-menu-item"]')) {
-        return IS_TW ? '取消釘選' : '取消置顶';
+        return L.unpinVerb;
       }
       if (trimmed === 'Plan' && (baseVal === '计划' || baseVal === '計畫') && contextEl.closest('[role="dialog"]')) {
         return L.ctxPlanDialog;
@@ -841,7 +1021,7 @@
     }
 
     function lookupRawDict(trimmed) {
-      if (KEEP_UNTRANSLATED_EXACT.has(trimmed)) return undefined;
+      if (KEEP_UNTRANSLATED_EXACT.has(trimmed) || /^Orchestrator\s*\(/.test(trimmed)) return undefined;
       if (Object.prototype.hasOwnProperty.call(DICT, trimmed)) {
         return DICT[trimmed];
       }
@@ -849,6 +1029,10 @@
         return LOWER_DICT[trimmed.toLowerCase()];
       }
       return undefined;
+    }
+
+    function replaceTrimmed(raw, trimmed, replacement) {
+      return raw.replace(trimmed, () => replacement);
     }
 
     function lookupTermOrSelf(rawTerm) {
@@ -860,12 +1044,15 @@
     function computeTextTranslation(raw, contextEl) {
       if (!raw) return null;
       const trimmed = raw.trim();
-      if (!trimmed || KEEP_UNTRANSLATED_EXACT.has(trimmed)) return null;
+      if (!trimmed || KEEP_UNTRANSLATED_EXACT.has(trimmed) || /^Orchestrator\s*\(/.test(trimmed)) return null;
 
       // 1. O(1) dictionary exact lookup + sentence-case fallback + contextual disambiguation
-      let replacement = resolveContextualDictTranslation(trimmed, contextEl, lookupRawDict(trimmed));
+      let replacement = resolveContextualDictTranslation(trimmed, contextEl, lookupRawDict(trimmed), false);
+      if (replacement === null) return null;
       if (typeof replacement !== 'string' && trimmed.endsWith('.')) {
-        const withoutDot = lookupRawDict(trimmed.slice(0, -1));
+        const stem = trimmed.slice(0, -1);
+        const withoutDot = resolveContextualDictTranslation(stem, contextEl, lookupRawDict(stem), false);
+        if (withoutDot === null) return null;
         if (typeof withoutDot === 'string') {
           replacement = withoutDot.endsWith('。') ? withoutDot : withoutDot + '。';
         }
@@ -874,11 +1061,13 @@
         if (RE_HAS_CJK.test(replacement) && RE_PURE_ALPHA.test(raw)) {
           return replacement;
         }
-        return raw.replace(trimmed, () => replacement);
+        return replaceTrimmed(raw, trimmed, replacement);
       }
 
       // 2. Fast bailout when no ASCII letters exist
       if (!RE_HAS_ALPHA.test(trimmed)) return null;
+
+      const isSwarmFrame = typeof IS_SWARM_PLUGIN_FRAME !== 'undefined' && IS_SWARM_PLUGIN_FRAME;
 
       // 3. Home screen dynamic greetings (from antigravity-zh-launcher)
       if (trimmed.length <= 120) {
@@ -893,7 +1082,8 @@
       // 4. Leading-char O(1) dispatched dynamic patterns
       const c0 = trimmed.charCodeAt(0);
       if (c0 >= 48 && c0 <= 57) {
-        if (RE_PCT_LEFT.test(trimmed)) return raw.replace(RE_PCT_LEFT, '$1%' + L.pctLeft);
+        const mPct = trimmed.match(RE_PCT_LEFT);
+        if (mPct) return replaceTrimmed(raw, trimmed, mPct[1] + '%' + L.pctLeft);
         const mWinComb = trimmed.match(RE_WINDOW_LIMIT_COMBINED);
         if (mWinComb) {
           const u = UNIT_MAP_SHORT[mWinComb[2].toLowerCase()] || mWinComb[2];
@@ -909,7 +1099,19 @@
           const unit = REL_UNIT_MAP[mRel[2].toLowerCase()] || mRel[2];
           return raw.replace(trimmed, () => mRel[1] + ' ' + unit + L.ago);
         }
+        const mTasksDone = trimmed.match(RE_SWARM_OF_TASKS_DONE);
+        if (mTasksDone) return replaceTrimmed(raw, trimmed, L.swarmOfTasksDone(mTasksDone[1], mTasksDone[2]));
+        const mOfDone = trimmed.match(RE_SWARM_OF_DONE);
+        if (mOfDone) return replaceTrimmed(raw, trimmed, L.swarmOfDone(mOfDone[1], mOfDone[2]));
+        const mThreadsOpen = trimmed.match(RE_SWARM_THREADS_OPEN);
+        if (mThreadsOpen) return replaceTrimmed(raw, trimmed, L.swarmThreadsOpen(mThreadsOpen[1]));
         if (RE_UPDATES_COUNT.test(trimmed)) return raw.replace(RE_UPDATES_COUNT, '$1' + L.updatesCount);
+        const mSteps = trimmed.match(RE_STEPS_CHIP);
+        if (mSteps) return replaceTrimmed(raw, trimmed, L.stepsChip(mSteps[1]));
+        const mDays = trimmed.match(RE_DAYS_COUNT);
+        if (mDays) return replaceTrimmed(raw, trimmed, L.daysCount(mDays[1]));
+        const mSecs = trimmed.match(RE_SECONDS_COUNT);
+        if (mSecs) return replaceTrimmed(raw, trimmed, L.secondsCount(mSecs[1]));
         if (RE_FILES_CHANGED.test(trimmed)) return raw.replace(RE_FILES_CHANGED, '$1' + L.filesChanged);
         if (RE_TOOLS.test(trimmed)) return raw.replace(RE_TOOLS, '$1' + L.toolsCount);
         if (RE_DEMOTED.test(trimmed)) return raw.replace(RE_DEMOTED, '$1' + L.demotedCount);
@@ -933,8 +1135,14 @@
         if (RE_SHOW_BREAKDOWNS.test(trimmed)) return raw.replace(RE_SHOW_BREAKDOWNS, L.showBreakdowns + ' ($1)');
         const mSub = trimmed.match(RE_SHOW_MORE_SUBAGENTS);
         if (mSub) return raw.replace(trimmed, () => L.showMoreSubagents(mSub[1]));
+        const mEarlierPosts = trimmed.match(RE_SWARM_SHOW_EARLIER_POSTS);
+        if (mEarlierPosts) {
+          return replaceTrimmed(raw, trimmed, L.swarmShowEarlierPosts(mEarlierPosts[1], mEarlierPosts[2]));
+        }
         const mG = trimmed.match(RE_SEARCH_GOOGLE);
         if (mG) return raw.replace(trimmed, () => L.searchGoogle(mG[1]));
+        const mSysDef = trimmed.match(RE_SYSTEM_DEFAULT_APP);
+        if (mSysDef) return replaceTrimmed(raw, trimmed, L.systemDefaultApp(mSysDef[1].trim()));
         if (!isInHeaderOrBreadcrumb(contextEl)) {
           const mSearch = trimmed.match(RE_EPHEMERAL_ACTIVE);
           if (mSearch) {
@@ -956,7 +1164,21 @@
         if (mFix) return raw.replace(trimmed, () => L.dynFixWithAgent(mFix[1].trim()));
         const mFilt = trimmed.match(RE_FILTER_SKILLS_X);
         if (mFilt) return raw.replace(trimmed, () => L.dynFilterSkills(lookupTermOrSelf(mFilt[1])));
+        const mSwarmFrom = trimmed.match(RE_SWARM_FROM);
+        if (mSwarmFrom && (isSwarmFrame || mSwarmFrom[1].startsWith('@'))) {
+          return replaceTrimmed(raw, trimmed, L.swarmFrom(mSwarmFrom[1]));
+        }
+      } else if (firstUpper === 'O') {
+        const mOpenHandle = trimmed.match(RE_SWARM_OPEN_HANDLE);
+        if (mOpenHandle) return replaceTrimmed(raw, trimmed, L.swarmOpenHandle(mOpenHandle[1]));
+      } else if (firstUpper === 'G') {
+        const mGoBoard = trimmed.match(RE_SWARM_GOTO_SEQ);
+        if (mGoBoard) return replaceTrimmed(raw, trimmed, L.swarmGotoBoard(mGoBoard[1]));
       } else if (firstUpper === 'W' || firstUpper === 'M') {
+        if (firstUpper === 'M') {
+          const mMoveGrp = trimmed.match(RE_MOVE_TO_GROUP_NAMED);
+          if (mMoveGrp) return replaceTrimmed(raw, trimmed, L.moveToGroupNamed(mMoveGrp[1].trim()));
+        }
         const mNamed = trimmed.match(RE_NAMED_LIMIT_RESETS);
         if (mNamed) {
           const pZh = L.namedPeriod[mNamed[1].toLowerCase()] || mNamed[1];
@@ -967,6 +1189,10 @@
           if (mMore) return raw.replace(trimmed, () => L.dynMoreActionsFor(mMore[1].trim()));
         }
         if (firstUpper === 'W') {
+          const mWaitingOn = trimmed.match(RE_SWARM_WAITING_ON);
+          if (mWaitingOn) return replaceTrimmed(raw, trimmed, L.swarmWaitingOn(mWaitingOn[1]));
+          const mWorkingFor = trimmed.match(RE_SWARM_WORKING_FOR);
+          if (mWorkingFor) return replaceTrimmed(raw, trimmed, L.swarmWorkingFor(mWorkingFor[1]));
           const mWorkUpd = trimmed.match(RE_WORKED_FOR_UPDATES);
           if (mWorkUpd) return raw.replace(trimmed, () => L.workedForUpdates(mWorkUpd[1].trim(), mWorkUpd[2]));
           const mWork = trimmed.match(RE_WORKED_FOR);
@@ -977,15 +1203,31 @@
         if (mThought) return raw.replace(trimmed, () => L.thoughtFor(mThought[1]));
         const mThinking = trimmed.match(RE_THINKING_FOR);
         if (mThinking) return raw.replace(trimmed, () => L.thinkingFor(mThinking[1]));
+        const mSwarmTo = trimmed.match(RE_SWARM_TO);
+        if (mSwarmTo && (isSwarmFrame || mSwarmTo[1].startsWith('@'))) {
+          return replaceTrimmed(raw, trimmed, L.swarmTo(mSwarmTo[1]));
+        }
         const mDelRec = trimmed.match(RE_DELETE_RECORDINGS_CONFIRM);
         if (mDelRec) return raw.replace(trimmed, () => L.deleteRecConfirm(mDelRec[1], mDelRec[2]));
         const mQuotaT = translateQuotaExhaustedZh(trimmed);
         if (mQuotaT) return raw.replace(trimmed, () => mQuotaT);
       } else if (firstUpper === 'E' || firstUpper === 'R' || firstUpper === 'L') {
+        if (firstUpper === 'E') {
+          const mExportPct = trimmed.match(RE_SWARM_EXPORTING_PCT);
+          if (mExportPct) return replaceTrimmed(raw, trimmed, L.swarmExportingPct(mExportPct[1]));
+        }
+        if (firstUpper === 'L') {
+          const mLoadEarlier = trimmed.match(RE_SWARM_LOADING_EARLIER_POSTS);
+          if (mLoadEarlier) return replaceTrimmed(raw, trimmed, L.swarmLoadingEarlier(mLoadEarlier[1]));
+        }
         if (firstUpper === 'R') {
+          const mRenderFile = trimmed.match(RE_SWARM_RENDERING_FILE);
+          if (mRenderFile) return replaceTrimmed(raw, trimmed, L.swarmRenderingFile(mRenderFile[1]));
+          const mRemRecent = trimmed.match(RE_REMOVE_FROM_RECENT);
+          if (mRemRecent) return replaceTrimmed(raw, trimmed, L.removeFromRecent(mRemRecent[1].trim()));
           const mResets = trimmed.match(RE_RESETS_IN);
           if (mResets) {
-            return raw.replace(trimmed, () => formatCompactDurationZh(mResets[1]) + L.resetsAfter);
+            return replaceTrimmed(raw, trimmed, formatCompactDurationZh(mResets[1]) + L.resetsAfter);
           }
         }
         if (RE_EPHEMERAL_SUMMARY.test(trimmed)) {
@@ -993,21 +1235,16 @@
             .split(/,\s*/)
             .map((part) => translateEphemeralClause(part))
             .join('、');
-          return raw.replace(trimmed, () => translatedSummary);
+          return replaceTrimmed(raw, trimmed, translatedSummary);
         }
-        const inHdr = isInHeaderOrBreadcrumb(contextEl);
-        if (!inHdr) {
-          const mActive = trimmed.match(RE_EPHEMERAL_ACTIVE);
-          if (mActive) {
-            const noun = L.ephemeralActiveNoun[mActive[2].toLowerCase()];
-            const out = noun ? L.ephemeralActiveVerb[mActive[1]] + noun : L.ephemeralActiveVerb[mActive[1]] + ' ' + mActive[2];
-            return raw.replace(trimmed, () => out);
-          }
+        const activeEphemeral = translateEphemeralActive(trimmed, contextEl);
+        if (activeEphemeral) {
+          return replaceTrimmed(raw, trimmed, activeEphemeral);
         }
         if (firstUpper === 'R') {
           const mRunFor = trimmed.match(RE_RUNNING_FOR);
           if (mRunFor) return raw.replace(trimmed, () => L.runningFor(mRunFor[1]));
-          if (!inHdr) {
+          if (!isInHeaderOrBreadcrumb(contextEl)) {
             const mRunCmd = trimmed.match(RE_RUNNING_CMD);
             if (mRunCmd) return raw.replace(trimmed, () => L.runningCmd(mRunCmd[1]));
           }
@@ -1015,6 +1252,11 @@
       } else if (firstUpper === 'D') {
         const mDet = trimmed.match(RE_DETAILS_FOR_X);
         if (mDet) return raw.replace(trimmed, () => L.dynDetailsFor(mDet[1].trim()));
+        const mDelEnt = trimmed.match(RE_DELETE_ENTITY);
+        if (mDelEnt) {
+          const noun = L.deleteEntityNoun[mDelEnt[1].toLowerCase()] || mDelEnt[1];
+          return replaceTrimmed(raw, trimmed, L.deleteEntityPrefix + noun);
+        }
         const mNamedD = trimmed.match(RE_NAMED_LIMIT_RESETS);
         if (mNamedD) {
           const pZh = L.namedPeriod[mNamedD[1].toLowerCase()] || mNamedD[1];
@@ -1022,7 +1264,14 @@
         }
         const mDelR = trimmed.match(RE_DELETED_RECORDINGS);
         if (mDelR) return raw.replace(trimmed, () => L.deletedRec(mDelR[1], mDelR[2]));
+        const mDlFile = trimmed.match(RE_SWARM_DOWNLOAD_FILE);
+        if (mDlFile) return replaceTrimmed(raw, trimmed, L.swarmDownloadFile(mDlFile[1]));
+      } else if (firstUpper === 'V') {
+        const mVerTxt = trimmed.match(RE_ARIA_VERSION);
+        if (mVerTxt) return replaceTrimmed(raw, trimmed, L.ariaVersion + mVerTxt[1].trim());
       } else if (firstUpper === 'U') {
+        const mUpNext = trimmed.match(RE_SWARM_UP_NEXT);
+        if (mUpNext) return replaceTrimmed(raw, trimmed, L.swarmUpNext(mUpNext[1].trim()));
         const mUpd = trimmed.match(RE_UPDATED_AT);
         if (mUpd) {
           return raw.replace(trimmed, () => formatUpdatedAtZh(mUpd[1], mUpd[2]));
@@ -1094,6 +1343,22 @@
       }
 
       const lastCh = trimmed.charCodeAt(trimmed.length - 1);
+      if (lastCh === 41) {
+        if (RE_SUFFIX_DEFAULT.test(trimmed)) {
+          const base = trimmed.replace(RE_SUFFIX_DEFAULT, '').trim();
+          if (base) {
+            const baseZh = resolveContextualDictTranslation(base, contextEl, lookupRawDict(base), false) || base;
+            return replaceTrimmed(raw, trimmed, baseZh + L.suffixDefault);
+          }
+        }
+        if (RE_SUFFIX_EXPERIMENTAL.test(trimmed)) {
+          const base = trimmed.replace(RE_SUFFIX_EXPERIMENTAL, '').trim();
+          if (base) {
+            const baseZh = resolveContextualDictTranslation(base, contextEl, lookupRawDict(base), false) || base;
+            return replaceTrimmed(raw, trimmed, baseZh + L.suffixExperimental);
+          }
+        }
+      }
       if (lastCh === 116 || lastCh === 84) {
         const mModLim = trimmed.match(RE_MODEL_NAMED_LIMIT);
         if (mModLim) {
@@ -1103,6 +1368,81 @@
       }
 
       return null;
+    }
+
+    // 拦截翻译 Electron 原生右键菜单（window.electronNative.showContextMenu 传入前由 ogb/mgb .map 构造的菜单描述符）
+    const origArrayMap =
+      typeof window.__ag_orig_array_map === 'function' && !window.__ag_orig_array_map.__agPatchedArrayMap
+        ? window.__ag_orig_array_map
+        : !Array.prototype.map.__agPatchedArrayMap
+        ? Array.prototype.map
+        : null;
+    if (origArrayMap) {
+      window.__ag_orig_array_map = origArrayMap;
+    }
+    const hasOwn = Object.prototype.hasOwnProperty;
+    const SKIP_NATIVE_MENU_ID_RE =
+      /^(?:project-(?!new$|remove$)|workspace-(?!new$|remove$)|worktree-(?!new$|remove$)|group-(?!new$|remove$)|message-timestamp$)/;
+
+    function isNativeContextMenuEntry(item) {
+      if (!item || typeof item !== 'object' || item.constructor !== Object) return false;
+      if (item.type === 'separator') return true;
+      return (
+        (typeof item.label === 'string' || item.label === undefined) &&
+        hasOwn.call(item, 'accelerator') &&
+        ((hasOwn.call(item, 'checked') && hasOwn.call(item, 'disabled') && !('onClick' in item)) ||
+          (hasOwn.call(item, 'click') && hasOwn.call(item, 'enabled') && typeof item.click === 'function'))
+      );
+    }
+
+    function translateNativeMenuItemLabel(rawLabel, itemId) {
+      if (!rawLabel || typeof rawLabel !== 'string') return rawLabel;
+      if (itemId && SKIP_NATIVE_MENU_ID_RE.test(String(itemId))) return rawLabel;
+      if (itemId === 'pin' && rawLabel === 'Pin') return L.pinVerb;
+      if (itemId === 'pin' && rawLabel === 'Unpin') return L.unpinVerb;
+      const next = computeTextTranslation(rawLabel, null);
+      return typeof next === 'string' ? next : rawLabel;
+    }
+
+    const patchedArrayMap = function map(callback) {
+      const res =
+        arguments.length > 1 ? origArrayMap.call(this, callback, arguments[1]) : origArrayMap.call(this, callback);
+      if (!Array.isArray(res)) return res;
+      const len = res.length;
+      if (len === 0 || len > 64) return res;
+      let probe = null;
+      for (let i = 0; i < len; i++) {
+        const cand = res[i];
+        if (!cand || typeof cand !== 'object' || cand.constructor !== Object) return res;
+        if (cand.type === 'separator') continue;
+        probe = cand;
+        break;
+      }
+      if (!probe || !hasOwn.call(probe, 'accelerator') || !isNativeContextMenuEntry(probe)) {
+        return res;
+      }
+      try {
+        for (let i = 0; i < len; i++) {
+          const entry = res[i];
+          if (entry && isNativeContextMenuEntry(entry) && typeof entry.label === 'string' && entry.label) {
+            entry.label = translateNativeMenuItemLabel(entry.label, entry.id);
+          }
+        }
+      } catch (e) {}
+      return res;
+    };
+    patchedArrayMap.__agPatchedArrayMap = true;
+
+    if (origArrayMap) {
+      Object.defineProperty(Array.prototype, 'map', {
+        value: patchedArrayMap,
+        writable: true,
+        configurable: true,
+        enumerable: false
+      });
+    }
+    if (Array.isArray(window.__ag_cleanup_fns)) {
+      window.__ag_cleanup_fns.push(restoreNativeArrayMap);
     }
 
     function translateTextNode(node) {
@@ -1171,7 +1511,10 @@
 
     function resolveAttrTranslation(atrim, el) {
       const directHit = lookupRawDict(atrim);
-      if (typeof directHit === 'string') return resolveContextualDictTranslation(atrim, el, directHit);
+      if (typeof directHit === 'string') {
+        const resolved = resolveContextualDictTranslation(atrim, el, directHit, true);
+        return typeof resolved === 'string' ? resolved : null;
+      }
       const mModel = atrim.match(RE_ARIA_MODEL);
       if (mModel) {
         let mName = mModel[1].trim();
@@ -1185,12 +1528,13 @@
           const noteHit = lookupRawDict(rawTailNote) || computeTextTranslation(rawTailNote, el) || rawTailNote;
           if (noteHit) noteZh = '（' + noteHit + '）';
         } else {
-          const commaIdx = mName.indexOf(', ');
-          if (commaIdx > 0) {
-            const maybeNote = mName.slice(commaIdx + 2).trim();
-            const noteHit = lookupRawDict(maybeNote);
+          const sepMatch = mName.match(/(?:,\s+|\.\s+)/);
+          if (sepMatch && sepMatch.index > 0) {
+            const maybeNote = mName.slice(sepMatch.index + sepMatch[0].length).trim();
+            const noteStem = maybeNote.endsWith('.') ? maybeNote.slice(0, -1).trim() : maybeNote;
+            const noteHit = lookupRawDict(maybeNote) || (noteStem !== maybeNote ? lookupRawDict(noteStem) : undefined);
             if (typeof noteHit === 'string' && noteHit) {
-              mName = mName.slice(0, commaIdx).trim();
+              mName = mName.slice(0, sepMatch.index).trim();
               noteZh = '（' + noteHit + '）';
             }
           }
@@ -1331,18 +1675,34 @@
     scanBodyFn = scanAndTranslate;
     if (document.body) {
       scanAndTranslate(document.body);
+      i18nInitialScanDone = true;
     }
 
     const dirtyRoots = new Set();
+    let disposed = false;
     let pending = false;
+    let rafId = null;
     let fallbackTimer = null;
 
-    function flushTranslations() {
+    function clearScheduledFlush() {
       pending = false;
-      if (fallbackTimer) {
+      if (rafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          try {
+            cancelAnimationFrame(rafId);
+          } catch (e) {}
+        }
+        rafId = null;
+      }
+      if (fallbackTimer !== null) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
+    }
+
+    function flushTranslations() {
+      clearScheduledFlush();
+      if (disposed) return;
       if (dirtyRoots.size === 0) return;
 
       if (dirtyRoots.size > 200) {
@@ -1376,13 +1736,16 @@
     }
 
     function scheduleFlush() {
-      if (pending) return;
+      if (disposed || pending) return;
       pending = true;
-      requestAnimationFrame(flushTranslations);
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(flushTranslations);
+      }
       fallbackTimer = setTimeout(flushTranslations, 80);
     }
 
     window.__ag_i18n_observer = new MutationObserver((mutations) => {
+      if (disposed) return;
       const batchSafeSet = new Set();
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
@@ -1418,6 +1781,24 @@
     if (document.body) {
       window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
     }
-  } else if (document.body) {
-    restoreAllTranslations(document.body);
+    if (Array.isArray(window.__ag_cleanup_fns)) {
+      window.__ag_cleanup_fns.push(() => {
+        disposed = true;
+        clearScheduledFlush();
+        dirtyRoots.clear();
+        if (window.__ag_i18n_observer) {
+          try {
+            window.__ag_i18n_observer.disconnect();
+          } catch (e) {}
+          window.__ag_i18n_observer = null;
+        }
+      });
+    }
+  } else {
+    restoreNativeArrayMap();
+    if (document.body) {
+      // 若用户在配置中关闭了 i18n 模块，实时将已翻译的文本与属性还原为原始英文
+      restoreAllTranslations(document.body);
+      i18nInitialScanDone = true;
+    }
   }

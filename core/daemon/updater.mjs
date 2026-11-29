@@ -105,7 +105,7 @@ export function diffManifestFiles(localManifest, remoteManifest) {
 
 async function defaultFetchJson(url, { timeoutMs = 10000, headers = {} } = {}) {
   const res = await fetch(url, {
-    headers: Object.assign({ 'User-Agent': 'antigravity-codex-theme-updater' }, headers),
+    headers: Object.assign({ 'User-Agent': 'antigravity-theme-updater' }, headers),
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!res.ok) {
@@ -116,7 +116,7 @@ async function defaultFetchJson(url, { timeoutMs = 10000, headers = {} } = {}) {
 
 async function defaultFetchBuffer(url, { timeoutMs = 15000 } = {}) {
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'antigravity-codex-theme-updater' },
+    headers: { 'User-Agent': 'antigravity-theme-updater' },
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!res.ok) {

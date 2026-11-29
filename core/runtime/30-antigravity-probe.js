@@ -11,6 +11,8 @@
       .replace(/^模型(?:选择器)?(?:[，,]\s*当前)?[：:]\s*/, '')
       .trim();
     s = s
+      .replace(/\.\s+(?:Applies\s+to|Model\s+cannot|Cannot\s+be|Disabled|Locked)[\s\S]*$/i, '')
+      .replace(/[。.]\s*(?:适用于|智能体运行期间|会话中途无法)[\s\S]*$/, '')
       .replace(/,\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|Disabled|Locked)[\s\S]*$/i, '')
       .replace(/(?:[.,]\s*|\s*[（(]\s*)(?:Applies\s+to\b|对(?:本轮|支线))[^）)]*[）)]?\s*$/i, '')
       .replace(
@@ -65,8 +67,16 @@
     try {
       const el =
         (scopeEl && scopeEl.querySelector ? scopeEl.querySelector('[data-testid="model-selector-trigger"]') : null) ||
-        document.querySelector('[data-testid="model-selector-trigger"]');
+        (typeof document !== 'undefined' && document.querySelector
+          ? document.querySelector('[data-testid="model-selector-trigger"]')
+          : null);
       if (!el) return '';
+      // Antigravity 2.36.0+ exposes the raw untranslated model label via data-model-label
+      const dataModelLabel = typeof el.getAttribute === 'function' ? el.getAttribute('data-model-label') : '';
+      if (dataModelLabel) {
+        const cleaned = cleanModelLabel(dataModelLabel);
+        if (cleaned) return cleaned;
+      }
       const fk = Object.keys(el).find(
         (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
       );

@@ -16,6 +16,9 @@ export const ACTIVE_TARGET = 'gemini:antigravity';
 export const ACTIVE_USERNAME = 'antigravity';
 export const ACTIVE_SERVICE = 'gemini';
 export const VAULT_SERVICE = 'antigravity-theme-account';
+export const MAGPIE_KEY_TARGET = 'antigravity-theme:magpie:gateway';
+export const MAGPIE_KEY_SERVICE = 'antigravity-theme-magpie';
+export const MAGPIE_KEY_ACCOUNT = 'gateway';
 
 const ACCOUNT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const CRED_EMAIL_RE = /^[^\s@"\\]+@[^\s@"\\]+\.[^\s@"\\]+$/;
@@ -125,6 +128,9 @@ function splitPosixTarget(target) {
     const account = target.slice(prefix.length);
     if (!ACCOUNT_ID_RE.test(account)) throw new Error('Invalid account identifier');
     return { service: VAULT_SERVICE, account };
+  }
+  if (target === MAGPIE_KEY_TARGET) {
+    return { service: MAGPIE_KEY_SERVICE, account: MAGPIE_KEY_ACCOUNT };
   }
   throw new Error('Unsupported credential target');
 }
@@ -773,6 +779,35 @@ export function createCredentialVault({ platform = process.platform } = {}) {
       }
       return { repaired };
     },
-    deleteSaved: (accountId) => deleteTargetRaw(vaultTargetFor(accountId))
+    deleteSaved: (accountId) => deleteTargetRaw(vaultTargetFor(accountId)),
+    readMagpieGatewayKey() {
+      try {
+        const res = readTargetRaw(MAGPIE_KEY_TARGET);
+        return { exists: Boolean(res.exists && res.raw), key: res.exists ? String(res.raw || '') : '' };
+      } catch {
+        return { exists: false, key: '' };
+      }
+    },
+    writeMagpieGatewayKey(secret) {
+      const clean = String(secret || '').trim();
+      if (!clean) {
+        try {
+          deleteTargetRaw(MAGPIE_KEY_TARGET);
+        } catch {}
+        return { ok: true, deleted: true };
+      }
+      try {
+        writeTargetRaw(MAGPIE_KEY_TARGET, clean, MAGPIE_KEY_ACCOUNT);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'vault write failed' };
+      }
+    },
+    deleteMagpieGatewayKey() {
+      try {
+        deleteTargetRaw(MAGPIE_KEY_TARGET);
+      } catch {}
+      return { ok: true };
+    }
   };
 }

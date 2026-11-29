@@ -13,6 +13,9 @@
   if (!boot || typeof boot !== 'object') return;
 
   const PATCH_VERSION = boot.version || '1.4.4';
+  const CORE_HASH = String(boot.coreHash || '');
+  const DAEMON_BOOT_ID = String(boot.daemonBootId || '');
+  const BUNDLE_BOOT_SEQ = (window.__ag_bundle_boot_seq = (Number(window.__ag_bundle_boot_seq) || 0) + 1);
   const ENABLED = boot.enabled !== false;
   const I18N_LOCALE = boot.i18nLocale || 'zh-CN';
   const CSS_TEXT = boot.cssText || '';

@@ -233,8 +233,6 @@ async function runInstall() {
     process.exit(1);
   }
 
-  buildManifest(__dirname);
-
   const srcCore = path.join(__dirname, 'core');
   const srcUser = path.join(__dirname, 'user');
   const targetCore = path.join(targetDir, 'core');
@@ -242,8 +240,15 @@ async function runInstall() {
   const backupsDir = path.join(targetDir, 'backups');
   const targetUser = path.join(targetDir, 'user');
 
+  const isInPlaceInstall = path.resolve(__dirname) === targetDir;
+  const fromUpdater = hasFlag('--from-updater') || process.env.AG_FROM_DAEMON_UPDATER === '1';
+  // Never clobber a SHA-256 verified manifest.json during in-place self-updates
+  if (!isInPlaceInstall || (!fromUpdater && !fs.existsSync(path.join(srcCore, 'manifest.json')))) {
+    buildManifest(__dirname);
+  }
+
   let backupCreated = null;
-  if (path.resolve(__dirname) !== targetDir) {
+  if (!isInPlaceInstall) {
     fs.mkdirSync(targetDir, { recursive: true });
 
     const srcManifestPath = path.join(srcCore, 'manifest.json');
@@ -423,6 +428,14 @@ async function runInstall() {
       reusedExisting: true,
       daemonPid: runningPids[0]
     };
+  }
+
+  // When the service job already restarted itself in place (launchctl kickstart -k / systemd
+  // restart), a second one-shot daemon pass would race the fresh instance for the pid lock.
+  if (!serviceInfo?.restartedInPlace) {
+    spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
+      stdio: 'inherit'
+    });
   }
 
   const postEnv = await detectEnvironment(currentCfg.channel);
@@ -704,7 +717,7 @@ switch (subcommand) {
   }
   default:
     console.log(`antigravity-codex-theme CLI Usage:
-  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest] [--without <list>] [--minimal] [--with-launcher] [--sync-user]
+  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,flow,suggest] [--without <list>] [--minimal] [--with-launcher] [--sync-user]
   node install.mjs update         [--check] [--ref <branch|tag>]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs doctor         [--channel auto|stable|insiders]
@@ -712,7 +725,7 @@ switch (subcommand) {
   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]
   node install.mjs rollback
   node install.mjs uninstall
-  node install.mjs sparse-paths   [--only theme,i18n,metrics,fixes,suggest] [--without <list>] [--json]
+  node install.mjs sparse-paths   [--only theme,i18n,metrics,fixes,flow,suggest] [--without <list>] [--json]
   node install.mjs sync-i18n      [--from-local <refsDir>] [--dry-run]
   node install.mjs build-manifest
   node install.mjs pack`);

@@ -113,6 +113,8 @@ export function parseUserStatusQuota(rawJson, nowMs = Date.now()) {
   const grouped = new Map();
   for (const item of configs) {
     if (!item || typeof item !== 'object') continue;
+    const mid = String(item.modelId || '').trim().toLowerCase();
+    if (mid.startsWith('ag-ext-') || mid.startsWith('ag-mp-') || item.tagTitle === 'Magpie') continue;
     const label = String(item.label || item.modelOrAlias?.model || '').trim();
     if (!label) continue;
     const qi = item.quotaInfo && typeof item.quotaInfo === 'object' ? item.quotaInfo : null;
@@ -516,6 +518,29 @@ export function createLanguageServerClient({
     return { ok: true, running, status: rawStatus };
   }
 
+  async function refreshAvailableModels() {
+    const candidates = resolveHubCandidates().slice(0, 3);
+    if (candidates.length === 0) return { ok: false, error: 'hub not found' };
+    let lastErr = 'GetAvailableModels failed';
+    for (const hub of candidates) {
+      const r = await postLs(
+        hub,
+        '/exa.language_server_pb.LanguageServerService/GetAvailableModels',
+        { forceRefresh: true },
+        { timeoutMs: 8000 }
+      );
+      if (r.ok) {
+        void postLs(hub, '/exa.language_server_pb.LanguageServerService/GetUserStatus', {}, { timeoutMs: 4000 }).catch(
+          () => {}
+        );
+        const modelsObj = r.data?.models && typeof r.data.models === 'object' ? r.data.models : {};
+        return { ok: true, status: r.status || 200, hubPid: hub.pid || 0, modelCount: Object.keys(modelsObj).length };
+      }
+      lastErr = r.error || lastErr;
+    }
+    return { ok: false, error: lastErr };
+  }
+
   return {
     resolveHub,
     getQuotaStatus,
@@ -523,6 +548,7 @@ export function createLanguageServerClient({
     getCachedQuota: () => cachedQuota,
     getConversation,
     updateConversationTitle,
-    getCascadeExecutionStatus
+    getCascadeExecutionStatus,
+    refreshAvailableModels
   };
 }
