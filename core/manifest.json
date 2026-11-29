@@ -5,8 +5,8 @@
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "daemon.mjs": {
-      "sha256": "1c571338f948db2dabb9f51e931ffaeca8ccf979493a5f84f75768d03a24964c",
-      "bytes": 30117
+      "sha256": "3555b65d275e90aa8106f31298c6c530c23b26c4e2ee8e3fc7736ed0e2d925dd",
+      "bytes": 31151
     },
     "daemon/account-oauth.mjs": {
       "sha256": "85fccf0807f2af9bf7865072670f313e177d2790ce28788b4d2153b536ec3ea5",
@@ -57,12 +57,12 @@
       "bytes": 33826
     },
     "daemon/protobuf.mjs": {
-      "sha256": "7f6a54e7d1c65c1f1c2dc35a9a21773fd4b8c95bcea085cccefa8218684b9725",
-      "bytes": 14427
+      "sha256": "ff0bdd5bdb14883793737b53bf069a803bf92aae006d89c43869c7c8e1cc67e8",
+      "bytes": 17493
     },
     "daemon/sqlite-metrics.mjs": {
-      "sha256": "99d2211b221b3f74da9a3f1829e4a13999fdca637b6ecf92d26bd443e96970c9",
-      "bytes": 37001
+      "sha256": "8c75cc6b8b8af4c206ba17bd057dbc61fa0a7d014d02bb056d4c799886d2483c",
+      "bytes": 37272
     },
     "daemon/ssh-remote.mjs": {
       "sha256": "6be0da34d9b0a78449ed34bceba5b11c087d884d9c6fa1519b1502052b49ab1a",
@@ -81,8 +81,8 @@
       "bytes": 21504
     },
     "daemon/usage-analytics.mjs": {
-      "sha256": "ffe3ca953c2e4ba93cc69ccf245fba31a558ab87e4508dcab89788b9ed7b36d3",
-      "bytes": 69094
+      "sha256": "616bb9a22f80612c7a089f3ee5ae5ab3672dc562159916646aea31e3686252b7",
+      "bytes": 69916
     },
     "flow/asar-patch.mjs": {
       "sha256": "cec3f81cd32b9d4d8c893b70a8437770079eda130d3c9f7395b79b0e4e9c1fa0",
@@ -113,8 +113,8 @@
       "bytes": 12341
     },
     "flow/proxy.mjs": {
-      "sha256": "95e2bbf34c0ddae6b41feaf62ef332a48493ed50e0e3cab0b023d46ec81efe3f",
-      "bytes": 112474
+      "sha256": "90ea3c15189787bd03317e8e0a8828bb0c5b03ec29475d55c025230f6249885b",
+      "bytes": 113705
     },
     "flow/purify.mjs": {
       "sha256": "6ad1d62630d42d7a2e262dd7c5c861d1cd552b21b21bfd2768b583de2522ec1c",
@@ -213,12 +213,12 @@
       "bytes": 46575
     },
     "runtime/75-settings-ui.js": {
-      "sha256": "1f62e2d6637a64b8cdb67965ee60765fbfe2c3995ca447ee1123d73ea9090590",
-      "bytes": 282974
+      "sha256": "992dc92fd66e30bba415bdc1dea91d623ad204d5f211b36f5946e887bf979676",
+      "bytes": 291190
     },
     "runtime/78-flow-mode-picker.js": {
-      "sha256": "3224938cc1f71cd50e37f8f277979707c7fb1175ca6d3bd11a32f9abdcde847c",
-      "bytes": 49294
+      "sha256": "1f7dd2698d3d31272ae58ed7a91796a3aa89e69c9f54226bccbae8fa83ae17ef",
+      "bytes": 49375
     },
     "runtime/79-accounts-dashboard.js": {
       "sha256": "83ec8ac07746b9f5eae110676a5d72a9c43b071fce737ad1a8abf7c9eadcc24b",

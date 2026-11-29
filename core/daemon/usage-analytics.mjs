@@ -114,8 +114,23 @@ function assignHeatmapLevel(val, maxVal) {
   return 1;
 }
 
-export function classifyModelQuotaPool(modelName = '') {
+export function classifyModelQuotaPool(modelName = '', actualModelId = '') {
   const s = String(modelName || '').toLowerCase();
+  const rawId = String(actualModelId || '').toLowerCase();
+  // Gateway ids must be recognised before any vendor substring test: an external id like
+  // `wb2api/deepseek-v4.1-flash:max` mentions "flash" without spending the official Gemini pool,
+  // and a prettified label such as `DeepSeek V4.1 Flash (latest) · …` hides the same fact.
+  if (
+    rawId.includes('/') ||
+    rawId.startsWith('ag-mp-') ||
+    rawId.startsWith('ag-ext-') ||
+    s.includes('/') ||
+    s.startsWith('ag-mp-') ||
+    s.startsWith('ag-ext-') ||
+    /\b(?:deepseek|qwen|glm|kimi|minimax|doubao|mistral|llama|commandcode|openrouter|wb2api)\b/.test(s)
+  ) {
+    return 'other';
+  }
   if (s.includes('claude') || s.includes('gpt') || s.includes('opus') || s.includes('sonnet') || s.includes('haiku') || s.includes('120b')) {
     return 'claude-gpt';
   }
@@ -160,6 +175,7 @@ function extractDbEvents(dbPath, DatabaseSync, fallbackMs = 0, cid = '') {
         genIdx: meta.idx ?? 0,
         ts: directTs,
         model: meta.modelName,
+        actualModelId: meta.actualModelId || '',
         role: meta.role || '',
         inputTokens: meta.inTok || 0,
         cacheWriteTokens: meta.cacheWrite || 0,
@@ -1075,13 +1091,13 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       const ymd = formatLocalYmd(ev.ts);
 
       if (timelineFirstMs > 0 && ev.ts >= startMs && ev.ts < timelineFirstMs && (accountFilter === 'all' || evEmail === accountFilter)) {
-        const prePool = classifyModelQuotaPool(ev.model);
+        const prePool = classifyModelQuotaPool(ev.model, ev.actualModelId);
         if (!preTimelinePoolEventTs.has(prePool)) preTimelinePoolEventTs.set(prePool, []);
         preTimelinePoolEventTs.get(prePool).push(ev.ts);
       }
 
       if (ev.ts >= heatStartMs && (accountFilter === 'all' || evEmail === accountFilter)) {
-        const evPool = classifyModelQuotaPool(ev.model);
+        const evPool = classifyModelQuotaPool(ev.model, ev.actualModelId);
         if (ev.ts >= weekStartMs) {
           const wt = poolWeekTotals.get(evPool) || { tokens: 0, costUsd: 0 };
           wt.tokens += totalTok;
@@ -1145,7 +1161,7 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       }
 
       if (ev.ts >= startMs && (accountFilter === 'all' || evEmail === accountFilter)) {
-        const evPool = classifyModelQuotaPool(ev.model);
+        const evPool = classifyModelQuotaPool(ev.model, ev.actualModelId);
         if (!poolEventTs.has(evPool)) poolEventTs.set(evPool, []);
         poolEventTs.get(evPool).push(ev.ts);
       }
@@ -1241,7 +1257,7 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       if (!modelMap.has(modKey)) {
         modelMap.set(modKey, {
           model: ev.model,
-          quotaPool: classifyModelQuotaPool(ev.model),
+          quotaPool: classifyModelQuotaPool(ev.model, ev.actualModelId),
           requests: 0,
           inputTokens: 0,
           cacheReadTokens: 0,
@@ -1500,7 +1516,7 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
         let rollingWkCostUsd = 0;
         for (const ev of events) {
           if (ev.ts < rollingWkStartMs) continue;
-          if (classifyModelQuotaPool(ev.model) !== poolKey) continue;
+          if (classifyModelQuotaPool(ev.model, ev.actualModelId) !== poolKey) continue;
           const evEmail = resolveAccountAtTimestamp(ev.ts, timeline, fallbackEmail);
           if (accountFilter !== 'all' && evEmail !== accountFilter) continue;
           rollingWkTokens += ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;

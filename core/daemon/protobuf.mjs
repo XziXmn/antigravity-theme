@@ -131,9 +131,67 @@ export function extractMaxStepIdx(raw) {
 export function formatDisplayModelName(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
+  // Gateway ids (`provider/model`, `ag-mp-*`, `ag-ext-*`) are opaque labels, not Antigravity
+  // build names: rewriting `:xhigh` into `:Extra High` would corrupt them.
+  if (s.includes('/') || /^ag-(?:mp|ext)-/i.test(s)) return s;
   return s
     .replace(/\(\s*(?:x[\s_-]*high|extra[\s_-]*high)\s*\)/gi, '(Extra High)')
     .replace(/\bx[\s_-]*high\b/gi, 'Extra High');
+}
+
+/**
+ * Reduces a model label to its family stem so a client-side display label can be compared with
+ * the id the service actually answered with.
+ */
+function normalizeModelBase(name) {
+  return String(name || '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '-')
+    .replace(/(?:^|-)(?:none|minimal|low|medium|high|xhigh|extra-high|max|ultra|trial)$/g, '')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Picks the model name to show for a completed turn.
+ *
+ * `chat.get(21)` is the label the Language Server wrote before the request left the client, so
+ * after a Flow/Magpie reroute or an execution-chain downgrade it names the model the client
+ * *asked* for. `chat.get(19)` carries the version the service actually answered with. They only
+ * agree on an untouched native turn, which is precisely when the richer label is safe to keep.
+ */
+/**
+ * Picks the model name to show for a completed turn.
+ *
+ * `chat.get(21)` is the label the Language Server wrote before the request left the client, so
+ * after a Flow/Magpie reroute or an execution-chain downgrade it names the model the client
+ * *asked* for. `chat.get(19)` carries the version the service actually answered with.
+ *
+ * Keeping the rich label only when both sides describe the same family is what preserves the
+ * pleasant `DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)` display on a correctly
+ * mirrored turn while still surfacing the real model on a rerouted one.
+ */
+export function resolveActualModelName(clientLabel, responseVersion, plannerModel) {
+  const label = String(clientLabel || '').trim();
+  const actual = String(responseVersion || '').trim();
+  const fallback = String(plannerModel || '').trim();
+  if (!actual) return label || fallback;
+  if (!label) return actual;
+  // A synthesised `ag-mp-*` / `ag-ext-*` id is the injected picker entry, never what the service
+  // answered with; the human label is the only meaningful name in that case.
+  if (/^ag-(?:mp|ext)-/i.test(actual)) return label;
+  const actualStem = actual.includes('/') ? actual.slice(actual.lastIndexOf('/') + 1) : actual;
+  const labelBase = normalizeModelBase(label);
+  const actualBase = normalizeModelBase(actualStem);
+  if (
+    labelBase &&
+    actualBase &&
+    (labelBase === actualBase || labelBase.includes(actualBase) || actualBase.includes(labelBase))
+  ) {
+    return label;
+  }
+  return actual;
 }
 
 export function parseGenMetadataRow(r) {
@@ -199,10 +257,10 @@ export function parseGenMetadataRow(r) {
 
   const ttft = (ttftMap.get(1) || 0) + (ttftMap.get(2) || 0) / 1e9;
   const stream = (streamMap.get(1) || 0) + (streamMap.get(2) || 0) / 1e9;
-  const rawModelName =
-    (chat.has(21) ? Buffer.from(chat.get(21)).toString('utf8').trim() : '') ||
-    (chat.has(19) ? Buffer.from(chat.get(19)).toString('utf8').trim() : '') ||
-    (planner.has(28) ? Buffer.from(planner.get(28)).toString('utf8').trim() : '');
+  const clientModelLabel = chat.has(21) ? Buffer.from(chat.get(21)).toString('utf8').trim() : '';
+  const responseModelVer = chat.has(19) ? Buffer.from(chat.get(19)).toString('utf8').trim() : '';
+  const plannerModelName = planner.has(28) ? Buffer.from(planner.get(28)).toString('utf8').trim() : '';
+  const rawModelName = resolveActualModelName(clientModelLabel, responseModelVer, plannerModelName);
   const modelName = formatDisplayModelName(rawModelName);
   const meta17 = chat.has(17) ? parseProto(chat.get(17)) : null;
   const errCode = meta17 && meta17.has(5) ? meta17.get(5) : 0;
@@ -220,6 +278,9 @@ export function parseGenMetadataRow(r) {
     ctxCategories,
     maxStepIdx,
     modelName,
+    // The id the service actually answered with, kept raw so quota attribution can tell a
+    // gateway model from an official one even when the display name is prettified.
+    actualModelId: responseModelVer,
     modelEnum,
     executionModelEnum,
     role,

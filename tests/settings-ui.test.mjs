@@ -1284,7 +1284,12 @@ test('native Orchestrator preference writes both the native enum and the Magpie 
   const setPrefBody = extractFunctionBody(settingsSrc, 'setNativeOrchPref');
   vm.runInContext(
     [
+      'let nativeOrchMirroring = false;',
+      "const lastObservedNativeOrchPrefs = { orchestratorModel: null, orchestratorExecutorModel: null };",
       extractFunctionBody(settingsSrc, 'resolveMagpieTargetForNativeEnum'),
+      // The click path delegates the Magpie-side write to the shared mirror helper, so the helper
+      // has to exist in the harness as well.
+      extractFunctionBody(settingsSrc, 'syncOneNativePrefToMagpie'),
       'async ' + setPrefBody,
       'this.resolveTarget = resolveMagpieTargetForNativeEnum;',
       'this.setPref = setNativeOrchPref;'
@@ -1320,4 +1325,96 @@ test('native Orchestrator preference writes both the native enum and the Magpie 
   assert.ok(telemetrySrc.includes('流量待接管'));
   assert.ok(telemetrySrc.includes('未达 ${threshPct}% 阈值'));
   assert.ok(!telemetrySrc.includes("? (isEn ? 'Hijacked' : '已接管')"));
+});
+
+test('Orchestrator preference mirrors both ways and execution-chain fallbacks rewrite the stored executor', async () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const pickerSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '78-flow-mode-picker.js'), 'utf8');
+  const proxySrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'flow', 'proxy.mjs'), 'utf8');
+  const daemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon.mjs'), 'utf8');
+
+  // --- native -> plugin: a change made in Antigravity's own Orchestrator panel must land in the
+  // Magpie config, otherwise the card keeps showing whatever was last clicked here.
+  const catalogue = {
+    variants: [
+      { modelId: 'ag-mp-3f2a1b-high', enumVal: 1601 },
+      { modelId: 'gemini-4-neon-high', enumVal: 1532 }
+    ],
+    grouped: { 'ag-mp-3f2a1b': { displayName: 'GPT-6.2-Sol · Codex' } }
+  };
+  const sandbox = {
+    disposed: false,
+    magpieState: {
+      config: { enabled: true, orchestratorModel: '', executorModel: '', defaultEfforts: {} },
+      status: { models: [{ id: 'codex/gpt-6.2-sol', displayName: 'GPT-6.2-Sol · Codex' }] }
+    },
+    nativeOrchMirroring: false,
+    lastObservedNativeOrchPrefs: { orchestratorModel: 1532, orchestratorExecutorModel: null },
+    NATIVE_ORCH_PREF_KEYS: ['orchestratorModel', 'orchestratorExecutorModel'],
+    nativePrefs: { orchestratorModel: 1601, orchestratorExecutorModel: 0 },
+    magpieSaveLocal(mutate) {
+      const draft = JSON.parse(JSON.stringify(sandbox.magpieState.config));
+      mutate(draft);
+      sandbox.magpieState.config = draft;
+    },
+    readNativeModelCatalogue: () => catalogue,
+    nativeFamilyKeyForModel: (id, grouped) => {
+      for (const k of Object.keys(grouped || {})) if (id === k || id.startsWith(k + '-')) return k;
+      return id;
+    },
+    getNativeSettingsCtx: () => ({
+      getState: () => ({
+        getPrefValue: (k) => sandbox.nativePrefs[k] || 0,
+        setPrefValue: (k, v) => {
+          sandbox.nativePrefs[k] = v;
+        }
+      }),
+      onDidChange: () => ({ dispose() {} })
+    }),
+    updateMagpieSection() {},
+    magpieStatusMsg: ''
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      extractFunctionBody(settingsSrc, 'resolveMagpieTargetForNativeEnum'),
+      extractFunctionBody(settingsSrc, 'syncOneNativePrefToMagpie'),
+      extractFunctionBody(settingsSrc, 'observeNativeOrchPrefChanges'),
+      'this.observe = observeNativeOrchPrefChanges;'
+    ].join('\n'),
+    sandbox
+  );
+
+  // Antigravity's panel switched the orchestrator role to the injected gateway model: the plugin
+  // config follows without the user ever opening the Magpie card.
+  sandbox.observe();
+  assert.equal(sandbox.magpieState.config.orchestratorModel, 'codex/gpt-6.2-sol');
+  assert.equal(sandbox.magpieState.config.defaultEfforts['codex/gpt-6.2-sol'], 'high');
+  assert.equal(sandbox.lastObservedNativeOrchPrefs.orchestratorModel, 1601);
+
+  // Idempotent: a notification for an unrelated pref must not re-write the config.
+  sandbox.magpieState.config.executorModel = 'keep-me';
+  sandbox.observe();
+  assert.equal(sandbox.magpieState.config.executorModel, 'keep-me');
+
+  // --- plugin -> native: the stored gateway selection is pushed onto the native enums at boot, so
+  // a native pref reset by the language server does not silently un-mirror the two panels.
+  assert.match(settingsSrc, /function reconcileMagpieConfigToNativeOrchPrefs\(/);
+  assert.match(settingsSrc, /reconcileMagpieConfigToNativeOrchPrefs\(\);/);
+  assert.match(settingsSrc, /magpieBootNativeReconciled/);
+  assert.match(settingsSrc, /lastObservedNativeOrchPrefs\[prefKey\] = val;/);
+
+  // --- fallback sync: a downgraded hop that served the turn becomes the stored executor, in the
+  // proxy (emit), the daemon (persist) and the runtime (native enum + card refresh).
+  assert.match(proxySrc, /emit\('magpie-fallback-applied', \{/);
+  assert.ok(
+    proxySrc.match(/emit\('magpie-fallback-applied', \{/g).length >= 2,
+    'both the native hop and the Magpie hop must report an applied fallback'
+  );
+  assert.match(proxySrc, /if \(i > 0 && mpRoute\.reason !== 'subagent'\) \{/);
+  assert.match(daemonSrc, /ev\?\.type === 'magpie-fallback-applied' && ev\.role === 'executor'/);
+  assert.match(daemonSrc, /bundleCtrl\.updateUserConfig\(\{ magpie: patch \}\)/);
+  assert.match(pickerSrc, /ev\.type === 'magpie-fallback-applied'/);
+  assert.match(settingsSrc, /mirrorFallbackIntoExecutorPref/);
+  assert.match(settingsSrc, /setPrefValue\('orchestratorExecutorModel', enumVal\)/);
 });

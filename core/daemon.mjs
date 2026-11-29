@@ -320,6 +320,26 @@ flowProxyCtrl =
         sessionStore: flowSessionStore,
         compactionDir: path.join(USER_DIR, 'flow-compactions'),
         onEvent: (ev) => {
+          // A queue downgrade that actually served the turn becomes the persisted executor choice,
+          // so the next turn asks for that model outright instead of having its label rewritten
+          // again. Only the orchestrator executor lane is rewritten.
+          if (ev?.type === 'magpie-fallback-applied' && ev.role === 'executor') {
+            try {
+              const patch =
+                ev.via === 'magpie'
+                  ? { executorModel: String(ev.model || '') }
+                  : { executorModel: '' };
+              if (ev.via === 'magpie' && ev.effort) {
+                patch.defaultEfforts = Object.assign(
+                  {},
+                  bundleCtrl.getState().activeConfig?.magpie?.defaultEfforts || {},
+                  { [String(ev.model || '')]: String(ev.effort) }
+                );
+              }
+              const upd = bundleCtrl.updateUserConfig({ magpie: patch });
+              if (upd.ok && magpieBridge) magpieBridge.getCatalogIndex();
+            } catch {}
+          }
           if (typeof flowEventSink === 'function') {
             try {
               flowEventSink(ev);

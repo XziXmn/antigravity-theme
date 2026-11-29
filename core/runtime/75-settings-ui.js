@@ -1443,15 +1443,158 @@
       // change either side and both reflect it.
       // ---------------------------------------------------------------------------------------
       let nativeSettingsSubscribedCtx = null;
+      // Re-entrancy guard for the two-way mirror: writing one side fires the other side's change
+      // notification, which must not bounce back and overwrite what we just set.
+      let nativeOrchMirroring = false;
+      const NATIVE_ORCH_PREF_KEYS = ['orchestratorModel', 'orchestratorExecutorModel'];
+      const lastObservedNativeOrchPrefs = { orchestratorModel: null, orchestratorExecutorModel: null };
+      let magpieBootNativeReconciled = false;
+
+      /**
+       * Writes one native Orchestrator role preference and mirrors the choice into the gateway
+       * config. Shared by the explicit click path and the passive watcher so both directions land
+       * on identical state.
+       */
+      function syncOneNativePrefToMagpie(prefKey, enumVal) {
+        const val = Number(enumVal) || 0;
+        const legacyField = prefKey === 'orchestratorModel' ? 'orchestratorModel' : 'executorModel';
+        const mpTarget = resolveMagpieTargetForNativeEnum(val);
+        // `resolveMagpieTargetForNativeEnum` also returns null while the injected rows exist but the
+        // gateway catalogue has not loaded, and clearing the override then would drop a selection the
+        // user never touched. Only a genuinely native enum may clear it.
+        const cat = readNativeModelCatalogue();
+        const injectedEnum = cat.variants.some(
+          (v) => Number(v.enumVal) === val && String(v.modelId || '').startsWith('ag-mp-')
+        );
+        if (!mpTarget && injectedEnum) return;
+        lastObservedNativeOrchPrefs[prefKey] = val;
+        const curModel = String(magpieState?.config?.[legacyField] || '');
+        const curEffort = mpTarget
+          ? String((magpieState?.config?.defaultEfforts || {})[mpTarget.modelId] || '')
+          : '';
+        if (mpTarget) {
+          if (curModel !== mpTarget.modelId || (mpTarget.effort && curEffort !== mpTarget.effort)) {
+            magpieSaveLocal((cfg) => {
+              cfg[legacyField] = mpTarget.modelId;
+              if (mpTarget.effort) {
+                const efforts = Object.assign({}, cfg.defaultEfforts || {});
+                efforts[mpTarget.modelId] = mpTarget.effort;
+                cfg.defaultEfforts = efforts;
+              }
+            }, { rerender: false });
+          }
+        } else if (curModel) {
+          // A native role (or an enum the catalogue has not resolved yet) means no gateway hint
+          // should survive; a stale `ag-mp-*` hint here was what pinned turns to Magpie.
+          magpieSaveLocal((cfg) => {
+            cfg[legacyField] = '';
+          }, { rerender: false });
+        }
+      }
+
+      /**
+       * Native side changed (the user edited Antigravity's own Orchestrator panel). Pull the new
+       * enums into the Magpie config so the card stops showing a stale selection.
+       */
+      function observeNativeOrchPrefChanges() {
+        if (nativeOrchMirroring || disposed) return;
+        const ctx = getNativeSettingsCtx();
+        if (!ctx) return;
+        // The catalogue must be readable before an enum can be mapped back to a gateway model;
+        // retry on a later tick instead of clearing the hint against an empty list.
+        if (readNativeModelCatalogue().variants.length === 0) return;
+        for (const prefKey of NATIVE_ORCH_PREF_KEYS) {
+          let cur = 0;
+          try {
+            cur = Number(ctx.getState().getPrefValue(prefKey)) || 0;
+          } catch {
+            continue;
+          }
+          const prev = lastObservedNativeOrchPrefs[prefKey];
+          if (prev === null) {
+            lastObservedNativeOrchPrefs[prefKey] = cur;
+            continue;
+          }
+          if (cur === prev) continue;
+          nativeOrchMirroring = true;
+          try {
+            syncOneNativePrefToMagpie(prefKey, cur);
+          } finally {
+            nativeOrchMirroring = false;
+          }
+        }
+      }
+
+      /**
+       * Pushes the plugin-side gateway selection back onto the native preferences at startup.
+       *
+       * The explicit click path has always written both sides, so a divergence here means the
+       * native preference was reset (the language server falls back when it does not know an
+       * injected `ag-mp-*` enum across restarts) or the config was edited by hand. Re-aligning once
+       * keeps "either side changes both" true for the whole session instead of only for clicks.
+       */
+      function reconcileMagpieConfigToNativeOrchPrefs() {
+        if (magpieBootNativeReconciled || disposed || nativeOrchMirroring) return false;
+        if (!magpieState?.config?.enabled) return false;
+        const models = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
+        if (models.length === 0) return false;
+        const ctx = getNativeSettingsCtx();
+        if (!ctx) return false;
+        const { store } = findReactStoreAndAgentService();
+        if (!hasMagpieInFrontendStore(store)) return false;
+
+        const pairs = [
+          ['orchestratorModel', 'orchestratorModel'],
+          ['orchestratorExecutorModel', 'executorModel']
+        ];
+        for (const [prefKey, legacyField] of pairs) {
+          const wantedModel = String(magpieState?.config?.[legacyField] || '').trim();
+          if (!wantedModel) continue;
+          const model = models.find((m) => String(m?.id || '') === wantedModel);
+          if (!model) continue;
+          const enumVal = resolveNativeEnumForMagpieModel(model);
+          if (!enumVal) continue;
+          let cur = 0;
+          try {
+            cur = Number(ctx.getState().getPrefValue(prefKey)) || 0;
+          } catch {
+            continue;
+          }
+          if (cur === enumVal) {
+            lastObservedNativeOrchPrefs[prefKey] = enumVal;
+            continue;
+          }
+          nativeOrchMirroring = true;
+          try {
+            Promise.resolve(ctx.getState().setPrefValue(prefKey, enumVal)).catch(() => {});
+            lastObservedNativeOrchPrefs[prefKey] = enumVal;
+          } catch {
+            // A failed native write must not block the other role's reconciliation.
+          } finally {
+            nativeOrchMirroring = false;
+          }
+        }
+        magpieBootNativeReconciled = true;
+        return true;
+      }
 
       function ensureNativeSettingsSubscription(ctxOverride) {
         const ctx = ctxOverride || window.__ag_native_settings_ctx || null;
         if (!ctx || ctx === nativeSettingsSubscribedCtx) return ctx;
         // The previous subscription belongs to a dead provider tree; drop it before re-binding.
         nativeSettingsSubscribedCtx = ctx;
+        // Seed the baseline so the first change notification is a real user edit, not a no-op
+        // diff against `null`.
+        try {
+          for (const prefKey of NATIVE_ORCH_PREF_KEYS) {
+            const cur = Number(ctx.getState().getPrefValue(prefKey)) || 0;
+            if (cur > 0) lastObservedNativeOrchPrefs[prefKey] = cur;
+          }
+        } catch {}
         try {
           const sub = ctx.onDidChange(() => {
             if (disposed) return;
+            observeNativeOrchPrefChanges();
             if (window.__ag_settings_tab_open && activeSectionTab === 'magpie') updateMagpieSection();
           });
           manualRemovers.push(() => {
@@ -1517,37 +1660,22 @@
         const ctx = getNativeSettingsCtx();
         const val = Number(enumVal) || 0;
         if (ctx) {
+          // The native write fires onDidChange synchronously in some builds; without this guard the
+          // watcher would try to mirror the value it is being given and fight the click.
+          nativeOrchMirroring = true;
           try {
             await ctx.getState().setPrefValue(prefKey, val);
+            lastObservedNativeOrchPrefs[prefKey] = val;
           } catch (err) {
             magpieStatusMsg = 'Native setting update failed: ' + (err && err.message ? err.message : 'unknown');
+          } finally {
+            nativeOrchMirroring = false;
           }
         }
         // Mirror the choice into the gateway config as well. The native preference stays the single
         // source of truth for the panel, but the proxy needs the `ag-mp-*` id (and its effort) to
         // route the turn through Magpie when the language server falls back to a native model.
-        const legacyField = prefKey === 'orchestratorModel' ? 'orchestratorModel' : 'executorModel';
-        const mpTarget = resolveMagpieTargetForNativeEnum(val);
-        const curModel = String(magpieState?.config?.[legacyField] || '');
-        const curEffort = mpTarget
-          ? String((magpieState?.config?.defaultEfforts || {})[mpTarget.modelId] || '')
-          : '';
-        if (mpTarget) {
-          if (curModel !== mpTarget.modelId || (mpTarget.effort && curEffort !== mpTarget.effort)) {
-            magpieSaveLocal((cfg) => {
-              cfg[legacyField] = mpTarget.modelId;
-              if (mpTarget.effort) {
-                const efforts = Object.assign({}, cfg.defaultEfforts || {});
-                efforts[mpTarget.modelId] = mpTarget.effort;
-                cfg.defaultEfforts = efforts;
-              }
-            }, { rerender: false });
-          }
-        } else if (curModel) {
-          magpieSaveLocal((cfg) => {
-            cfg[legacyField] = '';
-          }, { rerender: false });
-        }
+        syncOneNativePrefToMagpie(prefKey, val);
         updateMagpieSection();
         return ctx ? true : false;
       }
@@ -2102,11 +2230,56 @@
         }
       }
       window.__ag_sync_frontend_models = syncFrontendUserStatusFromAgentService;
-      window.__ag_on_magpie_event = function () {
-        if (!disposed && window.__ag_settings_tab_open) {
+      window.__ag_on_magpie_event = function (ev) {
+        if (disposed) return;
+        // A queue hop that actually served the turn is the new truth: point the executor role at it
+        // so the next turn asks for that model directly instead of pretending it called the one
+        // that just failed. Only the orchestrator executor lane is rewritten; subagent routing
+        // keeps its own queue.
+        if (ev && ev.type === 'magpie-fallback-applied' && ev.role === 'executor') {
+          void mirrorFallbackIntoExecutorPref(ev);
+        }
+        if (window.__ag_settings_tab_open) {
           refreshMagpieFromDaemon();
         }
       };
+
+      /**
+       * Rewrites Antigravity's own `orchestratorExecutorModel` after a queue downgrade, so the
+       * label the language server stamps on the request matches the model that actually answers.
+       */
+      async function mirrorFallbackIntoExecutorPref(ev) {
+        if (disposed || nativeOrchMirroring) return false;
+        const ctx = getNativeSettingsCtx();
+        if (!ctx) return false;
+        let enumVal = 0;
+        const wanted = String(ev?.model || '').trim();
+        if (!wanted) return false;
+        if (ev.via === 'native' || ev.via === 'native-default') {
+          const cat = readNativeModelCatalogue();
+          const wantLower = wanted.toLowerCase();
+          const hit = cat.variants.find(
+            (v) => String(v.modelId || '').toLowerCase() === wantLower || String(v.label || '').toLowerCase() === wantLower
+          );
+          enumVal = Number(hit?.enumVal) || 0;
+        } else {
+          const models = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
+          const model = models.find((m) => String(m?.id || '') === wanted);
+          enumVal = model ? resolveNativeEnumForMagpieModel(model) : 0;
+        }
+        if (!enumVal) return false;
+        nativeOrchMirroring = true;
+        try {
+          await ctx.getState().setPrefValue('orchestratorExecutorModel', enumVal);
+          lastObservedNativeOrchPrefs.orchestratorExecutorModel = enumVal;
+        } catch {
+          return false;
+        } finally {
+          nativeOrchMirroring = false;
+        }
+        await refreshMagpieFromDaemon();
+        return true;
+      }
 
       // ---------------------------------------------------------------------------------------
       // Optimistic Magpie saves
@@ -2196,6 +2369,7 @@
           if (magpieState?.config?.enabled && !hasMagpieInFrontendStore(window.__ag_orch_roles_store)) {
             void syncFrontendUserStatusFromAgentService();
           }
+          reconcileMagpieConfigToNativeOrchPrefs();
           updateMagpieSection();
         });
       }
@@ -5784,6 +5958,7 @@
             void syncFrontendUserStatusFromAgentService();
             return false;
           }
+          reconcileMagpieConfigToNativeOrchPrefs();
           if (window.__ag_settings_tab_open) updateMagpieSection();
           return true;
         };

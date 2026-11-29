@@ -201,7 +201,11 @@
 
       window.__ag_on_flow_event = function (ev) {
         if (disposed || !ev || typeof ev !== 'object') return;
-        if (ev.type === 'magpie-cooldown-cleared' || ev.type === 'magpie-failover') {
+        if (
+          ev.type === 'magpie-cooldown-cleared' ||
+          ev.type === 'magpie-failover' ||
+          ev.type === 'magpie-fallback-applied'
+        ) {
           if (typeof window.__ag_on_magpie_event === 'function') {
             try { window.__ag_on_magpie_event(ev); } catch {}
           }

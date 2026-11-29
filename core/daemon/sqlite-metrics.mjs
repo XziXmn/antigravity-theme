@@ -29,7 +29,12 @@ function shortModelDisplay(name) {
   if (g4) return g4[1].charAt(0).toUpperCase() + g4[1].slice(1).toLowerCase();
   const gVer = clean.match(/^gemini[\s-]+(\d+(?:\.\d+)?)[\s-]+(pro|flash)/i);
   if (gVer) return `${gVer[1]} ${gVer[2].charAt(0).toUpperCase()}${gVer[2].slice(1).toLowerCase()}`;
-  return clean.replace(/-(?:high|xhigh|medium|low|trial|n|extra[\s_-]*high)$/i, '').trim();
+  // Gateway ids arrive as `provider/model:effort`; the compact pill wants just the model stem.
+  const stripped = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean;
+  return stripped
+    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/-(?:high|xhigh|medium|low|trial|n|extra[\s_-]*high)$/i, '')
+    .trim();
 }
 
 function buildContextBreakdown(last, contextLimitTokens, compactedPending, summaryTokens, valid = []) {

@@ -90,6 +90,57 @@ test('parseGenMetadataRow decodes token usage, TTFT, streaming duration, model n
   assert.equal(parsed.errMsg, 'Model unavailable');
 });
 
+test('parseGenMetadataRow prefers the answered model when a turn was rerouted to a gateway model', () => {
+  const buildTop = (clientLabel, responseVersion) => {
+    const chat = Buffer.concat([
+      fieldBytes(21, clientLabel),
+      fieldBytes(19, responseVersion)
+    ]);
+    return fieldBytes(1, chat);
+  };
+
+  // Untouched native turn: the client label is richer and agrees with the answered version, keep it.
+  const native = parseGenMetadataRow({
+    idx: 1,
+    data: buildTop('Gemini 4 Neon (High)', 'gemini-4-neon')
+  });
+  assert.equal(native.modelName, 'Gemini 4 Neon (High)');
+
+  // Rerouted to a gateway model: chat(21) still names the fallback enum the client sent, so the
+  // answered id must win or the pill keeps claiming a Gemini call that never happened.
+  const gateway = parseGenMetadataRow({
+    idx: 2,
+    data: buildTop('Gemini 4 Hydrogen (High)', 'wb2api/deepseek-v4.1-flash:max')
+  });
+  assert.equal(gateway.modelName, 'wb2api/deepseek-v4.1-flash:max');
+
+  // `:effort` suffixes on a gateway id are opaque and must not be rewritten into `Extra High`.
+  const gatewayXHigh = parseGenMetadataRow({
+    idx: 3,
+    data: buildTop('Gemini 4 Hydrogen (Extra High)', 'wb2api/deepseek-v4.1:xhigh')
+  });
+  assert.equal(gatewayXHigh.modelName, 'wb2api/deepseek-v4.1:xhigh');
+
+  // Execution-chain downgrade to a different native model: the answered id wins as well.
+  const downgraded = parseGenMetadataRow({
+    idx: 4,
+    data: buildTop('Gemini 4 Hydrogen (High)', 'gemini-3.8-flash-medium')
+  });
+  assert.equal(downgraded.modelName, 'gemini-3.8-flash-medium');
+
+  // Same family on both sides: the label the picker shows is the pleasant one, and the raw id is
+  // still carried so quota attribution never bills an external gateway to the official pool.
+  const sameFamily = parseGenMetadataRow({
+    idx: 5,
+    data: buildTop(
+      'DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)',
+      'commandcode-plan/deepseek/deepseek-v4.1-flash:max'
+    )
+  });
+  assert.equal(sameFamily.modelName, 'DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)');
+  assert.equal(sameFamily.actualModelId, 'commandcode-plan/deepseek/deepseek-v4.1-flash:max');
+});
+
 test('extractMaxStepIdx handles both single varint and packed varint buffer', () => {
   assert.equal(extractMaxStepIdx(42), 42);
   assert.equal(extractMaxStepIdx(Buffer.concat([encodeVarint(3), encodeVarint(99), encodeVarint(18)])), 99);

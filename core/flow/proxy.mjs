@@ -1506,7 +1506,11 @@ export function createFlowProxyServer({
         traj: origTraj.slice(0, 12),
         mode,
         isSubagent,
-        isOrchestratorWorker: subInfo.isOrchestratorWorker,
+        // Mirror the routing decision above instead of the legacy subagent heuristic, so diag
+        // never reports `route: exec-chain` while claiming this is not an orchestrator worker.
+        isOrchestratorWorker: isExecutionTurn && turnRole.reason !== 'subagent',
+        turnRole: turnRole.role,
+        turnRoleReason: turnRole.reason,
         route: `exec-chain:${mpRoute.reason}`
       });
 
@@ -1572,6 +1576,18 @@ export function createFlowProxyServer({
               diagEntryExec.primaryStatus = outcome.status;
               diagEntryExec.verdict = 'ok';
               diagEntryExec.ms = Date.now() - t0;
+              // A downgraded hop that actually served the turn becomes the new executor preference:
+              // the client label and the answered model must stop disagreeing on the next turn.
+              if (i > 0 && mpRoute.reason !== 'subagent') {
+                emit('magpie-fallback-applied', {
+                  cascadeId: origTraj,
+                  role: 'executor',
+                  model: hop.model,
+                  effort: '',
+                  via: hop.via || 'native',
+                  fromModel: chain[0]?.model || ''
+                });
+              }
               return;
             }
             if (outcome.aborted) return;
@@ -1635,6 +1651,16 @@ export function createFlowProxyServer({
               attempts: attempted.length,
               ok: true
             });
+            if (i > 0 && mpRoute.reason !== 'subagent') {
+              emit('magpie-fallback-applied', {
+                cascadeId: origTraj,
+                role: 'executor',
+                model: hop.model,
+                effort: hop.effort || '',
+                via: 'magpie',
+                fromModel: chain[0]?.model || ''
+              });
+            }
             return;
           }
 
