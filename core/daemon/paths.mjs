@@ -96,6 +96,45 @@ if (fs.existsSync(path.join(__dirname, '..', 'flow', 'subagent-routing.mjs'))) {
     if (typeof sr.sanitizeSubagentRoutingPatch === 'function') sanitizeSubagentRoutingPatch = sr.sanitizeSubagentRoutingPatch;
   } catch {}
 }
+
+let DEFAULT_MAGPIE_CONFIG = {
+  enabled: false,
+  baseUrl: '',
+  orchestratorModel: '',
+  executorModel: '',
+  syncMode: 'all',
+  selectedModels: [],
+  defaultEfforts: {},
+  executorQueue: [],
+  fallbackCooldownSec: 120,
+  fallbackToNative: true
+};
+let normalizeMagpieConfig = (raw) =>
+  Object.assign(
+    {
+      enabled: false,
+      baseUrl: '',
+      orchestratorModel: '',
+      executorModel: '',
+      syncMode: 'all',
+      selectedModels: [],
+      defaultEfforts: {},
+      executorQueue: [],
+      fallbackCooldownSec: 120,
+      fallbackToNative: true
+    },
+    raw && typeof raw === 'object' ? raw : {}
+  );
+let sanitizeMagpiePatch = (patch) => (patch && typeof patch === 'object' ? patch : {});
+
+if (fs.existsSync(path.join(__dirname, '..', 'flow', 'magpie-client.mjs'))) {
+  try {
+    const mp = await import('../flow/magpie-client.mjs');
+    if (mp.DEFAULT_MAGPIE_CONFIG) DEFAULT_MAGPIE_CONFIG = mp.DEFAULT_MAGPIE_CONFIG;
+    if (typeof mp.normalizeMagpieConfig === 'function') normalizeMagpieConfig = mp.normalizeMagpieConfig;
+    if (typeof mp.sanitizeMagpiePatch === 'function') sanitizeMagpiePatch = mp.sanitizeMagpiePatch;
+  } catch {}
+}
 export const ROOT_DIR = path.resolve(__dirname, '../..');
 export const CORE_DIR = path.join(ROOT_DIR, 'core');
 export const I18N_DIR = path.join(CORE_DIR, 'i18n');
@@ -115,17 +154,21 @@ function readBaseVersion() {
 }
 
 export const BASE_VERSION = readBaseVersion();
+/** Per-process boot identity: lets the browser bundle tell a daemon restart from a hot rebuild. */
+export const DAEMON_BOOT_ID = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
 
 export const SUPPORTED_I18N_LOCALES = Object.freeze(['zh-CN', 'zh-SG', 'zh-TW', 'en']);
-export const AI_LANG_RULE_FILENAME = '99_antigravity_codex_lang.md';
+export const AI_LANG_RULE_FILENAME = 'chinese-thinking-and-reply.md';
+/** Older managed rule filenames that must be purged so only one language rule is ever active. */
+export const LEGACY_AI_LANG_RULE_FILENAMES = Object.freeze(['99_antigravity_codex_lang.md']);
 
 const AI_OUTPUT_RULE_COPY = Object.freeze({
   'zh-CN':
-    '请全程使用自然简练的简体中文进行内部思考推理（Thinking）、任务规划、工具步骤摘要（`toolSummary`）、子智能体角色命名及面向用户的回复；代码标识符、API 名称、命令行参数、文件路径与原始报错保持英文原样。',
+    '请全程使用自然简练的简体中文进行内部思考推理（Thinking）、任务规划（Plan）、执行步骤清单与状态更新（`update_steps` / `update_focus`）、工具步骤摘要（`toolSummary`）、子智能体角色命名及面向用户的回复；代码标识符、API 名称、命令行参数、文件路径与原始报错保持英文原样。',
   'zh-SG':
-    '请全程使用简体中文进行内部思考推理（Thinking）、任务规划、工具步骤摘要（`toolSummary`）与面向用户的回复，同时自然保留常见英文技术术语（如 `Agent`、`Subagent`、`Artifact`、`Workspace`、`MCP`、API 与代码标识符）。',
+    '请全程使用简体中文进行内部思考推理（Thinking）、任务规划（Plan）、执行步骤清单与状态更新（`update_steps` / `update_focus`）、工具步骤摘要（`toolSummary`）与面向用户的回复，同时自然保留常见英文技术术语（如 `Agent`、`Subagent`、`Artifact`、`Workspace`、`MCP`、API 与代码标识符）。',
   'zh-TW':
-    '請全程使用自然流暢的繁體中文（台灣開發者慣用術語）進行內部思考推理（Thinking）、任務規劃、工具步驟摘要（`toolSummary`）與面向使用者的回覆；程式碼識別字、API 名稱、命令列參數、檔案路徑與原始錯誤訊息保持英文原樣。'
+    '請全程使用自然流暢的繁體中文（台灣開發者慣用術語）進行內部思考推理（Thinking）、任務規劃（Plan）、執行步驟清單與狀態更新（`update_steps` / `update_focus`）、工具步驟摘要（`toolSummary`）與面向使用者的回覆；程式碼識別字、API 名稱、命令列參數、檔案路徑與原始錯誤訊息保持英文原樣。'
 });
 
 export function normalizeI18nLocale(raw, fallback = 'zh-CN') {
@@ -145,21 +188,31 @@ export function syncAgentLanguageRule(localeCode = 'zh-CN', enabled = false, { c
   const rulePath = path.join(rulesDir, AI_LANG_RULE_FILENAME);
   const norm = normalizeI18nLocale(localeCode, 'zh-CN');
 
+  const purgeLegacyRules = () => {
+    for (const legacyName of LEGACY_AI_LANG_RULE_FILENAMES) {
+      const legacyPath = path.join(rulesDir, legacyName);
+      try {
+        if (fs.existsSync(legacyPath)) fs.unlinkSync(legacyPath);
+      } catch {}
+    }
+  };
+
   if (!enabled || norm === 'en' || !AI_OUTPUT_RULE_COPY[norm]) {
     try {
       if (fs.existsSync(rulePath)) fs.unlinkSync(rulePath);
     } catch {}
+    purgeLegacyRules();
     return '';
   }
 
   const content = [
     '---',
     'trigger: always_on',
-    `description: "Enforce Antigravity AI thinking and reply language (${norm}). Managed by antigravity-theme."`,
+    `description: "Enforce Antigravity AI Chinese thinking, execution steps, and reply language (${norm}). Managed by antigravity-theme."`,
     '---',
     '',
     '<!-- antigravity-theme:syncAiOutputLang -->',
-    `# AI Thinking & Output Language (${norm})`,
+    `# AI Thinking, Steps & Output Language (${norm})`,
     '',
     `- ${AI_OUTPUT_RULE_COPY[norm]}`,
     ''
@@ -167,6 +220,7 @@ export function syncAgentLanguageRule(localeCode = 'zh-CN', enabled = false, { c
 
   try {
     fs.mkdirSync(rulesDir, { recursive: true });
+    purgeLegacyRules();
     if (fs.existsSync(rulePath) && fs.readFileSync(rulePath, 'utf8') === content) {
       return rulePath;
     }
@@ -354,9 +408,6 @@ export function sanitizeConfigPatch(currentCfg, patch) {
   if (typeof patch.overviewQuota === 'boolean') {
     base.overviewQuota = patch.overviewQuota;
   }
-  if (typeof patch.overviewProgress === 'boolean') {
-    base.overviewProgress = patch.overviewProgress;
-  }
   if (typeof patch.showClaudeQuota === 'boolean') {
     base.showClaudeQuota = patch.showClaudeQuota;
   }
@@ -382,6 +433,10 @@ export function sanitizeConfigPatch(currentCfg, patch) {
     base.autoTitle = normalizeAutoTitleConfig({ ...curAt, ...patch.autoTitle });
   }
   sanitizeSubagentRoutingPatch(base, patch);
+  if (patch.magpie && typeof patch.magpie === 'object') {
+    const curMp = normalizeMagpieConfig(base.magpie);
+    base.magpie = normalizeMagpieConfig({ ...curMp, ...sanitizeMagpiePatch(patch.magpie) });
+  }
   if (patch.modules && typeof patch.modules.i18n === 'boolean' && patch.modules.i18n === true && base.i18nLocale === 'en') {
     base.i18nLocale = 'zh-CN';
   }
@@ -407,10 +462,24 @@ export function sanitizeConfigPatch(currentCfg, patch) {
   return base;
 }
 
-export function createBundleController({ safeMode = false, cliChannel = null, hasSqlite = false, cliOpts = {} } = {}) {
+export function createBundleController({
+  safeMode = false,
+  cliChannel = null,
+  hasSqlite = false,
+  cliOpts = {},
+  syncHostRules = null,
+  daemonBootId = DAEMON_BOOT_ID
+} = {}) {
+  // Host-global rule/hook files (~/.gemini/config/rules, ~/.gemini/config/hooks.json) must never be
+  // touched by unit tests or library imports: otherwise `npm test` wipes the user's live language rule.
+  const allowHostRuleSync =
+    syncHostRules === null
+      ? !safeMode && process.env.AG_DAEMON_LIBRARY !== '1' && !process.env.NODE_TEST_CONTEXT
+      : Boolean(syncHostRules) && !safeMode;
   let cachedBundleSig = '';
   let cachedInjectScript = '';
   let cachedPatchVersion = '';
+  let cachedCoreHash = '';
   let activeConfig = {
     enabled: true,
     channel: 'auto',
@@ -422,12 +491,12 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     flow: { ...DEFAULT_FLOW_CONFIG },
     autoTitle: { ...DEFAULT_AUTO_TITLE_CONFIG },
     subagentRouting: { ...DEFAULT_SUBAGENT_ROUTING, allowedModels: [] },
+    magpie: normalizeMagpieConfig(DEFAULT_MAGPIE_CONFIG),
     telemetryLayout: 'compact',
     telemetryCacheMode: 'session',
     compactTypography: true,
     topbarUsageMetric: 'quota',
     overviewQuota: true,
-    overviewProgress: true,
     showClaudeQuota: false,
     contextLimit: 'auto',
     manualContextLimit: 0,
@@ -462,6 +531,8 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
   }
 
   function rebuildBundleIfNeeded(force = false) {
+    const prevVersion = cachedPatchVersion;
+    const hadScript = Boolean(cachedInjectScript);
     const styleFiles = listSortedFiles(STYLES_DIR, '.css');
     const runtimeFiles = listSortedFiles(RUNTIME_DIR, '.js');
     const localeFiles = listSortedFiles(I18N_DIR, '.json');
@@ -489,6 +560,19 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       `|safe:${safeMode}|cli:${cliChannel || ''}|sqlite:${hasSqlite}`;
 
     if (!force && sig === cachedBundleSig && cachedInjectScript) {
+      // Self-heal: the managed language rule can be wiped externally (e.g. an older build or a stray
+      // cleanup). If the user still has it enabled, restore it even when the bundle itself is cached.
+      if (
+        allowHostRuleSync &&
+        activeConfig?.enabled &&
+        activeConfig?.modules?.i18n &&
+        activeConfig?.syncAiOutputLang
+      ) {
+        const rulePath = path.join(os.homedir(), '.gemini', 'config', 'rules', AI_LANG_RULE_FILENAME);
+        if (!fs.existsSync(rulePath)) {
+          syncAgentLanguageRule(activeConfig.i18nLocale, true);
+        }
+      }
       return false;
     }
 
@@ -506,7 +590,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       ? userCfg.topbarUsageMetric
       : 'quota';
     const overviewQuota = userCfg.overviewQuota !== false;
-    const overviewProgress = userCfg.overviewProgress !== false;
     const showClaudeQuota = userCfg.showClaudeQuota === true;
 
     const rawContextLimit = userCfg.contextLimit;
@@ -571,6 +654,9 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     const subagentRouting = safeMode
       ? { ...DEFAULT_SUBAGENT_ROUTING, allowedModels: [] }
       : normalizeSubagentRouting(userCfg.subagentRouting);
+    const magpie = safeMode
+      ? normalizeMagpieConfig(DEFAULT_MAGPIE_CONFIG)
+      : normalizeMagpieConfig(userCfg.magpie || userCfg.externalModels?.magpie);
     if (!hasSqlite || !hasMetricsFiles) {
       modules.metrics = false;
       modules.sshRemote = false;
@@ -617,7 +703,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       compactTypography,
       topbarUsageMetric,
       overviewQuota,
-      overviewProgress,
       showClaudeQuota,
       i18nLocale,
       syncAiOutputLang,
@@ -626,6 +711,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       flow,
       autoTitle,
       subagentRouting,
+      magpie,
       telemetryLayout,
       telemetryCacheMode,
       contextLimit,
@@ -640,7 +726,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       endpoints
     };
 
-    if (!safeMode && process.env.AG_DAEMON_LIBRARY !== '1') {
+    if (allowHostRuleSync) {
       syncAgentLanguageRule(i18nLocale, Boolean(enabled && modules.i18n && syncAiOutputLang));
       syncSystemPromptAndHooks({
         enabled,
@@ -669,9 +755,27 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     const customJs = !safeMode && modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
     const runtimeTemplate = runtimeFiles.map((f) => readTextSafe(f, '')).join('\n');
 
+    // Content identity of the shipped core: lets the browser side tell "same code, new settings"
+    // apart from "the bundle itself changed" without diffing the whole inject script.
+    const coreHasher = crypto.createHash('sha256').update(BASE_VERSION);
+    const manifestText = readTextSafe(path.join(CORE_DIR, 'manifest.json'), '');
+    if (manifestText) {
+      coreHasher.update('\n---manifest---\n').update(manifestText);
+    } else {
+      coreHasher
+        .update('\n---runtime---\n')
+        .update(runtimeTemplate)
+        .update('\n---styles---\n')
+        .update(baseCss)
+        .update('\n---i18n---\n')
+        .update(JSON.stringify(mergedDict));
+    }
+    cachedCoreHash = coreHasher.digest('hex').slice(0, 12);
+
     const hash = crypto
       .createHash('sha256')
       .update(String(enabled))
+      .update(cachedCoreHash)
       .update(runtimeTemplate)
       .update(baseCss)
       .update(customCss)
@@ -683,7 +787,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
           compactTypography,
           topbarUsageMetric,
           overviewQuota,
-          overviewProgress,
           showClaudeQuota,
           i18nLocale,
           syncAiOutputLang,
@@ -705,18 +808,18 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       .slice(0, 8);
 
     const channelTag = channel === 'insiders' ? 'insiders' : 'stable';
-    const currentBaseVersion = readBaseVersion();
-    cachedPatchVersion = `${currentBaseVersion}-${channelTag}-${hash}`;
+    cachedPatchVersion = `${BASE_VERSION}-${channelTag}-${hash}`;
 
     const bootPayload = {
       version: cachedPatchVersion,
+      coreHash: cachedCoreHash,
+      daemonBootId,
       platform: process.platform,
       enabled,
       preset,
       compactTypography,
       topbarUsageMetric,
       overviewQuota,
-      overviewProgress,
       showClaudeQuota,
       i18nLocale,
       syncAiOutputLang,
@@ -725,6 +828,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       flow,
       autoTitle,
       subagentRouting,
+      magpie,
       telemetryLayout,
       telemetryCacheMode,
       cssText: baseCss,
@@ -740,7 +844,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         compactTypography,
         topbarUsageMetric,
         overviewQuota,
-        overviewProgress,
         showClaudeQuota,
         i18nLocale,
         syncAiOutputLang,
@@ -749,6 +852,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         flow,
         autoTitle,
         subagentRouting,
+        magpie,
         telemetryLayout,
         telemetryCacheMode,
         contextLimit,
@@ -765,7 +869,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       () => `})(${JSON.stringify(bootPayload)});`
     );
     cachedBundleSig = sig;
-    return true;
+    return Boolean(force || !hadScript || cachedPatchVersion !== prevVersion);
   }
 
   function updateUserConfig(patch) {
@@ -800,7 +904,9 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     getState: () => ({
       activeConfig,
       cachedInjectScript,
-      cachedPatchVersion
+      cachedPatchVersion,
+      cachedCoreHash,
+      daemonBootId
     })
   };
 }

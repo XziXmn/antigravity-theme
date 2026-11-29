@@ -32,7 +32,8 @@ const BACKEND_ONLY_CONFIG_KEYS = new Set([
   'subagentRouting',
   'syncAiOutputLang',
   'sshHosts',
-  'promptSuggestionModel'
+  'promptSuggestionModel',
+  'magpie'
 ]);
 const BACKEND_ONLY_MODULE_KEYS = new Set(['sshRemote', 'cdpAutoRelaunch']);
 
@@ -163,6 +164,55 @@ export function isSkippedTargetCoolingDown(entry, currentOrigin, nowMs = Date.no
   if (!entry || entry.origin !== currentOrigin) return false;
   if (entry.exhausted) return true;
   return nowMs < Number(entry.nextRetryAtMs || 0);
+}
+
+export function shouldTriggerImmediateTargetDiscovery(msg, attachedTargetIds = null, options = {}) {
+  if (!msg || typeof msg !== 'object') return false;
+  const method = msg.method;
+  const hasAttached = (id) =>
+    Boolean(id && typeof attachedTargetIds?.has === 'function' && attachedTargetIds.has(id));
+
+  if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') {
+    const info = msg.params?.targetInfo;
+    if (!info || typeof info !== 'object') return false;
+    const targetId = String(info.targetId || '');
+    if (!targetId || hasAttached(targetId)) return false;
+    const type = String(info.type || '');
+    const url = String(info.url || '');
+    const title = String(info.title || '');
+    if (type === 'iframe') {
+      return url.startsWith('plugin://swarm--');
+    }
+    if (type === 'page') {
+      if (!url || url.startsWith('devtools://') || title.includes('Launchpad')) return false;
+      if (!sharedIsAllowedOrigin(url, options?.allowedOrigins)) return false;
+      const skippedEntry = options?.skippedTargets?.get?.(targetId);
+      if (skippedEntry && isSkippedTargetCoolingDown(skippedEntry, getTargetOriginKey(url), options?.nowMs)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (method === 'Page.frameNavigated') {
+    const frame = msg.params?.frame;
+    if (!frame || !frame.parentId) return false;
+    const frameUrl = String(frame.url || '');
+    if (!frameUrl.startsWith('plugin://swarm--')) return false;
+    const frameId = String(frame.id || '');
+    if (frameId && hasAttached(frameId)) return false;
+    return true;
+  }
+
+  if (method === 'Page.frameAttached') {
+    if (!msg.params?.parentFrameId) return false;
+    const frameId = String(msg.params?.frameId || '');
+    if (frameId && hasAttached(frameId)) return false;
+    return true;
+  }
+
+  return false;
 }
 
 const DAEMON_EXTRA_PATTERNS = ['theme-patch', 'antigravity-font-daemon.mjs', 'antigravity-codex-daemon.mjs'];
@@ -416,9 +466,42 @@ export function createCdpManager({
   let lastTargetDiscoveryMs = 0;
   let hadAttachedTarget = false;
   let fastWatchUntilMs = 0;
+  let immediateDiscoveryTimer = null;
+  let pendingImmediateDiscovery = false;
+  let lastFrameAttachedDiscoveryMs = 0;
+  let closed = false;
   const TARGET_DISCOVERY_INTERVAL_MS = 12500;
   const FAST_WATCH_INTERVAL_MS = 650;
   const NORMAL_SYNC_INTERVAL_MS = 2500;
+  const FRAME_ATTACHED_COOLDOWN_MS = 500;
+
+  function clearImmediateDiscoveryTimer() {
+    if (immediateDiscoveryTimer) {
+      clearTimeout(immediateDiscoveryTimer);
+      immediateDiscoveryTimer = null;
+    }
+  }
+
+  function scheduleImmediateTargetDiscovery(delayMs = 60) {
+    if (runOnce || superseded || closed) return;
+    lastTargetDiscoveryMs = 0;
+    if (isSyncing) {
+      pendingImmediateDiscovery = true;
+      return;
+    }
+    if (immediateDiscoveryTimer) return;
+    const waitMs = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 60;
+    immediateDiscoveryTimer = setTimeout(() => {
+      immediateDiscoveryTimer = null;
+      if (runOnce || superseded || closed) return;
+      if (isSyncing) {
+        pendingImmediateDiscovery = true;
+        return;
+      }
+      void sync().catch(() => {});
+    }, waitMs);
+    immediateDiscoveryTimer.unref?.();
+  }
 
   function triggerFastWatch(durationMs = 30000) {
     fastWatchUntilMs = Math.max(fastWatchUntilMs, Date.now() + durationMs);
@@ -641,6 +724,9 @@ export function createCdpManager({
                   if (/^[0-9a-f-]{36}$/i.test(s) && !out.includes(s)) out.push(s);
                 };
                 if (window.__ag_watched_cascade_id) add(window.__ag_watched_cascade_id);
+                document.querySelectorAll('[data-testid="conversation-view"]').forEach((el) => {
+                  add(el.getAttribute('data-cascade-id') || el.getAttribute('data-quotable-pane-cascade-id'));
+                });
                 const m = window.location.pathname.match(/\\/c\\/([0-9a-f-]{36})/i);
                 if (m) {
                   add(m[1]);
@@ -780,7 +866,10 @@ export function createCdpManager({
                 ' || (window.__ag_body_ready === true && !!document.getElementById("ag-codex-theme"))))',
               returnByValue: true
             });
-            if (checkRes?.result?.result?.value !== true) {
+            if (!checkRes || !checkRes.result || !checkRes.result.result) {
+              return;
+            }
+            if (checkRes.result.result.value !== true) {
               await inject();
               await syncMetricsForSession(true);
             }
@@ -826,6 +915,7 @@ export function createCdpManager({
             `[Daemon] Attached ${isSwarmIframe ? 'swarm iframe' : 'target'}: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`
           );
           if (!isSwarmIframe) {
+            await send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
             await send('Runtime.addBinding', { name: '__agRequestMetrics' });
             await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
             await send('Runtime.addBinding', { name: '__agRequestPromptSuggestion' });
@@ -843,6 +933,7 @@ export function createCdpManager({
             await send('Runtime.addBinding', { name: '__agRefreshConversationTitle' });
             await send('Runtime.addBinding', { name: '__agAccountsAction' });
             await send('Runtime.addBinding', { name: '__agUsageAnalytics' });
+            await send('Runtime.addBinding', { name: '__agMagpieAction' });
           }
           await updateNewDocScript();
           const ok = await inject();
@@ -916,43 +1007,71 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestPromptSuggestion') {
-              const { activeConfig } = bundleCtrl.getState();
-              if (
-                isSwarmIframe ||
-                !hostConfirmed ||
-                !promptSuggester ||
-                !activeConfig.enabled ||
-                !activeConfig.modules.promptSuggestions
-              ) {
-                return;
-              }
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
               } catch {}
               const reqId = String(req?.reqId || '');
+              const replyPromptSuggestion = async (outObj) => {
+                if (ws.readyState !== WebSocket.OPEN) return;
+                const payloadJson = JSON.stringify(outObj)
+                  .replace(/\u2028/g, '\\u2028')
+                  .replace(/\u2029/g, '\\u2029');
+                try {
+                  await send('Runtime.evaluate', {
+                    expression: `if (typeof window.__ag_on_prompt_suggestion === 'function') { window.__ag_on_prompt_suggestion(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                    returnByValue: false
+                  });
+                } catch {}
+              };
+              const { activeConfig } = bundleCtrl.getState();
+              if (!promptSuggester || !activeConfig.enabled || !activeConfig.modules.promptSuggestions) {
+                if (reqId) {
+                  void replyPromptSuggestion({ ok: false, completed: false, suggestion: '' });
+                }
+                return;
+              }
               const fingerprint = String(req?.fingerprint || '').trim();
+              const conversationId = String(req?.conversationId || '').trim().slice(0, 128);
+              const scopeId = conversationId || (target && target.id ? `target:${target.id}` : '');
               const lastUser = String(req?.lastUser || '').trim().slice(-600);
               const lastAssistant = String(req?.lastAssistant || '').trim().slice(-1400);
               void (async () => {
                 let out;
                 try {
-                  const suggestion = await promptSuggester.suggest({ fingerprint, lastUser, lastAssistant });
-                  out = { ok: true, suggestion };
-                } catch (err) {
-                  out = { ok: false, suggestion: '', error: err?.message || String(err || 'prompt suggestion failed') };
-                }
-                if (ws.readyState === WebSocket.OPEN) {
-                  const payloadJson = JSON.stringify(out)
-                    .replace(/\u2028/g, '\\u2028')
-                    .replace(/\u2029/g, '\\u2029');
-                  try {
-                    await send('Runtime.evaluate', {
-                      expression: `if (typeof window.__ag_on_prompt_suggestion === 'function') { window.__ag_on_prompt_suggestion(${JSON.stringify(reqId)}, ${payloadJson}); }`,
-                      returnByValue: false
+                  if (typeof promptSuggester.suggestWithMeta === 'function') {
+                    const res = await promptSuggester.suggestWithMeta({
+                      fingerprint,
+                      conversationId,
+                      scopeId,
+                      lastUser,
+                      lastAssistant
                     });
-                  } catch {}
+                    out = {
+                      ok: true,
+                      completed: Boolean(res?.completed),
+                      suggestion: String(res?.suggestion || '')
+                    };
+                  } else {
+                    const suggestion = await promptSuggester.suggest({
+                      fingerprint,
+                      conversationId,
+                      scopeId,
+                      lastUser,
+                      lastAssistant
+                    });
+                    out = { ok: true, completed: true, suggestion: String(suggestion || '') };
+                  }
+                } catch (err) {
+                  out = {
+                    ok: false,
+                    completed: false,
+                    suggestion: '',
+                    error: err?.message || String(err || 'prompt suggestion failed')
+                  };
                 }
+                await replyPromptSuggestion(out);
               })();
               return;
             }
@@ -1018,7 +1137,7 @@ export function createCdpManager({
                     if (keepLockForRestart) {
                       setTimeout(() => {
                         updateApplyInFlight = false;
-                      }, 20000).unref?.();
+                      }, 18000).unref?.();
                     } else {
                       updateApplyInFlight = false;
                     }
@@ -1158,6 +1277,52 @@ export function createCdpManager({
                   returnByValue: false
                 }).catch(() => {});
               }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agMagpieAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const action = String(req?.action || 'status').trim();
+              void (async () => {
+                let out = { ok: false, error: 'flow_module_unavailable' };
+                try {
+                  if (!flowController) {
+                    out = { ok: false, error: 'flow_module_unavailable' };
+                  } else if (action === 'status') {
+                    out = { ok: true, state: flowController.getMagpieState() };
+                  } else if (action === 'probe') {
+                    out = await flowController.probeMagpie({ force: true });
+                  } else if (action === 'save') {
+                    out = await flowController.saveMagpieConfig(req?.magpie || {});
+                  } else if (action === 'testModel') {
+                    out = await flowController.testMagpieModel({
+                      model: req?.model || '',
+                      effort: req?.effort || ''
+                    });
+                  } else if (action === 'clearCooldowns') {
+                    out = flowController.clearMagpieCooldowns();
+                  } else if (action === 'refreshPicker') {
+                    out = await flowController.refreshNativeModelPicker();
+                  } else {
+                    out = { ok: false, error: `unknown_action:${action}` };
+                  }
+                } catch (err) {
+                  out = { ok: false, error: err?.message || String(err || 'magpie_action_failed') };
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_magpie_response === 'function') { window.__ag_on_magpie_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowCompactAction') {
@@ -1392,7 +1557,6 @@ export function createCdpManager({
                     compactTypography: activeConfig.compactTypography !== false,
                     topbarUsageMetric: activeConfig.topbarUsageMetric || 'quota',
                     overviewQuota: activeConfig.overviewQuota !== false,
-                    overviewProgress: activeConfig.overviewProgress !== false,
                     showClaudeQuota: Boolean(activeConfig.showClaudeQuota),
                     customSystemPrompt: activeConfig.customSystemPrompt || {
                       enabled: false,
@@ -1495,7 +1659,6 @@ export function createCdpManager({
                     compactTypography: activeConfig.compactTypography !== false,
                     topbarUsageMetric: activeConfig.topbarUsageMetric || 'quota',
                     overviewQuota: activeConfig.overviewQuota !== false,
-                    overviewProgress: activeConfig.overviewProgress !== false,
                     showClaudeQuota: Boolean(activeConfig.showClaudeQuota),
                     customSystemPrompt: activeConfig.customSystemPrompt || {
                       enabled: false,
@@ -1531,6 +1694,26 @@ export function createCdpManager({
               return;
             }
             if (!initialAttachDone) return;
+            if (!isSwarmIframe && hostConfirmed) {
+              const { activeConfig } = bundleCtrl.getState();
+              if (
+                shouldTriggerImmediateTargetDiscovery(msg, attachedTargets, {
+                  allowedOrigins: activeConfig.allowedOrigins,
+                  skippedTargets: skippedNonHostTargets
+                })
+              ) {
+                if (msg.method === 'Page.frameAttached') {
+                  const nowMs = Date.now();
+                  if (nowMs - lastFrameAttachedDiscoveryMs >= FRAME_ATTACHED_COOLDOWN_MS) {
+                    lastFrameAttachedDiscoveryMs = nowMs;
+                    scheduleImmediateTargetDiscovery(60);
+                  }
+                } else {
+                  scheduleImmediateTargetDiscovery(60);
+                }
+                return;
+              }
+            }
             if (
               msg.method === 'Page.frameNavigated' ||
               msg.method === 'Page.loadEventFired' ||
@@ -1593,6 +1776,7 @@ export function createCdpManager({
   async function sync() {
     if (isSyncing) return;
     if (!checkLockOwnership()) return;
+    closed = false;
     isSyncing = true;
     syncTickCount = (syncTickCount + 1) % 6000;
     try {
@@ -1709,6 +1893,8 @@ export function createCdpManager({
       }
 
       lastTargetDiscoveryMs = nowMs;
+      clearImmediateDiscoveryTimer();
+      pendingImmediateDiscovery = false;
       const activeTargetIds = new Set();
       const seenRawTargetIds = new Set();
       const reachableChannels = new Set();
@@ -1837,10 +2023,18 @@ export function createCdpManager({
       }
     } finally {
       isSyncing = false;
+      if (pendingImmediateDiscovery && !runOnce && !superseded && !closed) {
+        pendingImmediateDiscovery = false;
+        lastTargetDiscoveryMs = 0;
+        scheduleImmediateTargetDiscovery(30);
+      }
     }
   }
 
   function closeAll() {
+    closed = true;
+    pendingImmediateDiscovery = false;
+    clearImmediateDiscoveryTimer();
     if (promptSuggester && typeof promptSuggester.stop === 'function') {
       promptSuggester.stop({ terminateAll: true });
     }

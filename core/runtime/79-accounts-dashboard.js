@@ -61,7 +61,6 @@
     acctPlanFilter: 'all', // 'all' | 'ultra' | 'pro' | 'free'
     acctQuotaWin: '5h', // '5h' | 'weekly'
     acctSearchQuery: '',
-    ovProgressCollapsed: false,
     overviewQuotaCollapsed: false,
     loadingAccounts: false,
     syncingQuota: false,
@@ -1302,7 +1301,7 @@
       const rowHtml =
         '<tr class="ag-req-row' + (isSel ? ' is-expanded' : '') + '" data-req-id="' + esc(r.id) + '" tabindex="0">' +
         '<td><span class="ag-req-time" title="' + esc(statusTitle) + '"><span class="ag-req-dot ' + (hasIssue ? 'is-err' : 'is-ok') + '"></span>' + esc(fmtTime(r.ts)) + '</span></td>' +
-        '<td class="ag-req-model">' + esc(r.model) + '</td>' +
+        '<td class="ag-req-model" title="' + esc(r.model) + '">' + esc(r.model) + '</td>' +
         '<td>' + speedHtml + '</td>' +
         '<td>' + esc(fmtTok(r.inputTokens)) + '</td>' +
         '<td>' + esc(fmtTok(r.cacheReadTokens)) + '</td>' +
@@ -1477,22 +1476,23 @@
             const slot1Html = !a.isActive
               ? '<button type="button" class="ag-s-hdr-link is-primary" data-acc-act="switch" data-acc-id="' + esc(a.id) + '"' + (busy ? ' disabled' : '') + '>' + esc(s.switchBtn) + '</button>'
               : '<span class="ag-acc-slot-active">' + esc(s.activeBadge) + '</span>';
+            const displayEmail = maskEmail(a.email, masked);
 
             return (
-              '<div class="ag-s-row">' +
+              '<div class="ag-acc-card' + (a.isActive ? ' is-active' : '') + '">' +
               '<div class="ag-acc-head-row">' +
-              '<div class="ag-acc-ident">' +
               '<span class="ag-acc-dot' + (a.isActive ? ' is-active' : '') + '"></span>' +
-              '<span class="ag-acc-email">' + esc(maskEmail(a.email, masked)) + '</span>' +
+              '<div class="ag-acc-ident">' +
+              '<span class="ag-acc-email" title="' + esc(displayEmail) + '">' + esc(displayEmail) + '</span>' +
               (a.planName ? '<span class="ag-acc-pill">' + esc(a.planName) + '</span>' : '') +
-              (syncHint ? '<span class="ag-s-row-desc" style="margin:0 0 0 4px;font-size:11px;opacity:0.72">' + esc(syncHint) + '</span>' : '') +
               '</div>' +
               '<div class="ag-acc-actions-grid">' +
               slot1Html +
               '<button type="button" class="ag-s-hdr-link is-danger" data-acc-act="remove" data-acc-id="' + esc(a.id) + '">' + esc(s.removeBtn) + '</button>' +
               '</div>' +
               '</div>' +
-              (a.quotaError ? '<div class="ag-s-row-desc" style="margin-top:4px;color:var(--ag-s-warn) !important">' + esc(a.quotaError) + '</div>' : '') +
+              (syncHint ? '<div class="ag-acc-meta">' + esc(syncHint) + '</div>' : '') +
+              (a.quotaError ? '<div class="ag-acc-meta is-error">' + esc(a.quotaError) + '</div>' : '') +
               qHtml +
               '</div>'
             );
@@ -1501,6 +1501,9 @@
       : !ov && ui.loadingAccounts
       ? '<div class="ag-s-row"><div class="ag-s-row-desc">' + esc(getLoc() === 'en' ? 'Loading…' : '正在读取…') + '</div></div>'
       : '<div class="ag-s-row"><div class="ag-s-row-desc">' + esc(s.noAccounts) + '</div></div>';
+    const accountsBodyHtml = accounts.length
+      ? '<div class="ag-acc-grid">' + cardsHtml + '</div>'
+      : '<div class="ag-s-card">' + cardsHtml + '</div>';
 
     return (
       '<div class="ag-s-sections">' +
@@ -1515,7 +1518,7 @@
       '<button type="button" class="ag-s-hdr-link" data-acc-act="refresh_all"' + (busy || ui.syncingQuota ? ' disabled' : '') + '>' + esc(ui.busyAction === 'refresh_all' || ui.syncingQuota ? (getLoc() === 'en' ? 'Syncing…' : '同步中…') : s.refreshAllBtn) + '</button>' +
       '</div></div>' +
       filterRowHtml +
-      '<div class="ag-s-card">' + cardsHtml + '</div>' +
+      accountsBodyHtml +
       '</div>' +
       '<div>' +
       '<div class="ag-s-section-head"><span class="ag-s-section-title">' + esc(s.autoSwitch) + '</span></div>' +
@@ -2376,20 +2379,6 @@
     return false;
   }
 
-  function fmtClockSec(ms) {
-    if (!ms || ms < 0) return '';
-    const sec = Math.floor(ms / 1000);
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
-  }
-
-  function fmtDurShort(ms) {
-    if (ms == null || ms < 0) return '';
-    if (ms < 1000) return `${Math.max(100, Math.round(ms / 100) * 100)}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
-  }
-
   function resolveOverviewScrollMount(overviewEl) {
     if (!overviewEl) return null;
     const ch = Array.from(overviewEl.children || []);
@@ -2411,12 +2400,10 @@
     }
 
     const prefs = window.__ag_ui_prefs && typeof window.__ag_ui_prefs === 'object' ? window.__ag_ui_prefs : {};
-    const showProgress = (prefs.overviewProgress !== undefined ? prefs.overviewProgress : boot.userConfig?.overviewProgress) !== false;
     const showQuota = (prefs.overviewQuota !== undefined ? prefs.overviewQuota : boot.userConfig?.overviewQuota) !== false;
-    const prog = showProgress ? (window.__ag_last_metrics?.stats?.overviewProgress || null) : null;
     const qGroups = showQuota ? filterVisibleQuotaGroups(window.__ag_quota_state?.groups) : [];
 
-    if (!prog && qGroups.length === 0) {
+    if (qGroups.length === 0) {
       if (box) box.remove();
       return;
     }
@@ -2425,11 +2412,6 @@
       box = document.createElement('div');
       box.id = 'ag-overview-sections';
       box.addEventListener('click', (ev) => {
-        if (ev.target?.closest?.('[data-ag-ov-toggle="progress"]')) {
-          ui.ovProgressCollapsed = !ui.ovProgressCollapsed;
-          syncOverviewExtensions();
-          return;
-        }
         if (ev.target?.closest?.('[data-ag-ov-toggle="quota"]')) {
           ui.overviewQuotaCollapsed = !ui.overviewQuotaCollapsed;
           syncOverviewExtensions();
@@ -2456,82 +2438,12 @@
     });
 
     const sig = JSON.stringify([
-      ui.ovProgressCollapsed,
       ui.overviewQuotaCollapsed,
       isShowClaudeQuotaEnabled(),
-      prog ? [prog.conversationId, prog.status, prog.phase, prog.phaseDetail, prog.toolCount, prog.elapsedMs, (prog.recentActivity || []).map((a) => `${a.id}:${a.status}:${a.durationMs}`)] : null,
       liveGroups.map((g) => [g.key, g.fhPct, g.wkPct, g.resetTxt])
     ]);
     if (box.getAttribute('data-sig') === sig) return;
     box.setAttribute('data-sig', sig);
-
-    let progressHtml = '';
-    if (prog) {
-      const isLive = prog.status === 'running';
-      const phaseTone = prog.phase === 'retrying' ? 'warning' : prog.phase === 'error' ? 'critical' : isLive ? 'active' : '';
-      const elapsedTxt = fmtClockSec(prog.elapsedMs);
-      const headBadge = ui.ovProgressCollapsed
-        ? (isLive ? '执行中' : prog.status === 'error' ? '错误' : elapsedTxt ? `已完成 ${elapsedTxt}` : '已完成')
-        : (prog.toolCount > 0 ? String(prog.toolCount) : '');
-      const headline =
-        prog.phase === 'retrying'
-          ? `正在重试${prog.retryCount > 0 ? `（第 ${prog.retryCount} 次）` : ''}`
-          : prog.phase === 'error'
-          ? '执行出现异常'
-          : isLive && prog.phase === 'tool' && prog.phaseDetail
-          ? `正在执行：${prog.phaseDetail}`
-          : isLive
-          ? '思考与生成中…'
-          : '当前轮已完成';
-      const trailHtml = (prog.recentActivity || []).length
-        ? '<div class="ag-pt-trail">' +
-          prog.recentActivity
-            .map((a) => {
-              const dur = a.status === 'running' ? '执行中' : fmtDurShort(a.durationMs);
-              return (
-                '<div class="ag-pt-trail-node" data-status="' + esc(a.status) + '" title="' + esc(a.detail || a.label) + '">' +
-                '<span class="ag-pt-trail-dot-wrap"><i></i></span>' +
-                '<span class="ag-pt-trail-label">' + esc(a.label) + '</span>' +
-                (dur ? '<span class="ag-pt-trail-dur">' + esc(dur) + '</span>' : '') +
-                '</div>'
-              );
-            })
-            .join('') +
-          '</div>'
-        : '';
-      const tasksHtml = (prog.tasks || []).length
-        ? '<div class="ag-pt-task-mini">' +
-          prog.tasks
-            .slice(0, 6)
-            .map((t) => '<div class="ag-pt-task-row" data-status="' + esc(t.status) + '"><span>' + (t.status === 'complete' ? '✓' : t.status === 'running' ? '◐' : '○') + '</span><span>' + esc(t.title) + '</span></div>')
-            .join('') +
-          '</div>'
-        : '';
-
-      const orbSvg =
-        '<div class="ag-pt-orb' + (isLive ? ' is-live' : '') + '" data-tone="' + esc(phaseTone || 'idle') + '">' +
-        '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="' +
-        (isLive ? '38 24' : '60 0') +
-        '"/></svg></div>';
-
-      progressHtml =
-        '<section class="ag-pt-ov-sec" id="ag-ov-progress-sec">' +
-        '<button type="button" class="ag-pt-ov-toggle" data-ag-ov-toggle="progress" aria-expanded="' + (!ui.ovProgressCollapsed) + '">' +
-        '<span class="ag-pt-ov-title">任务进度</span>' +
-        (headBadge ? '<span class="ag-pt-ov-badge" data-tone="' + esc(phaseTone) + '">' + esc(headBadge) + '</span>' : '') +
-        '<span class="ag-pt-ov-chev">›</span>' +
-        '</button>' +
-        (ui.ovProgressCollapsed
-          ? ''
-          : '<div class="ag-pt-ov-body">' +
-            '<div class="ag-pt-prog-hdr">' + orbSvg + '<div class="ag-pt-prog-head-txt"><div class="ag-pt-prog-title" data-tone="' + esc(phaseTone) + '">' + esc(headline) + '</div></div></div>' +
-            tasksHtml +
-            trailHtml +
-            '<div class="ag-pt-prog-foot"><span>工具调用 ' + esc(prog.toolCount || 0) + '</span>' +
-            (elapsedTxt ? '<span>用时 ' + esc(elapsedTxt) + '</span>' : '') +
-            '</div></div>') +
-        '</section>';
-    }
 
     let quotaHtml = '';
     if (liveGroups.length > 0) {
@@ -2578,7 +2490,7 @@
         '</section>';
     }
 
-    box.innerHTML = progressHtml + quotaHtml;
+    box.innerHTML = quotaHtml;
   }
   window.__ag_sync_overview_extensions = syncOverviewExtensions;
 

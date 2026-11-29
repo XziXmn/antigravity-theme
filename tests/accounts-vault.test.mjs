@@ -1040,7 +1040,7 @@ test('pure-Node relaunch-worker validates allowlisted binaries, atomically syncs
     assert.equal(accountsUiSrc.includes('ag_usage_pop_prefs'), true);
 
     const pathsSrc = fs.readFileSync(path.resolve('core/daemon/paths.mjs'), 'utf8');
-    assert.equal(pathsSrc.includes('const currentBaseVersion = readBaseVersion()'), true);
+    assert.equal(pathsSrc.includes('export const BASE_VERSION = readBaseVersion()'), true);
 
     const settingsUiSrc = fs.readFileSync(path.resolve('core/runtime/75-settings-ui.js'), 'utf8');
     assert.equal(settingsUiSrc.includes('syncUiPrefsToRuntime'), true);
@@ -1055,14 +1055,14 @@ test('topbarUsageMetric persists across bundle controller restarts via user/conf
   const origExists = fs.existsSync(cfgPath);
   const origRaw = origExists ? fs.readFileSync(cfgPath, 'utf8') : null;
   try {
-    const ctrl1 = createBundleController({ hasSqlite: false, cliChannel: 'stable' });
+    const ctrl1 = createBundleController({ hasSqlite: false, cliChannel: 'stable', syncHostRules: false });
     ctrl1.rebuildBundleIfNeeded(true);
     const up = ctrl1.updateUserConfig({ topbarUsageMetric: 'todayTokens' });
     assert.equal(up.ok, true);
     assert.equal(up.config.topbarUsageMetric, 'todayTokens');
 
     // Simulate full daemon restart with a fresh controller reading the same userDir
-    const ctrl2 = createBundleController({ hasSqlite: false, cliChannel: 'stable' });
+    const ctrl2 = createBundleController({ hasSqlite: false, cliChannel: 'stable', syncHostRules: false });
     ctrl2.rebuildBundleIfNeeded(true);
     const state2 = ctrl2.getState();
     assert.equal(state2.activeConfig.topbarUsageMetric, 'todayTokens');
@@ -1226,4 +1226,22 @@ test('refreshQuota skips remote CloudCode calls for fresh background accounts un
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('requests table truncates long model names with ellipsis and keeps full name in title', () => {
+  const jsSrc = fs.readFileSync(path.join(process.cwd(), 'core/runtime/79-accounts-dashboard.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(process.cwd(), 'core/styles/49-accounts-dashboard.css'), 'utf8');
+
+  assert.ok(
+    jsSrc.includes("'<td class=\"ag-req-model\" title=\"' + esc(r.model) + '\">'"),
+    'model cell should expose full model name in title attribute'
+  );
+  assert.match(
+    cssSrc,
+    /\.ag-req-table\s+tbody\s+tr\.ag-req-row\s*>\s*td:nth-child\(2\)\s*\{[^}]*max-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s
+  );
+  assert.match(
+    cssSrc,
+    /\.ag-req-table\s+tbody\s+tr\.ag-req-row\s*>\s*td:not\(:nth-child\(2\)\)\s*\{[^}]*width:\s*1%;/s
+  );
 });

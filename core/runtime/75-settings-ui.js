@@ -170,12 +170,23 @@
       let invalidHost = false;
       let refreshingModels = false;
       let refreshingAll = false;
+      let magpieState = (boot && boot.magpie && typeof boot.magpie === 'object')
+        ? { config: Object.assign({ enabled: false, baseUrl: '', syncMode: 'all', selectedModels: [], defaultEfforts: {}, orchestratorModel: '', executorModel: '', executorQueue: [], fallbackCooldownSec: 120, fallbackToNative: true, fallbackToNative: true }, boot.magpie), status: null }
+        : { config: { enabled: false, baseUrl: '', syncMode: 'all', selectedModels: [], defaultEfforts: {}, orchestratorModel: '', executorModel: '', executorQueue: [], fallbackCooldownSec: 120 }, status: null };
+      let magpieSearchQuery = '';
+      let magpieProviderFilter = 'all';
+      let magpieStatusMsg = '';
+      let magpieBusy = false;
+      let magpieTestStatusById = {};
+      let magpieLoadedFromDaemon = false;
+      let magpieFetchInFlight = false;
+      let magpieFrontendSyncInFlight = false;
       let activeDlg = null;
       let activeSidebar = null;
       let boundSidebarClick = null;
       let boundNavBtn = null;
       let boundPane = null;
-      const SECTION_TAB_KEYS = ['appearance', 'accounts', 'prompts', 'flow', 'advanced'];
+      const SECTION_TAB_KEYS = ['appearance', 'accounts', 'prompts', 'flow', 'magpie', 'advanced'];
       let activeSectionTab =
         typeof window.__ag_settings_section_tab === 'string' && SECTION_TAB_KEYS.includes(window.__ag_settings_section_tab)
           ? window.__ag_settings_section_tab
@@ -311,7 +322,6 @@
           compactTypography: cfgObj.compactTypography !== false,
           topbarUsageMetric: metric,
           overviewQuota: cfgObj.overviewQuota !== false,
-          overviewProgress: cfgObj.overviewProgress !== false,
           showClaudeQuota: Boolean(cfgObj.showClaudeQuota),
           flow: cfgObj.flow
         });
@@ -351,7 +361,6 @@
           compactTypography: bootUserCfg.compactTypography !== false && boot.compactTypography !== false,
           topbarUsageMetric: bootUserCfg.topbarUsageMetric || boot.topbarUsageMetric || readStoredTopbarMetric() || 'quota',
           overviewQuota: bootUserCfg.overviewQuota !== false && boot.overviewQuota !== false,
-          overviewProgress: bootUserCfg.overviewProgress !== false && boot.overviewProgress !== false,
           showClaudeQuota: Boolean(bootUserCfg.showClaudeQuota ?? boot.showClaudeQuota),
           promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-3.8-flash-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
@@ -406,11 +415,12 @@
             refreshedBadge: '已重新整理',
             githubLabel: 'GitHub',
             feedbackLabel: '回報問題',
-            tabAppearance: '外觀與狀態',
-            tabAccounts: '帳號管理',
-            tabPrompts: '提示詞與權限',
-            tabFlow: '代理與恢復',
-            tabAdvanced: '擴充與更新',
+            tabAppearance: '外觀',
+            tabAccounts: '帳號',
+            tabPrompts: '提示詞',
+            tabFlow: '代理',
+            tabMagpie: '模型',
+            tabAdvanced: '擴充',
             secCore: '外觀與語言',
             secFlowProxy: '本機代理',
             secFlowStrategy: '輸出恢復',
@@ -424,8 +434,6 @@
             overviewQuotaDesc: '在右側概覽底部顯示額度',
             showClaudeQuotaLbl: '顯示 Claude / GPT 額度',
             showClaudeQuotaDesc: '預設僅顯示 Gemini 額度',
-            overviewProgressLbl: '右側概覽顯示任務進度',
-            overviewProgressDesc: '顯示步驟與即時用時',
             modI18n: '中文介面本地化',
             modI18nDesc: '關閉即還原英文介面',
             localeLbl: '介面語言',
@@ -472,6 +480,46 @@
             flowCompactThreshDesc: '上下文達到此比例時預先壓縮',
             flowCompactTailLbl: '保留近期原文尾部',
             flowCompactTailDesc: '壓縮後保留最新對話的 Token 上限',
+            mpTitle: 'Magpie 閘道',
+            mpDesc: '',
+            mpEnableLbl: '啟用 Magpie 閘道',
+            mpProbeBtn: '重新探測',
+            mpSyncBtn: '重新整理同步',
+            mpNotDetected: '未偵測到本機 Magpie 閘道',
+            mpConnSummary: '連線設定',
+            mpBaseUrlLbl: '閘道位址（留空自動發現）',
+            mpKeyLbl: 'Gateway Key（本機留空）',
+            mpSaveConnBtn: '套用',
+            mpClearKeyBtn: '清除金鑰',
+            mpCatalogTitle: '同步模型',
+            mpSyncModeAll: '全部',
+            mpSyncModeSel: '僅勾選',
+            mpSearchPh: '搜尋模型...',
+            mpFilterAll: '全部',
+            mpNoModels: '暫無可用模型，請啟動 Magpie 後點選「重新整理同步」。',
+            mpTestBtn: '測試',
+            mpTestingBtn: '測中',
+            mpDefaultEffortLbl: '預設強度',
+            mpOrchTitle: 'Orchestrator 設定',
+            mpOrchDesc:
+              '選擇 Orchestrator 使用的模型。使用更強的主控模型搭配更快、更經濟的執行模型，能以更少的 Token 獲得高品質結果。',
+            mpPrimaryLbl: 'Orchestrator 模型',
+            mpPrimaryDesc:
+              '負責任務規劃、設計決策與結果審閱，建議選擇頂級模型。也可以在模型選單的 Orchestrator 一行按對話單獨選擇。',
+            mpExecutorLbl: '執行模型',
+            mpExecutorDesc: '負責執行計畫：檢索、編輯、建置與測試。建議選擇更快、更經濟的模型。',
+            mpChainTitle: '執行降級鏈',
+            mpChainDesc: '按順序耗盡切換 · 冷卻期定時探活恢復',
+            mpAddQueueBtn: '+ 新增',
+            mpCooldownLbl: '冷卻 (秒)',
+            mpFallbackNativeLbl: '耗盡後回退原生預設',
+            mpClearCooldownBtn: '清除冷卻',
+            mpEmptySelectedWarn: '目前為「僅勾選」且未勾選任何模型，會話列表不會顯示 Magpie 模型。',
+            mpSwitchAllBtn: '切換為全部',
+            mpQuickOrch: '主模型',
+            mpQuickSub: '執行',
+            mpQueueEmpty: '未新增降級模型',
+            mpNativeSyncFirst: '此模型尚未同步到原生選單，請先勾選同步。',
             flowCompactNeedAsar: '需先開啟上方「流量接管」與「本機轉發」。',
             modCustomPrompt: '系統級自訂提示詞',
             modCustomPromptDesc: '支援全域與分模式提示詞',
@@ -617,11 +665,12 @@
             refreshedBadge: '已刷新',
             githubLabel: 'GitHub',
             feedbackLabel: '反馈',
-            tabAppearance: '外观与状态',
-            tabAccounts: '账号管理',
-            tabPrompts: '提示词与权限',
-            tabFlow: '代理与恢复',
-            tabAdvanced: '扩展与更新',
+            tabAppearance: '外观',
+            tabAccounts: '账号',
+            tabPrompts: '提示词',
+            tabFlow: '代理',
+            tabMagpie: '模型',
+            tabAdvanced: '扩展',
             secCore: '外观与语言',
             secFlowProxy: '本地代理',
             secFlowStrategy: '输出恢复',
@@ -635,8 +684,6 @@
             overviewQuotaDesc: '在右侧概览底部显示额度',
             showClaudeQuotaLbl: '显示 Claude / GPT 额度',
             showClaudeQuotaDesc: '默认仅显示 Gemini 额度',
-            overviewProgressLbl: '右侧概览显示任务进度',
-            overviewProgressDesc: '显示步骤与实时用时',
             modI18n: '中文界面汉化',
             modI18nDesc: '关闭即恢复英文界面',
             localeLbl: '界面语言',
@@ -683,6 +730,46 @@
             flowCompactThreshDesc: '上下文达到该比例时后台预压缩',
             flowCompactTailLbl: '保留最近原文尾部',
             flowCompactTailDesc: '压缩后保留最新对话的 Token 上限',
+            mpTitle: 'Magpie 网关',
+            mpDesc: '',
+            mpEnableLbl: '启用 Magpie 网关',
+            mpProbeBtn: '重新探测',
+            mpSyncBtn: '刷新同步',
+            mpNotDetected: '未检测到本地 Magpie 网关',
+            mpConnSummary: '连接设置',
+            mpBaseUrlLbl: '网关地址（留空自动发现）',
+            mpKeyLbl: 'Gateway Key（本机留空）',
+            mpSaveConnBtn: '应用',
+            mpClearKeyBtn: '清除密钥',
+            mpCatalogTitle: '同步模型',
+            mpSyncModeAll: '全部',
+            mpSyncModeSel: '仅勾选',
+            mpSearchPh: '搜索模型...',
+            mpFilterAll: '全部',
+            mpNoModels: '暂无可用模型，请启动 Magpie 后点击「刷新同步」。',
+            mpTestBtn: '测试',
+            mpTestingBtn: '测中',
+            mpDefaultEffortLbl: '默认强度',
+            mpOrchTitle: 'Orchestrator 设置',
+            mpOrchDesc:
+              '选择 Orchestrator 使用的模型。使用更强的主控模型搭配更快、更经济的执行模型，能以更少的 Token 获得高质量结果。',
+            mpPrimaryLbl: 'Orchestrator 模型',
+            mpPrimaryDesc:
+              '负责任务规划、设计决策与结果审阅，建议选择顶级模型。也可以在模型菜单的 Orchestrator 一行按对话单独选择。',
+            mpExecutorLbl: '执行模型',
+            mpExecutorDesc: '负责执行计划：检索、编辑、构建与测试。建议选择更快、更经济的模型。',
+            mpChainTitle: '执行降级链',
+            mpChainDesc: '按顺序耗尽切换 · 冷却期定时探活恢复',
+            mpAddQueueBtn: '+ 添加',
+            mpCooldownLbl: '冷却 (秒)',
+            mpFallbackNativeLbl: '耗尽后回退原生默认',
+            mpClearCooldownBtn: '清除冷却',
+            mpEmptySelectedWarn: '当前为「仅勾选」且未勾选任何模型，会话列表不会显示 Magpie 模型。',
+            mpSwitchAllBtn: '切换为全部',
+            mpQuickOrch: '主模型',
+            mpQuickSub: '执行',
+            mpQueueEmpty: '未添加降级模型',
+            mpNativeSyncFirst: '此模型尚未同步到原生选单，请先勾选同步。',
             flowCompactNeedAsar: '需先开启上方「流量接管」与「本地转发」。',
             modCustomPrompt: '系统级自定义提示词',
             modCustomPromptDesc: '支持全局与分模式提示词',
@@ -831,6 +918,7 @@
           tabAccounts: 'Accounts',
           tabPrompts: 'Prompts',
           tabFlow: 'Relay',
+          tabMagpie: 'Models',
           tabAdvanced: 'Add-ons',
           secCore: 'Appearance & Language',
           secFlowProxy: 'Local Relay',
@@ -845,8 +933,6 @@
           overviewQuotaDesc: 'Display quota bars in right overview',
           showClaudeQuotaLbl: 'Show Claude / GPT Quota',
           showClaudeQuotaDesc: 'Only Gemini quota is shown by default',
-          overviewProgressLbl: 'Show Task Progress in Overview',
-          overviewProgressDesc: 'Display phase steps & elapsed clock',
           modI18n: 'Chinese UI Localization',
           modI18nDesc: 'Disable to restore English immediately',
           localeLbl: 'Display Language',
@@ -893,6 +979,46 @@
           flowCompactThreshDesc: 'Pre-compact in background when prompt context ratio reaches this percentage',
           flowCompactTailLbl: 'Verbatim Tail Budget',
           flowCompactTailDesc: 'Maximum recent tokens kept verbatim without splitting tool call/response pairs',
+          mpTitle: 'Magpie Gateway',
+          mpDesc: '',
+          mpEnableLbl: 'Enable Magpie Gateway',
+          mpProbeBtn: 'Re-probe',
+          mpSyncBtn: 'Refresh & Sync',
+          mpNotDetected: 'Local Magpie gateway not detected',
+          mpConnSummary: 'Connection',
+          mpBaseUrlLbl: 'Gateway URL (blank = auto)',
+          mpKeyLbl: 'Gateway Key (optional locally)',
+          mpSaveConnBtn: 'Save',
+          mpClearKeyBtn: 'Clear Key',
+          mpCatalogTitle: 'Models',
+          mpSyncModeAll: 'All',
+          mpSyncModeSel: 'Selected',
+          mpSearchPh: 'Search models...',
+          mpFilterAll: 'All',
+          mpNoModels: 'No models found. Start Magpie and click Refresh & Sync.',
+          mpTestBtn: 'Test',
+          mpTestingBtn: '...',
+          mpDefaultEffortLbl: 'Default',
+          mpOrchTitle: 'Orchestrator Settings',
+          mpOrchDesc:
+            'Choose the models Orchestrator uses. A larger, smarter orchestrator model with a faster, cheaper executor gives high quality for fewer tokens.',
+          mpPrimaryLbl: 'Orchestrator Model',
+          mpPrimaryDesc:
+            'Plans the work, makes design decisions, and reviews the result. Pick a top-tier model. You can also pick one per conversation from the Orchestrator row in the model menu.',
+          mpExecutorLbl: 'Executor Model',
+          mpExecutorDesc: 'Carries out the plan: searches, edits, builds, and tests. Pick a faster, cheaper model.',
+          mpChainTitle: 'Execution Chain',
+          mpChainDesc: 'Ordered failover · probes cooled models to recover',
+          mpAddQueueBtn: '+ Add',
+          mpCooldownLbl: 'Cooldown (s)',
+          mpFallbackNativeLbl: 'Fall back to native default when exhausted',
+          mpClearCooldownBtn: 'Clear cooldowns',
+          mpEmptySelectedWarn: 'Selected-only mode with nothing checked: no Magpie models in picker.',
+          mpSwitchAllBtn: 'Sync all',
+          mpQuickOrch: 'Primary',
+          mpQuickSub: 'Exec',
+          mpQueueEmpty: 'No failover models configured',
+          mpNativeSyncFirst: 'Sync this model into the native list first.',
           flowCompactNeedAsar: 'Note: Enable Traffic Redirect and Local Relay above for compaction hijack to take effect.',
           modCustomPrompt: 'System-Level Custom Prompt',
           modCustomPromptDesc: 'Global & per-mode prompts (inherited by subagents)',
@@ -1038,8 +1164,8 @@
           .replace(/"/g, '&quot;');
       }
 
-      function findSelectedModelInfo(modelId) {
-        const families = uiState.families || AG_SETTINGS_FALLBACK_FAMILIES;
+      function findSelectedModelInfo(modelId, familiesOverride) {
+        const families = familiesOverride || uiState.families || AG_SETTINGS_FALLBACK_FAMILIES;
         for (let i = 0; i < families.length; i++) {
           const fam = families[i];
           if (fam.singleId === modelId) {
@@ -1091,6 +1217,1206 @@
           cb(payload);
         }
       };
+      window.__ag_on_magpie_response = window.__ag_on_settings_state;
+
+      const MP_EFFORT_LABEL = {
+        none: 'None',
+        minimal: 'Minimal',
+        low: 'Low',
+        medium: 'Medium',
+        high: 'High',
+        xhigh: 'Extra High',
+        max: 'Max',
+        ultra: 'Ultra'
+      };
+
+      // Cached per bundle instance: the BFS is cheap but not free, and a hot-reload must not
+      // resurrect a store from an older React tree, so these live in the closure only.
+      let cachedReactStore = null;
+      let cachedAgentService = null;
+
+      function findReactStoreAndAgentService() {
+        try {
+          const root = document.getElementById('root') || (document.body && document.body.firstElementChild);
+          if (!root) return { store: cachedReactStore, agentService: cachedAgentService, orchRolesProv: null, settingsCtx: null };
+          const fk = Object.keys(root).find((k) => k.startsWith('__reactContainer') || k.startsWith('__reactFiber'));
+          if (!fk || !root[fk]) return { store: cachedReactStore, agentService: cachedAgentService, orchRolesProv: null, settingsCtx: null };
+          const seen = new Set();
+          const q = [root[fk]];
+          let store = cachedReactStore;
+          let agentService = cachedAgentService;
+          let orchRolesProv = window.__ag_orch_roles_prov || null;
+          let settingsCtx = window.__ag_native_settings_ctx || null;
+          while (q.length > 0 && (!store || !agentService || !orchRolesProv || !settingsCtx) && seen.size < 12000) {
+            const node = q.shift();
+            if (!node || seen.has(node)) continue;
+            seen.add(node);
+            const mp = node.memoizedProps;
+            if (!store && mp) {
+              if (mp.store && typeof mp.store.dispatch === 'function' && typeof mp.store.getState === 'function') {
+                store = mp.store;
+              } else if (mp.value && mp.value.store && typeof mp.value.store.dispatch === 'function') {
+                store = mp.value.store;
+              }
+            }
+            if (!agentService && mp && mp.value && typeof mp.value.getUserStatus === 'function') {
+              agentService = mp.value;
+            }
+            // The native SettingsContext provider only exposes getState/onDidChange; the pref API
+            // (getPrefValue/setPrefValue) lives on the object getState() returns. Mirroring the
+            // native Orchestrator settings needs exactly this handle.
+            if (!settingsCtx && mp && mp.value && typeof mp.value.getState === 'function' && typeof mp.value.onDidChange === 'function') {
+              const provVal = mp.value;
+              if (provVal !== orchRolesProv) {
+                try {
+                  const st = provVal.getState();
+                  if (st && typeof st.getPrefValue === 'function' && typeof st.setPrefValue === 'function') {
+                    settingsCtx = provVal;
+                  }
+                } catch {}
+              }
+            }
+            if (!orchRolesProv && node.memoizedState) {
+              let st = node.memoizedState;
+              let hc = 0;
+              while (st && hc < 30) {
+                hc++;
+                const mv = st.memoizedState;
+                const val = Array.isArray(mv) ? mv[0] : mv;
+                if (val && typeof val === 'object' && typeof val.getState === 'function' && typeof val.onDidChange === 'function') {
+                  if (val.__ag_is_orch_roles_prov) {
+                    orchRolesProv = val;
+                    break;
+                  }
+                  try {
+                    const raw = val.getState();
+                    if (typeof raw === 'string' && raw.includes('"orchestrators"') && raw.includes('"executors"')) {
+                      val.__ag_is_orch_roles_prov = true;
+                      orchRolesProv = val;
+                      break;
+                    }
+                  } catch {}
+                }
+                st = st.next;
+              }
+            }
+            if (node.child) q.push(node.child);
+            if (node.sibling) q.push(node.sibling);
+          }
+          if (orchRolesProv) window.__ag_orch_roles_prov = orchRolesProv;
+          if (settingsCtx) window.__ag_native_settings_ctx = settingsCtx;
+          if (store) cachedReactStore = store;
+          if (agentService) cachedAgentService = agentService;
+          return { store, agentService, orchRolesProv, settingsCtx };
+        } catch {
+          return {
+            store: cachedReactStore,
+            agentService: cachedAgentService,
+            orchRolesProv: window.__ag_orch_roles_prov || null,
+            settingsCtx: window.__ag_native_settings_ctx || null
+          };
+        }
+      }
+
+      function collectMagpieOrchestratorRoleKeys(store) {
+        const cmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+        const keys = [];
+        const seen = new Set();
+        for (const item of cmc) {
+          const mid = String(item?.modelId || '').trim();
+          if (!mid || !mid.startsWith('ag-mp-') || mid.startsWith('ag-mp-orch-')) continue;
+          const roleKey = mid.replace(/-(low|medium|high|xhigh|max)$/, '');
+          if (roleKey && !seen.has(roleKey)) {
+            seen.add(roleKey);
+            keys.push(roleKey);
+          }
+        }
+        return keys;
+      }
+
+      function syncFrontendOrchestratorRoles(storeOverride) {
+        try {
+          if (storeOverride) window.__ag_orch_roles_store = storeOverride;
+          let orchRolesProv = window.__ag_orch_roles_prov || null;
+          let store = storeOverride || window.__ag_orch_roles_store || null;
+          if (!orchRolesProv || !store) {
+            const found = findReactStoreAndAgentService();
+            if (!store && found.store) store = found.store;
+            if (!orchRolesProv && found.orchRolesProv) orchRolesProv = found.orchRolesProv;
+          }
+          if (store) window.__ag_orch_roles_store = store;
+          if (!orchRolesProv) return { ok: false, addedCount: 0 };
+
+          if (!orchRolesProv.__ag_orig_getState) {
+            const origGetState = orchRolesProv.getState.bind(orchRolesProv);
+            orchRolesProv.__ag_orig_getState = origGetState;
+            orchRolesProv.getState = function () {
+              const raw = origGetState();
+              if (typeof raw !== 'string') return raw;
+              try {
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== 'object') return raw;
+                const extra = collectMagpieOrchestratorRoleKeys(window.__ag_orch_roles_store);
+                if (extra.length === 0) return raw;
+                const mergeList = (base) => {
+                  const out = Array.isArray(base) ? base.slice() : [];
+                  const seen = new Set(out);
+                  for (const k of extra) {
+                    if (!seen.has(k)) {
+                      seen.add(k);
+                      out.push(k);
+                    }
+                  }
+                  return out;
+                };
+                return JSON.stringify({
+                  ...parsed,
+                  orchestrators: mergeList(parsed.orchestrators),
+                  executors: mergeList(parsed.executors)
+                });
+              } catch {
+                return raw;
+              }
+            };
+          }
+
+          if (!orchRolesProv.__ag_orig_onDidChange) {
+            const origOnDidChange = orchRolesProv.onDidChange.bind(orchRolesProv);
+            const listeners = new Set();
+            orchRolesProv.__ag_orig_onDidChange = origOnDidChange;
+            orchRolesProv.__ag_listeners = listeners;
+            orchRolesProv.onDidChange = function (fn, thisArg) {
+              const bound = thisArg ? fn.bind(thisArg) : fn;
+              listeners.add(bound);
+              const sub = origOnDidChange(() => {
+                try { bound(orchRolesProv.getState()); } catch {}
+              });
+              return {
+                dispose: () => {
+                  listeners.delete(bound);
+                  try { sub && typeof sub.dispose === 'function' && sub.dispose(); } catch {}
+                }
+              };
+            };
+          }
+
+          const mergedState = orchRolesProv.getState();
+          if (orchRolesProv.__ag_listeners) {
+            for (const fn of orchRolesProv.__ag_listeners) {
+              try { fn(mergedState); } catch {}
+            }
+          }
+          const addedCount = collectMagpieOrchestratorRoleKeys(window.__ag_orch_roles_store).length;
+          return { ok: true, addedCount };
+        } catch {
+          return { ok: false, addedCount: 0 };
+        }
+      }
+      window.__ag_sync_orchestrator_roles = syncFrontendOrchestratorRoles;
+
+      // ---------------------------------------------------------------------------------------
+      // Native Orchestrator settings mirror
+      //
+      // The native `Orchestrator 设置` panel persists `orchestratorModel` and
+      // `orchestratorExecutorModel` as protobuf enum numbers through SettingsContext. Since the
+      // injected `ag-mp-*` models already appear in that very submenu and choosing them genuinely
+      // works, the Magpie card mirrors those two preferences instead of keeping a private copy:
+      // change either side and both reflect it.
+      // ---------------------------------------------------------------------------------------
+      let nativeSettingsSubscribedCtx = null;
+
+      function ensureNativeSettingsSubscription(ctxOverride) {
+        const ctx = ctxOverride || window.__ag_native_settings_ctx || null;
+        if (!ctx || ctx === nativeSettingsSubscribedCtx) return ctx;
+        // The previous subscription belongs to a dead provider tree; drop it before re-binding.
+        nativeSettingsSubscribedCtx = ctx;
+        try {
+          const sub = ctx.onDidChange(() => {
+            if (disposed) return;
+            if (window.__ag_settings_tab_open && activeSectionTab === 'magpie') updateMagpieSection();
+          });
+          manualRemovers.push(() => {
+            try {
+              if (sub && typeof sub.dispose === 'function') sub.dispose();
+            } catch {}
+          });
+        } catch {}
+        return ctx;
+      }
+
+      function getNativeSettingsCtx() {
+        let ctx = window.__ag_native_settings_ctx || null;
+        if (!ctx) {
+          const found = findReactStoreAndAgentService();
+          ctx = found.settingsCtx || null;
+        }
+        return ensureNativeSettingsSubscription(ctx);
+      }
+
+      function getNativeOrchPref(prefKey) {
+        const ctx = getNativeSettingsCtx();
+        if (!ctx) return 0;
+        try {
+          return Number(ctx.getState().getPrefValue(prefKey)) || 0;
+        } catch {
+          return 0;
+        }
+      }
+
+      async function setNativeOrchPref(prefKey, enumVal) {
+        const ctx = getNativeSettingsCtx();
+        const val = Number(enumVal) || 0;
+        if (ctx) {
+          try {
+            await ctx.getState().setPrefValue(prefKey, val);
+          } catch (err) {
+            magpieStatusMsg = 'Native setting update failed: ' + (err && err.message ? err.message : 'unknown');
+          }
+        }
+        // Clear the legacy private fields so the proxy never contradicts the native preference.
+        const legacyField = prefKey === 'orchestratorModel' ? 'orchestratorModel' : 'executorModel';
+        if (String(magpieState?.config?.[legacyField] || '')) {
+          magpieSaveLocal((cfg) => {
+            cfg[legacyField] = '';
+          }, { rerender: false });
+        }
+        updateMagpieSection();
+        return ctx ? true : false;
+      }
+
+      /**
+       * Reads the native model catalogue: every `clientModelConfigs` entry carries its protobuf
+       * enum in `modelOrAlias.choice.value`, which is exactly what the native preference stores.
+       */
+      function readNativeModelCatalogue() {
+        const out = { variants: [], grouped: {}, orchRoleSet: new Set(), execRoleSet: new Set() };
+        try {
+          const found = findReactStoreAndAgentService();
+          const store = found.store || window.__ag_orch_roles_store || null;
+          const c = store?.getState?.()?.userStatus?.cascadeModelConfigData || {};
+          const grouped = c.groupedModels && typeof c.groupedModels === 'object' ? c.groupedModels : {};
+          out.grouped = grouped;
+          const cmc = Array.isArray(c.clientModelConfigs) ? c.clientModelConfigs : [];
+          for (const item of cmc) {
+            if (!item || item.disabled || item.isCustom) continue;
+            const mid = String(item.modelId || '').trim();
+            if (!mid) continue;
+            if (/^gemini-pro-orchestrator(?:-|$)/i.test(mid) || mid === 'gemini-pro-coordinator') continue;
+            if (mid.startsWith('ag-mp-orch-')) continue;
+            const choice = item.modelOrAlias && item.modelOrAlias.choice;
+            const enumVal = Number(choice && choice.case === 'model' ? choice.value : 0) || 0;
+            if (enumVal <= 0) continue;
+            out.variants.push({
+              modelId: mid,
+              label: String(item.label || mid),
+              enumVal,
+              tagTitle: String(item.tagTitle || '')
+            });
+          }
+          const prov = window.__ag_orch_roles_prov || null;
+          if (prov) {
+            try {
+              const raw = prov.getState();
+              const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+              const orchList = parsed && typeof parsed === 'object' ? parsed.orchestrators : null;
+              const execList = parsed && typeof parsed === 'object' ? parsed.executors : null;
+              for (const k of Array.isArray(orchList) ? orchList : []) {
+                const key = String(k || '').trim();
+                if (key) out.orchRoleSet.add(key);
+              }
+              for (const k of Array.isArray(execList) ? execList : []) {
+                const key = String(k || '').trim();
+                if (key) out.execRoleSet.add(key);
+              }
+            } catch {}
+          }
+        } catch {}
+        return out;
+      }
+
+      /** Longest `groupedModels` key that owns this model id. */
+      function nativeFamilyKeyForModel(modelId, grouped) {
+        const mid = String(modelId || '');
+        let best = '';
+        for (const key of Object.keys(grouped || {})) {
+          if (!key) continue;
+          if (mid === key || mid.startsWith(key + '-')) {
+            if (key.length > best.length) best = key;
+          }
+        }
+        return best || mid.replace(/-(low|medium|high|xhigh|max|none|ultra|minimal)$/, '');
+      }
+
+      function buildNativeRolePickerFamilies(role) {
+        const cat = readNativeModelCatalogue();
+        if (cat.variants.length === 0) return [];
+
+        const byFamily = new Map();
+        for (const v of cat.variants) {
+          const famKey = nativeFamilyKeyForModel(v.modelId, cat.grouped);
+          if (!byFamily.has(famKey)) byFamily.set(famKey, []);
+          byFamily.get(famKey).push(v);
+        }
+
+        const effortOrder = (famKey) => {
+          const grp = cat.grouped && cat.grouped[famKey];
+          const levels = Array.isArray(grp?.supportedThinkingLevels) ? grp.supportedThinkingLevels : [];
+          return levels.map((l) => String(l?.thinkingSuffix || '')).filter(Boolean);
+        };
+
+        const built = [];
+        const roleSet = role === 'executor' ? cat.execRoleSet : cat.orchRoleSet;
+        for (const [famKey, list] of byFamily.entries()) {
+          // The native submenu only offers models granted to this role; honour that, otherwise the
+          // mirrored list would offer combinations the native panel refuses.
+          if (roleSet.size > 0) {
+            let allowed = false;
+            for (const k of roleSet) {
+              if (k === famKey || k.startsWith(famKey + '-')) {
+                allowed = true;
+                break;
+              }
+            }
+            if (!allowed) continue;
+          }
+          const grp = cat.grouped && cat.grouped[famKey];
+          const order = effortOrder(famKey);
+          const ranked = list.slice().sort((a, b) => {
+            const ia = order.findIndex((sfx) => a.modelId === famKey + '-' + sfx || a.modelId.endsWith('-' + sfx));
+            const ib = order.findIndex((sfx) => b.modelId === famKey + '-' + sfx || b.modelId.endsWith('-' + sfx));
+            return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+          });
+          const displayName = String(grp?.displayName || '').trim() ||
+            String(ranked[0]?.label || famKey).replace(/\s*\([^)]*\)\s*$/, '');
+          if (ranked.length === 1) {
+            built.push({ key: famKey, name: displayName, singleId: 'enum:' + ranked[0].enumVal, efforts: [] });
+          } else {
+            const defaultSuffix = String(grp?.defaultThinkingSuffix || '');
+            // Native effort labels come from the same table the native menu reads.
+            const suffixLabel = new Map();
+            for (const l of Array.isArray(grp?.supportedThinkingLevels) ? grp.supportedThinkingLevels : []) {
+              const sfx = String(l?.thinkingSuffix || '');
+              if (sfx) suffixLabel.set(sfx, String(l?.thinkingDisplayName || sfx));
+            }
+            const efforts = ranked.map((v) => {
+              let label = '';
+              for (const [sfx, disp] of suffixLabel.entries()) {
+                if (v.modelId.endsWith('-' + sfx)) {
+                  label = disp;
+                  break;
+                }
+              }
+              if (!label) label = (v.label.match(/\(([^)]*)\)\s*$/) || [, ''])[1] || v.label;
+              return { id: 'enum:' + v.enumVal, label };
+            });
+            const defEffort = efforts.find((ef) => {
+              const v = ranked[efforts.indexOf(ef)];
+              return defaultSuffix && v.modelId.endsWith('-' + defaultSuffix);
+            });
+            built.push({
+              key: famKey,
+              name: displayName,
+              defaultEffort: defEffort ? defEffort.label : efforts[0] ? efforts[0].label : '',
+              efforts
+            });
+          }
+        }
+
+        // Magpie families first: the injected models are the ones this panel exists for.
+        built.sort((a, b) => {
+          const am = a.key.startsWith('ag-mp-') ? 0 : 1;
+          const bm = b.key.startsWith('ag-mp-') ? 0 : 1;
+          return am - bm;
+        });
+        return built;
+      }
+
+      /** True when a picker id (`enum:<n>`) belongs to one of the supplied families. */
+      function familyHasModelId(families, modelId) {
+        const id = String(modelId || '');
+        if (!id) return false;
+        for (const fam of Array.isArray(families) ? families : []) {
+          if (!fam) continue;
+          if (fam.singleId === id) return true;
+          if (Array.isArray(fam.efforts) && fam.efforts.some((ef) => ef && ef.id === id)) return true;
+        }
+        return false;
+      }
+
+      /** Native default for a role, exactly as the upstream catalogue describes it. */
+      function nativeRoleDefaultInfo(role) {
+        const st = magpieState?.status || {};
+        const nativeOrch = st.nativeOrchestrator && typeof st.nativeOrchestrator === 'object' ? st.nativeOrchestrator : {};
+        return (role === 'executor' ? nativeOrch.defaultExecutor : nativeOrch.defaultPrimary) || null;
+      }
+
+      /** The id a family would select on its own: its single id, or its default effort. */
+      function firstFamilyPickId(fam) {
+        if (!fam) return '';
+        if (fam.singleId) return String(fam.singleId);
+        const efforts = Array.isArray(fam.efforts) ? fam.efforts : [];
+        if (efforts.length === 0) return '';
+        const preferred = fam.defaultEffort ? efforts.find((ef) => ef && ef.label === fam.defaultEffort) : null;
+        return String((preferred || efforts[0]).id || '');
+      }
+
+      /** Name + effort of a native model id, read straight from the catalogue. */
+      function nativeModelDescriptor(modelId) {
+        const cat = readNativeModelCatalogue();
+        const hit = cat.variants.find((v) => 'enum:' + v.enumVal === String(modelId || ''));
+        if (!hit) return null;
+        const famKey = nativeFamilyKeyForModel(hit.modelId, cat.grouped);
+        const grp = cat.grouped && cat.grouped[famKey];
+        const rawLabel = String(hit.label || hit.modelId || '');
+        const effortLabel = (rawLabel.match(/\(([^)]*)\)\s*$/) || [, ''])[1] || '';
+        const name = String(grp?.displayName || '').trim() || rawLabel.replace(/\s*\([^)]*\)\s*$/, '').trim() || hit.modelId;
+        return { name, effortLabel };
+      }
+
+      /**
+       * Resolves the model id the native role picker shows.
+       *
+       * The native Orchestrator panel has no "default" row of its own: it displays whichever model
+       * the preference currently names. Mirroring that keeps the two panels honest — a sentinel row
+       * would show a label the native menu cannot offer. A zero preference (fresh install) resolves
+       * to the default the upstream actually uses, so the pill is never blank.
+       */
+      function resolveNativeRolePickerModelId(role, familiesOverride) {
+        const families = Array.isArray(familiesOverride) ? familiesOverride : buildNativeRolePickerFamilies(role);
+        const prefKey = role === 'executor' ? 'orchestratorExecutorModel' : 'orchestratorModel';
+        const prefVal = Number(getNativeOrchPref(prefKey)) || 0;
+        // A stored preference always wins, even when the role menu would not re-offer it: showing a
+        // different model here would claim a setting the native panel does not actually hold.
+        if (prefVal > 0) return 'enum:' + prefVal;
+        if (families.length === 0) return '';
+
+        const defaultInfo = nativeRoleDefaultInfo(role);
+        if (defaultInfo) {
+          for (const ph of [defaultInfo.placeholder, defaultInfo.id]) {
+            const m = /^MODEL_PLACEHOLDER_M(\d+)$/.exec(String(ph || '').trim());
+            if (!m) continue;
+            const id = 'enum:' + Number(m[1]);
+            if (familyHasModelId(families, id)) return id;
+          }
+          const cat = readNativeModelCatalogue();
+          for (const key of ['id', 'placeholder']) {
+            const want = String(defaultInfo[key] || '').trim();
+            if (!want) continue;
+            const hit = cat.variants.find((v) => String(v.modelId || '') === want);
+            if (hit && familyHasModelId(families, 'enum:' + hit.enumVal)) return 'enum:' + hit.enumVal;
+          }
+          const name = String(defaultInfo.displayName || '').trim();
+          if (name) {
+            const named = families.filter(
+              (fam) => String(fam.name || '').replace(/\s*\([^)]*\)\s*$/, '').trim() === name
+            );
+            if (named.length === 1) {
+              const id = firstFamilyPickId(named[0]);
+              if (id) return id;
+            }
+            const variant = cat.variants.find(
+              (v) => String(v.label || '').replace(/\s*\([^)]*\)\s*$/, '').trim() === name
+            );
+            if (variant && familyHasModelId(families, 'enum:' + variant.enumVal)) return 'enum:' + variant.enumVal;
+          }
+        }
+
+        // Nothing matched: show what the native menu would fall back to rather than an empty pill.
+        const fallbackFam = families.find((fam) => !String(fam.key || '').startsWith('ag-mp-')) || families[0];
+        return firstFamilyPickId(fallbackFam);
+      }
+
+      /** Selected-state descriptor for a native role pill; never a phantom sentinel row. */
+      function resolveNativeRoleSelInfo(role, familiesOverride) {
+        const families = Array.isArray(familiesOverride) ? familiesOverride : buildNativeRolePickerFamilies(role);
+        const modelId = resolveNativeRolePickerModelId(role, families);
+        if (modelId && familyHasModelId(families, modelId)) return findSelectedModelInfo(modelId, families);
+        if (modelId) {
+          const desc = nativeModelDescriptor(modelId);
+          if (desc) return { family: { key: '', name: desc.name, efforts: [] }, effortLabel: desc.effortLabel };
+        }
+        const defaultName = String(nativeRoleDefaultInfo(role)?.displayName || '');
+        return { family: { key: '', name: defaultName || '—', efforts: [] }, effortLabel: '' };
+      }
+
+      function buildChainAddPickerFamilies() {
+        const out = [];
+        const cfg = magpieState?.config || {};
+        const allModels = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
+        const defaultEfforts = cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object' ? cfg.defaultEfforts : {};
+        // Only models actually synced into the picker may join the chain: an unsynced model would
+        // sit in the chain and waste a hop on every failover before anything routed to it.
+        let magpieModels = [];
+        if (cfg.enabled) {
+          if (cfg.syncMode === 'selected') {
+            const selectedSet = new Set(Array.isArray(cfg.selectedModels) ? cfg.selectedModels : []);
+            magpieModels = allModels.filter((m) => m && selectedSet.has(String(m.id || '')));
+          } else {
+            magpieModels = allModels.slice();
+          }
+        }
+        for (const m of magpieModels) {
+          const levels = Array.isArray(m.reasoningLevels) ? m.reasoningLevels : [];
+          const override = String(defaultEfforts[m.id] || '').trim();
+          const defLv =
+            override && levels.includes(override)
+              ? override
+              : levels.includes('medium')
+              ? 'medium'
+              : levels.includes('high')
+              ? 'high'
+              : levels[0] || '';
+          if (levels.length >= 2) {
+            out.push({
+              key: 'mp:' + m.id,
+              name: String(m.displayName || m.id),
+              defaultEffort: MP_EFFORT_LABEL[defLv] || defLv,
+              efforts: levels.map((lv) => ({ id: 'mp:' + m.id + '::' + lv, label: MP_EFFORT_LABEL[lv] || lv }))
+            });
+          } else {
+            out.push({
+              key: 'mp:' + m.id,
+              name: String(m.displayName || m.id),
+              singleId: 'mp:' + m.id + '::' + (levels[0] || ''),
+              efforts: []
+            });
+          }
+        }
+
+        // Native side: the live catalogue, minus the Magpie entries injected into it, so the chain
+        // offers exactly what the native picker offers and never a duplicate of the gateway list.
+        const cat = readNativeModelCatalogue();
+        const stripEffort = (label) => String(label || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+        const nativeFamilies = [];
+        if (cat.variants.length > 0) {
+          const byFamily = new Map();
+          for (const v of cat.variants) {
+            if (String(v.modelId || '').startsWith('ag-mp-')) continue;
+            const famKey = nativeFamilyKeyForModel(v.modelId, cat.grouped);
+            if (!byFamily.has(famKey)) byFamily.set(famKey, []);
+            byFamily.get(famKey).push(v);
+          }
+          for (const [famKey, list] of byFamily.entries()) {
+            const grp = cat.grouped && cat.grouped[famKey];
+            const displayName = String(grp?.displayName || '').trim() || stripEffort(list[0]?.label) || famKey;
+            if (list.length >= 2) {
+              const suffixLabel = new Map();
+              for (const l of Array.isArray(grp?.supportedThinkingLevels) ? grp.supportedThinkingLevels : []) {
+                const sfx = String(l?.thinkingSuffix || '');
+                if (sfx) suffixLabel.set(sfx, String(l?.thinkingDisplayName || sfx));
+              }
+              const efforts = list.map((v) => {
+                let label = '';
+                for (const [sfx, disp] of suffixLabel.entries()) {
+                  if (String(v.modelId).endsWith('-' + sfx)) {
+                    label = disp;
+                    break;
+                  }
+                }
+                if (!label) label = stripEffort(v.label);
+                return { id: 'native:' + v.modelId, label };
+              });
+              const defSuffix = String(grp?.defaultThinkingSuffix || '');
+              const defEffort = efforts.find((ef) => defSuffix && String(ef.id).endsWith('-' + defSuffix));
+              nativeFamilies.push({
+                key: 'native:' + famKey,
+                name: displayName,
+                defaultEffort: defEffort ? defEffort.label : efforts[0] ? efforts[0].label : '',
+                efforts
+              });
+            } else {
+              nativeFamilies.push({
+                key: 'native:' + famKey,
+                name: displayName,
+                singleId: 'native:' + list[0].modelId,
+                efforts: []
+              });
+            }
+          }
+        }
+        if (nativeFamilies.length > 0) {
+          for (const fam of nativeFamilies) out.push(fam);
+        } else {
+          // Catalogue not readable yet (first paint / no React store): fall back to the daemon list.
+          for (const fam of uiState.families || AG_SETTINGS_FALLBACK_FAMILIES) {
+            if (String(fam.key || '').startsWith('ag-mp-')) continue;
+            const efforts = Array.isArray(fam.efforts) ? fam.efforts : [];
+            if (efforts.length > 0) {
+              out.push({
+                key: 'native:' + fam.key,
+                name: String(fam.name || fam.key),
+                defaultEffort: fam.defaultEffort || '',
+                efforts: efforts.map((ef) => ({ id: 'native:' + ef.id, label: ef.label }))
+              });
+            } else if (fam.singleId) {
+              out.push({
+                key: 'native:' + fam.key,
+                name: String(fam.name || fam.key),
+                singleId: 'native:' + fam.singleId,
+                efforts: []
+              });
+            }
+          }
+        }
+        return out;
+      }
+
+      function getPickerFamiliesForTarget(targetKey) {
+        if (targetKey === 'magpie.primary') return buildNativeRolePickerFamilies('orchestrator');
+        if (targetKey === 'magpie.executor') return buildNativeRolePickerFamilies('executor');
+        if (targetKey === 'magpie.chainAdd') return buildChainAddPickerFamilies();
+        return uiState.families || AG_SETTINGS_FALLBACK_FAMILIES;
+      }
+
+      /** Resolves the native preference value back to the model it names. */
+      function resolveNativePrefModel(prefKey) {
+        const enumVal = getNativeOrchPref(prefKey);
+        if (!enumVal) return null;
+        const cat = readNativeModelCatalogue();
+        const hit = cat.variants.find((v) => v.enumVal === enumVal);
+        if (!hit) return null;
+        const baseKey = nativeFamilyKeyForModel(hit.modelId, cat.grouped);
+        const grp = cat.grouped && cat.grouped[baseKey];
+        return {
+          enumVal,
+          modelId: hit.modelId,
+          baseKey,
+          displayName: String(grp?.displayName || hit.label || hit.modelId)
+        };
+      }
+
+      /** Finds the enum the native picker would store for this Magpie model at its default effort. */
+      function resolveNativeEnumForMagpieModel(model, cat) {
+        if (!model || !model.id) return 0;
+        const catalogue = cat || readNativeModelCatalogue();
+        const byDisplay = [];
+        for (const v of catalogue.variants) {
+          if (!v.modelId.startsWith('ag-mp-')) continue;
+          const baseKey = nativeFamilyKeyForModel(v.modelId, catalogue.grouped);
+          const grp = catalogue.grouped && catalogue.grouped[baseKey];
+          const dn = String(grp?.displayName || v.label || '');
+          if (dn === String(model.displayName || '')) byDisplay.push(v);
+        }
+        if (byDisplay.length === 0) return 0;
+        const wanted =
+          String((magpieState?.config?.defaultEfforts || {})[model.id] || '').trim() ||
+          String((catalogue.grouped && catalogue.grouped[nativeFamilyKeyForModel(byDisplay[0].modelId, catalogue.grouped)]?.defaultThinkingSuffix) || '');
+        if (wanted) {
+          const exact = byDisplay.find((v) => v.modelId.endsWith('-' + wanted));
+          if (exact) return exact.enumVal;
+        }
+        return byDisplay[0].enumVal;
+      }
+
+      /**
+       * Points a native Orchestrator role at one Magpie model. The model must already be synced
+       * into the native catalogue (only then does it have an enum), so an unsynced model is
+       * selected and synced first instead of silently failing.
+       */
+      async function setMagpieNativeRole(role, model) {
+        if (!model || !model.id) return false;
+        const prefKey = role === 'executor' ? 'orchestratorExecutorModel' : 'orchestratorModel';
+        let enumVal = resolveNativeEnumForMagpieModel(model);
+        if (!enumVal && magpieState?.config?.syncMode === 'selected') {
+          const sel = new Set(Array.isArray(magpieState.config.selectedModels) ? magpieState.config.selectedModels : []);
+          if (!sel.has(model.id)) {
+            sel.add(model.id);
+            const nextSel = Array.from(sel);
+            await magpieSaveLocal((cfg) => {
+              cfg.selectedModels = nextSel;
+            }, { rerender: false, await: true });
+            await callDaemonBinding('__agMagpieAction', { action: 'refreshPicker' }, 10000);
+            await syncFrontendUserStatusFromAgentService();
+            enumVal = resolveNativeEnumForMagpieModel(model);
+          }
+        }
+        if (!enumVal) {
+          magpieStatusMsg = getStrings().mpNativeSyncFirst;
+          updateMagpieSection(true);
+          return false;
+        }
+        return setNativeOrchPref(prefKey, enumVal);
+      }
+
+      async function syncFrontendUserStatusFromAgentService() {
+        if (disposed || magpieFrontendSyncInFlight) return { ok: false, skipped: true };
+        magpieFrontendSyncInFlight = true;
+        try {
+          const { store, agentService } = findReactStoreAndAgentService();
+          if (!store || !agentService) return { ok: false, error: 'react_context_unavailable' };
+          syncFrontendOrchestratorRoles(store);
+          const r = await agentService.getUserStatus();
+          if (!r || !r.userStatus) return { ok: false, error: 'empty_user_status' };
+          store.dispatch({ type: 'userStatus/setUserStatus', payload: r.userStatus });
+          syncFrontendOrchestratorRoles(store);
+          const cmc = r.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+          const magpieCount = cmc.filter(
+            (x) => x && (x.tagTitle === 'Magpie' || String(x.modelId || '').startsWith('ag-mp-'))
+          ).length;
+          return { ok: true, total: cmc.length, magpieCount };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'sync_failed' };
+        } finally {
+          magpieFrontendSyncInFlight = false;
+        }
+      }
+      window.__ag_sync_frontend_models = syncFrontendUserStatusFromAgentService;
+      window.__ag_on_magpie_event = function () {
+        if (!disposed && window.__ag_settings_tab_open) {
+          refreshMagpieFromDaemon();
+        }
+      };
+
+      // ---------------------------------------------------------------------------------------
+      // Optimistic Magpie saves
+      //
+      // Every queue edit used to be a blocking round trip: click -> daemon -> language-server
+      // model refresh -> re-render. At ~1s each, adding several models felt like the panel had
+      // frozen. The config is local state, so apply it immediately, re-render once, and let the
+      // daemon persist in the background. Writes are serialised so a rapid sequence of clicks
+      // cannot interleave and persist stale patches.
+      // ---------------------------------------------------------------------------------------
+      let magpieSaveChain = Promise.resolve();
+      let magpiePendingSaves = 0;
+      let magpiePickerSyncTimer = null;
+
+      function magpieConfigSnapshot() {
+        return JSON.parse(JSON.stringify(magpieState?.config || {}));
+      }
+
+      /** Debounced model-list refresh: a burst of edits must not trigger one sync per click. */
+      function scheduleMagpiePickerSync() {
+        if (disposed) return;
+        if (magpiePickerSyncTimer) clearTimeout(magpiePickerSyncTimer);
+        magpiePickerSyncTimer = setTimeout(() => {
+          magpiePickerSyncTimer = null;
+          if (!disposed) void syncFrontendUserStatusFromAgentService();
+        }, 350);
+      }
+
+      /**
+       * Applies mutate to the local config, re-renders immediately, then persists in the
+       * background. options.await keeps the old blocking behaviour for callers that need the
+       * daemon's canonical state (probe, connection changes, enable toggle).
+       *
+       * The re-render after the response is skipped when the daemon's config is identical to what
+       * is already on screen — rebuilding the whole card list for a no-op change is what made the
+       * panel visibly flicker on every edit.
+       */
+      function magpieSaveLocal(mutate, { rerender = true, syncPicker = false, await: waitForResult = false } = {}) {
+        if (!magpieState || typeof magpieState !== 'object') magpieState = { config: {}, status: null };
+        if (!magpieState.config || typeof magpieState.config !== 'object') magpieState.config = {};
+        const draft = magpieConfigSnapshot();
+        mutate(draft);
+        magpieState.config = draft;
+        if (rerender) updateMagpieSection();
+
+        const patch = draft;
+        magpiePendingSaves += 1;
+        const run = magpieSaveChain.then(() =>
+          callDaemonBinding('__agMagpieAction', { action: 'save', magpie: patch }, 10000)
+            .then((res) => {
+              if (disposed) return res;
+              if (res && res.ok && res.state) {
+                // Only adopt the daemon's state when no further local edit is pending, or the
+                // newer optimistic values would be clobbered by an older response.
+                if (magpiePendingSaves <= 1) {
+                  const sameCfg = JSON.stringify(magpieState?.config || {}) === JSON.stringify(res.state.config || {});
+                  magpieState = res.state;
+                  if (rerender && !sameCfg) updateMagpieSection();
+                }
+                if (syncPicker) scheduleMagpiePickerSync();
+              } else if (res && res.ok === false) {
+                magpieStatusMsg = res.error || 'save failed';
+                if (rerender) updateMagpieSection();
+              }
+              return res;
+            })
+            .catch(() => null)
+            .finally(() => {
+              magpiePendingSaves -= 1;
+            })
+        );
+        magpieSaveChain = run.catch(() => {});
+        return waitForResult ? run : magpieSaveChain;
+      }
+
+      function refreshMagpieFromDaemon() {
+        if (typeof window.__agMagpieAction !== 'function' || magpieFetchInFlight) return;
+        magpieFetchInFlight = true;
+        void callDaemonBinding('__agMagpieAction', { action: 'status' }, 8000).then((res) => {
+          magpieFetchInFlight = false;
+          if (disposed || !res || !res.ok || !res.state) return;
+          magpieState = res.state;
+          magpieLoadedFromDaemon = true;
+          updateMagpieSection();
+        });
+      }
+
+      function formatCtxShort(tokens) {
+        const n = Number(tokens || 0);
+        if (!Number.isFinite(n) || n <= 0) return '';
+        if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + 'M';
+        return Math.round(n / 1000) + 'K';
+      }
+
+      function formatNativeProto(endpoints) {
+        const list = Array.isArray(endpoints) ? endpoints : [];
+        const s = list[0] || '';
+        if (s.includes('responses')) return 'Responses';
+        if (s.includes('messages')) return 'Messages';
+        if (s.includes('chat')) return 'Chat';
+        return '';
+      }
+
+      function buildMagpieCatalogListHtml() {
+        const s = getStrings();
+        const cfg = magpieState?.config || {};
+        const st = magpieState?.status || {};
+        const models = Array.isArray(st.models) ? st.models : [];
+        const selectedSet = new Set(Array.isArray(cfg.selectedModels) ? cfg.selectedModels : []);
+        const defaultEfforts = cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object' ? cfg.defaultEfforts : {};
+        const cooldowns = st.cooldowns && typeof st.cooldowns === 'object' ? st.cooldowns : {};
+        const q = String(magpieSearchQuery || '').trim().toLowerCase();
+        const pf = String(magpieProviderFilter || 'all');
+        // Highlight comes from the native preferences the panel now mirrors.
+        const primaryModel = resolveNativePrefModel('orchestratorModel');
+        const executorModel = resolveNativePrefModel('orchestratorExecutorModel');
+        const roleMatches = (model, nativeModel) => {
+          if (!nativeModel) return false;
+          return String(model.displayName || '') === nativeModel.displayName;
+        };
+
+        if (models.length === 0) {
+          return '<div class="ag-s-sub-desc ag-s-mp-empty">' + escHtml(s.mpNoModels) + '</div>';
+        }
+
+        const filtered = models.filter((m) => {
+          if (pf !== 'all' && String(m.ownedBy || 'magpie') !== pf) return false;
+          if (q) {
+            const hay = (String(m.displayName || '') + ' ' + String(m.id || '') + ' ' + String(m.ownedBy || '')).toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (filtered.length === 0) {
+          return '<div class="ag-s-sub-desc ag-s-mp-empty">No matching models.</div>';
+        }
+
+        const byOwner = new Map();
+        for (const m of filtered) {
+          const owner = String(m.ownedBy || 'magpie');
+          if (!byOwner.has(owner)) byOwner.set(owner, []);
+          byOwner.get(owner).push(m);
+        }
+
+        let html = '<div class="ag-s-mp-groups">';
+        for (const [owner, list] of byOwner.entries()) {
+          html += '<div class="ag-s-mp-group">';
+          html += '<div class="ag-s-mp-group-hd"><span>' + escHtml(owner) + '</span><span>' + escHtml(String(list.length)) + '</span></div>';
+          for (const m of list) {
+            const checked = cfg.syncMode === 'all' || selectedSet.has(m.id);
+            const levels = Array.isArray(m.reasoningLevels) ? m.reasoningLevels : [];
+            const curEff = defaultEfforts[m.id] || (levels.includes('medium') ? 'medium' : levels.includes('high') ? 'high' : levels[0] || '');
+            const ctxStr = formatCtxShort(m.contextWindow);
+            const cd = cooldowns[m.id];
+            const tInfo = magpieTestStatusById[m.id];
+            let testBadge = '';
+            if (tInfo) {
+              testBadge = tInfo.testing
+                ? '<span class="ag-s-mp-pill">' + escHtml(s.mpTestingBtn) + '</span>'
+                : tInfo.ok
+                ? '<span class="ag-s-mp-pill is-ok">OK · ' + escHtml(String(tInfo.latencyMs || 0)) + 'ms</span>'
+                : '<span class="ag-s-mp-pill is-err" title="' + escHtml(tInfo.error || '') + '">ERR</span>';
+            }
+            const cdBadge = cd
+              ? '<span class="ag-s-mp-pill is-warn">CD ' + escHtml(String(cd.remainingSec || 0)) + 's</span>'
+              : '';
+            const effSelect = levels.length >= 2
+              ? '<select class="ag-s-select ag-s-mp-eff" data-mp-default-effort="' + escHtml(m.id) + '" title="' + escHtml(s.mpDefaultEffortLbl) + '">' +
+                levels.map((lv) => '<option value="' + escHtml(lv) + '"' + (lv === curEff ? ' selected' : '') + '>' + escHtml(MP_EFFORT_LABEL[lv] || lv) + '</option>').join('') +
+                '</select>'
+              : '';
+            const checkControl = cfg.syncMode === 'selected'
+              ? '<input type="checkbox" class="ag-s-mp-chk" data-mp-select-model="' + escHtml(m.id) + '"' + (checked ? ' checked' : '') + ' />'
+              : '<span class="ag-s-mp-dot-on" aria-hidden="true"></span>';
+
+            html +=
+              '<div class="ag-s-mp-row">' +
+              '<label class="ag-s-mp-row-left">' +
+              checkControl +
+              '<div class="ag-s-mp-row-meta">' +
+              '<div class="ag-s-mp-row-title">' +
+              '<span class="ag-s-mp-name" title="' + escHtml(m.displayName + ' (' + m.id + ')') + '">' + escHtml(m.displayName) + '</span>' +
+              (ctxStr ? '<span class="ag-s-mp-pill">' + escHtml(ctxStr) + '</span>' : '') +
+              cdBadge + testBadge +
+              '</div>' +
+              '</div>' +
+              '</label>' +
+              '<div class="ag-s-mp-row-right">' +
+              effSelect +
+              '<button type="button" class="ag-s-mini-btn ag-s-mp-q-quick' + (roleMatches(m, primaryModel) ? ' is-active' : '') + '" data-mp-set-primary="' + escHtml(m.id) + '" title="' + escHtml(s.mpPrimaryLbl) + '" aria-pressed="' + (roleMatches(m, primaryModel) ? 'true' : 'false') + '">' + escHtml(s.mpQuickOrch) + '</button>' +
+              '<button type="button" class="ag-s-mini-btn ag-s-mp-q-quick' + (roleMatches(m, executorModel) ? ' is-active' : '') + '" data-mp-set-executor="' + escHtml(m.id) + '" title="' + escHtml(s.mpExecutorLbl) + '" aria-pressed="' + (roleMatches(m, executorModel) ? 'true' : 'false') + '">' + escHtml(s.mpQuickSub) + '</button>' +
+              '<button type="button" class="ag-s-mini-btn" data-mp-test-model="' + escHtml(m.id) + '" data-mp-test-effort="' + escHtml(curEff) + '">' + escHtml(s.mpTestBtn) + '</button>' +
+              '</div>' +
+              '</div>';
+          }
+          html += '</div>';
+        }
+        html += '</div>';
+        return html;
+      }
+
+      /** Every known model id mapped to a display label, used to render chain rows. */
+      function magpieModelLabelIndex(nativeFamilies, magpieModels) {
+        const map = new Map();
+        const stripEffort = (label) => String(label || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+        const effortOf = (label) => (String(label || '').match(/\(([^)]*)\)\s*$/) || [, ''])[1] || '';
+        for (const fam of nativeFamilies || []) {
+          const efforts = Array.isArray(fam && fam.efforts) ? fam.efforts : [];
+          for (const eff of efforts) {
+            if (eff && eff.id) map.set(String(eff.id), (String(fam.name || fam.key || '') + ' · ' + String(eff.label || '')).trim());
+          }
+          if (fam && fam.singleId && !map.has(String(fam.singleId))) map.set(String(fam.singleId), String(fam.name || fam.singleId));
+        }
+        for (const m of magpieModels || []) {
+          if (m && m.id) map.set(String(m.id), String(m.displayName || m.id));
+        }
+        // Rows added straight from the live catalogue carry raw native model ids; without this pass
+        // they would render as bare ids next to the labelled entries above.
+        try {
+          const cat = readNativeModelCatalogue();
+          for (const v of cat.variants) {
+            const mid = String(v.modelId || '');
+            if (!mid || mid.startsWith('ag-mp-') || map.has(mid)) continue;
+            const grp = cat.grouped && cat.grouped[nativeFamilyKeyForModel(mid, cat.grouped)];
+            const famName = String(grp?.displayName || '').trim() || stripEffort(v.label) || mid;
+            const effLbl = effortOf(v.label);
+            map.set(mid, (famName + (effLbl ? ' · ' + effLbl : '')).trim());
+          }
+        } catch {}
+        return map;
+      }
+
+      function buildExecutorChainEditorHtml({ queue, nativeFamilies, magpieModels, cooldowns }) {
+        const s = getStrings();
+        const labels = magpieModelLabelIndex(nativeFamilies, magpieModels);
+        const magpieById = new Map((magpieModels || []).map((m) => [String(m.id), m]));
+
+        const rows = queue.map((item, idx) => {
+          const id = String(item.model || '');
+          const disp = labels.get(id) || id;
+          const info = magpieById.get(id);
+          const levels = info && Array.isArray(info.reasoningLevels) ? info.reasoningLevels : [];
+          const curEff = item.effort || '';
+          let effControl = '';
+          if (levels.length >= 2) {
+            effControl =
+              '<select class="ag-s-select ag-s-mp-q-eff-sel" data-mp-q-effort="executorQueue:' + idx + '">' +
+              '<option value=""' + (!curEff ? ' selected' : '') + '>Auto</option>' +
+              levels.map((lv) => {
+                return '<option value="' + escHtml(lv) + '"' + (lv === curEff ? ' selected' : '') + '>' + escHtml(MP_EFFORT_LABEL[lv] || lv) + '</option>';
+              }).join('') +
+              '</select>';
+          }
+          const cd = cooldowns && cooldowns[id];
+          const cdBadge = cd ? '<span class="ag-s-mp-pill is-warn">CD ' + escHtml(String(cd.remainingSec || 0)) + 's</span>' : '';
+          return (
+            '<li class="ag-s-mp-q-item">' +
+            '<span class="ag-s-mp-q-rank">#' + escHtml(String(idx + 1)) + '</span>' +
+            '<div class="ag-s-mp-q-info"><span class="ag-s-mp-name">' + escHtml(disp) + '</span>' + effControl + cdBadge + '</div>' +
+            '<div class="ag-s-mp-q-btns">' +
+            '<button type="button" class="ag-s-mini-btn" data-mp-q-up="executorQueue:' + idx + '"' + (idx === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" class="ag-s-mini-btn" data-mp-q-down="executorQueue:' + idx + '"' + (idx === queue.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" class="ag-s-mini-btn is-danger" data-mp-q-del="executorQueue:' + idx + '">×</button>' +
+            '</div>' +
+            '</li>'
+          );
+        }).join('');
+
+        const listHtml = queue.length === 0
+          ? '<div class="ag-s-sub-desc ag-s-mp-q-empty">' + escHtml(s.mpQueueEmpty) + '</div>'
+          : '<ul class="ag-s-mp-q-list">' + rows + '</ul>';
+
+        return '<div class="ag-s-mp-q-block">' + listHtml + '</div>';
+      }
+
+      function renderPickerTriggerInner(selInfo, { nameClass = '' } = {}) {
+        return (
+          '<span class="ag-s-trigger-text">' +
+          '<span class="ag-s-trigger-name' + (nameClass ? ' ' + nameClass : '') + '" title="' + escHtml(selInfo.family.name) + '">' + escHtml(selInfo.family.name) + '</span>' +
+          '<span class="ag-s-trigger-effort"' + (selInfo.effortLabel ? '' : ' hidden') + '>' + escHtml(selInfo.effortLabel || '') + '</span>' +
+          '</span>' +
+          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.6;flex-shrink:0"><path d="M4 6l4 4 4-4"/></svg>'
+        );
+      }
+
+      function buildMagpieTabHtml() {
+        const s = getStrings();
+        const cfg = magpieState?.config || {};
+        const st = magpieState?.status || {};
+        const models = Array.isArray(st.models) ? st.models : [];
+        // Native models come from the settings state, not the gateway, so the primary/executor
+        // pickers can offer both pools in one list.
+        const nativeFamilies = Array.isArray(uiState.families) ? uiState.families : [];
+        const cooldowns = st.cooldowns && typeof st.cooldowns === 'object' ? st.cooldowns : {};
+        const cdCount = Object.keys(cooldowns).length;
+        const primaryFamilies = buildNativeRolePickerFamilies('orchestrator');
+        const executorFamilies = buildNativeRolePickerFamilies('executor');
+        const primarySelInfo = resolveNativeRoleSelInfo('orchestrator', primaryFamilies);
+        const executorSelInfo = resolveNativeRoleSelInfo('executor', executorFamilies);
+
+        const statusDotClass = st.reachable ? 'is-ok' : cfg.enabled ? 'is-err' : 'is-idle';
+        const syncedCount = cfg.syncMode === 'selected'
+          ? (Array.isArray(cfg.selectedModels) ? cfg.selectedModels.length : 0)
+          : models.length;
+        const metaPills = st.reachable
+          ? '<span class="ag-s-mp-pill is-ok">v' + escHtml(st.version || '?') + '</span>' +
+            '<span class="ag-s-mp-pill">' + escHtml(st.baseUrl || '') + '</span>' +
+            '<span class="ag-s-mp-pill">' + escHtml(String(syncedCount) + ' / ' + String(models.length)) + '</span>'
+          : '<span class="ag-s-mp-pill is-warn">' + escHtml(s.mpNotDetected) + (st.error ? ' · ' + escHtml(String(st.error).slice(0, 32)) : '') + '</span>';
+
+        const ownerCounts = new Map();
+        for (const m of models) {
+          const o = String(m.ownedBy || 'magpie');
+          ownerCounts.set(o, (ownerCounts.get(o) || 0) + 1);
+        }
+        const filterChips =
+          '<button type="button" class="ag-s-mp-chip' + (magpieProviderFilter === 'all' ? ' is-active' : '') + '" data-mp-filter="all">' +
+          escHtml(s.mpFilterAll) + ' (' + escHtml(String(models.length)) + ')</button>' +
+          Array.from(ownerCounts.entries()).map(([owner, cnt]) =>
+            '<button type="button" class="ag-s-mp-chip' + (magpieProviderFilter === owner ? ' is-active' : '') + '" data-mp-filter="' + escHtml(owner) + '">' +
+            escHtml(owner) + ' (' + escHtml(String(cnt)) + ')</button>'
+          ).join('');
+
+        return (
+          // Card 1: Gateway status hero
+          '<div class="ag-s-card ag-s-mp-hero">' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info">' +
+          '<div class="ag-s-row-label-wrap"><span class="ag-s-mp-status-dot ' + statusDotClass + '"></span><label class="ag-s-row-label" for="ag-s-sw-mp-enable">' + escHtml(s.mpTitle) + '</label></div>' +
+          '<div class="ag-s-mp-hero-pills">' + metaPills + '</div>' +
+          '</div>' +
+          '<div class="ag-s-mp-hero-actions">' +
+          '<button type="button" id="ag-s-mp-sync-picker" class="ag-s-mini-btn"' + (magpieBusy ? ' disabled' : '') + '>' + escHtml(s.mpSyncBtn) + '</button>' +
+          '<input id="ag-s-sw-mp-enable" type="checkbox" switch role="switch" class="ag-s-switch" aria-label="' + escHtml(s.mpEnableLbl) + '" ' + (cfg.enabled ? 'checked' : '') + ' />' +
+          '</div>' +
+          '</div>' +
+          (magpieStatusMsg ? '<div class="ag-s-mp-toast">' + escHtml(magpieStatusMsg) + '</div>' : '') +
+          '<details class="ag-s-mp-conn-details">' +
+          '<summary>' + escHtml(s.mpConnSummary) + '</summary>' +
+          '<div class="ag-s-mp-conn-grid">' +
+          '<label class="ag-s-ext-field"><span>' + escHtml(s.mpBaseUrlLbl) + '</span><input id="ag-s-mp-baseurl" type="text" class="ag-s-input" value="' + escHtml(cfg.baseUrl || '') + '" placeholder="http://127.0.0.1:3425" /></label>' +
+          '<label class="ag-s-ext-field"><span>' + escHtml(s.mpKeyLbl) + '</span><input id="ag-s-mp-key" type="password" class="ag-s-input" value="" placeholder="' + escHtml(st.hasGatewayKey ? (st.gatewayKeyMask || '****') : 'magpie-antigravity') + '" autocomplete="off" /></label>' +
+          '</div>' +
+          '<div class="ag-s-mp-conn-btns">' +
+          '<button type="button" id="ag-s-mp-save-conn" class="ag-s-btn-primary">' + escHtml(s.mpSaveConnBtn) + '</button>' +
+          (st.hasGatewayKey ? '<button type="button" id="ag-s-mp-clear-key" class="ag-s-mini-btn is-danger">' + escHtml(s.mpClearKeyBtn) + '</button>' : '') +
+          '</div>' +
+          '</details>' +
+          '</div></div>' +
+          // Card 2: Orchestrator routing — mirrors the native Orchestrator settings, plus the
+          // execution chain that only the theme provides.
+          '<div class="ag-s-card">' +
+          '<div class="ag-s-row"><div class="ag-s-row-info">' +
+          '<div class="ag-s-row-label">' + escHtml(s.mpOrchTitle) + '</div>' +
+          '<div class="ag-s-row-desc">' + escHtml(s.mpOrchDesc) + '</div>' +
+          '</div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info">' +
+          '<div class="ag-s-row-label">' + escHtml(s.mpPrimaryLbl) + '</div>' +
+          '<div class="ag-s-row-desc">' + escHtml(s.mpPrimaryDesc) + '</div>' +
+          '</div>' +
+          '<button type="button" id="ag-s-mp-primary-trigger" class="ag-s-pill-trigger" data-model-picker-target="magpie.primary" aria-haspopup="menu" aria-expanded="false">' +
+          renderPickerTriggerInner(primarySelInfo) +
+          '</button>' +
+          '</div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info">' +
+          '<div class="ag-s-row-label">' + escHtml(s.mpExecutorLbl) + '</div>' +
+          '<div class="ag-s-row-desc">' + escHtml(s.mpExecutorDesc) + '</div>' +
+          '</div>' +
+          '<button type="button" id="ag-s-mp-executor-trigger" class="ag-s-pill-trigger" data-model-picker-target="magpie.executor" aria-haspopup="menu" aria-expanded="false">' +
+          renderPickerTriggerInner(executorSelInfo) +
+          '</button>' +
+          '</div></div>' +
+          '<div class="ag-s-row">' +
+          '<div class="ag-s-mp-chain-hd">' +
+          '<span class="ag-s-row-label">' + escHtml(s.mpChainTitle) + '</span>' +
+          '<span class="ag-s-row-desc">' + escHtml(s.mpChainDesc) + '</span>' +
+          '<button type="button" id="ag-s-mp-chain-add-trigger" class="ag-s-mini-btn" data-model-picker-target="magpie.chainAdd" aria-haspopup="menu" aria-expanded="false">' + escHtml(s.mpAddQueueBtn) + '</button>' +
+          '</div>' +
+          buildExecutorChainEditorHtml({ queue: Array.isArray(cfg.executorQueue) ? cfg.executorQueue : [], nativeFamilies, magpieModels: models, cooldowns }) +
+          '</div>' +
+          '<div class="ag-s-row"><div class="ag-s-mp-policy">' +
+          '<label class="ag-s-mp-policy-item"><span>' + escHtml(s.mpCooldownLbl) + '</span>' +
+          '<input id="ag-s-mp-cooldown-sec" type="number" min="15" max="1800" class="ag-s-input ag-s-mp-num" value="' + escHtml(String(cfg.fallbackCooldownSec || 120)) + '" /></label>' +
+          '<label class="ag-s-mp-policy-item"><input id="ag-s-sw-mp-fallback-native" type="checkbox" ' + (cfg.fallbackToNative !== false ? 'checked' : '') + ' /> <span>' + escHtml(s.mpFallbackNativeLbl) + '</span></label>' +
+          (cdCount > 0 ? '<button type="button" id="ag-s-mp-clear-cd" class="ag-s-mini-btn">' + escHtml(s.mpClearCooldownBtn) + ' (' + escHtml(String(cdCount)) + ')</button>' : '') +
+          '</div></div>' +
+          '</div>' +
+
+          // Card 3: Model catalog & picker sync
+          '<div class="ag-s-card">' +
+          '<div class="ag-s-row">' +
+          (cfg.enabled && cfg.syncMode === 'selected' && (!Array.isArray(cfg.selectedModels) || cfg.selectedModels.length === 0)
+            ? '<div class="ag-s-mp-warn-banner"><span>' + escHtml(s.mpEmptySelectedWarn) + '</span><button type="button" id="ag-s-mp-switch-all" class="ag-s-mini-btn">' + escHtml(s.mpSwitchAllBtn) + '</button></div>'
+            : '') +
+          '<div class="ag-s-mp-toolbar">' +
+          '<span class="ag-s-row-label">' + escHtml(s.mpCatalogTitle) + '</span>' +
+          '<div class="ag-s-seg" role="group">' +
+          '<button type="button" class="ag-s-seg-btn" data-mp-syncmode="all" aria-pressed="' + (cfg.syncMode !== 'selected' ? 'true' : 'false') + '">' + escHtml(s.mpSyncModeAll) + '</button>' +
+          '<button type="button" class="ag-s-seg-btn" data-mp-syncmode="selected" aria-pressed="' + (cfg.syncMode === 'selected' ? 'true' : 'false') + '">' + escHtml(s.mpSyncModeSel) + '</button>' +
+          '</div>' +
+          '<input id="ag-s-mp-search" type="search" class="ag-s-input ag-s-mp-search" value="' + escHtml(magpieSearchQuery) + '" placeholder="' + escHtml(s.mpSearchPh) + '" />' +
+          '</div>' +
+          '<div class="ag-s-mp-filters">' + filterChips + '</div>' +
+          '<div id="ag-s-mp-catalog-body" class="ag-s-mp-catalog-body">' + buildMagpieCatalogListHtml() + '</div>' +
+          '</div></div>'
+        );
+      }
+
+
+      function updateMagpieSection(force = false) {
+        const host = document.getElementById('ag-s-magpie-tab-root');
+        if (!host) return;
+        const activeEl = document.activeElement;
+        if (!force && activeEl && activeEl.id === 'ag-s-mp-search') {
+          const catBody = document.getElementById('ag-s-mp-catalog-body');
+          if (catBody) {
+            const catScroll = catBody.scrollTop;
+            catBody.innerHTML = buildMagpieCatalogListHtml();
+            catBody.scrollTop = catScroll;
+          }
+          return;
+        }
+        const html = buildMagpieTabHtml();
+        if (host.__ag_mp_html !== html) {
+          const paneEl = document.getElementById('ag-settings-pane');
+          const paneScroll = paneEl ? paneEl.scrollTop : 0;
+          const oldCat = document.getElementById('ag-s-mp-catalog-body');
+          const catScroll = oldCat ? oldCat.scrollTop : 0;
+          const oldConnDetails = host.querySelector('.ag-s-mp-conn-details');
+          const connOpen = Boolean(oldConnDetails && oldConnDetails.open);
+          // Rebuilding the whole card list would otherwise drop keyboard focus out of whichever
+          // control the user just used, which is especially jarring on a select or a text field.
+          const focusId = activeEl && host.contains(activeEl) ? activeEl.id : '';
+          host.innerHTML = html;
+          host.__ag_mp_html = html;
+          if (connOpen) {
+            const newConnDetails = host.querySelector('.ag-s-mp-conn-details');
+            if (newConnDetails) newConnDetails.open = true;
+          }
+          const newCat = document.getElementById('ag-s-mp-catalog-body');
+          if (newCat && catScroll > 0) newCat.scrollTop = catScroll;
+          if (paneEl && paneScroll > 0) paneEl.scrollTop = paneScroll;
+          if (focusId) {
+            const back = document.getElementById(focusId);
+            if (back && typeof back.focus === 'function') back.focus({ preventScroll: true });
+          }
+        }
+      }
 
       function applyRemoteState(res, flashSaved) {
         if (!res || !res.ok) return;
@@ -1146,8 +2472,6 @@
             topbarUsageMetric: res.config.topbarUsageMetric || uiState.config.topbarUsageMetric || 'quota',
             overviewQuota:
               typeof res.config.overviewQuota === 'boolean' ? res.config.overviewQuota : uiState.config.overviewQuota,
-            overviewProgress:
-              typeof res.config.overviewProgress === 'boolean' ? res.config.overviewProgress : uiState.config.overviewProgress,
             showClaudeQuota:
               typeof res.config.showClaudeQuota === 'boolean' ? res.config.showClaudeQuota : Boolean(uiState.config.showClaudeQuota),
             promptSuggestionModel: res.config.promptSuggestionModel || uiState.config.promptSuggestionModel,
@@ -1324,7 +2648,6 @@
         if (typeof patch.compactTypography === 'boolean') uiState.config.compactTypography = patch.compactTypography;
         if (typeof patch.topbarUsageMetric === 'string') uiState.config.topbarUsageMetric = patch.topbarUsageMetric;
         if (typeof patch.overviewQuota === 'boolean') uiState.config.overviewQuota = patch.overviewQuota;
-        if (typeof patch.overviewProgress === 'boolean') uiState.config.overviewProgress = patch.overviewProgress;
         if (typeof patch.showClaudeQuota === 'boolean') uiState.config.showClaudeQuota = patch.showClaudeQuota;
         syncUiPrefsToRuntime(uiState.config, { refreshTopbar: true });
         if (typeof window.__ag_sync_overview_extensions === 'function') {
@@ -1365,18 +2688,25 @@
         }
         const needPoll =
           Boolean(window.__ag_settings_tab_open) &&
+          activeSectionTab === 'advanced' &&
           Boolean(activeDlg && activeDlg.isConnected) &&
           Boolean(uiState.config.modules.promptSuggestions) &&
           uiState.agyStatus.available !== false &&
           !uiState.agyStatus.warmed;
         if (!needPoll) return;
         statusPollTimer = setInterval(() => {
-          if (disposed || !window.__ag_settings_tab_open || !activeDlg || !activeDlg.isConnected) {
+          if (
+            disposed ||
+            !window.__ag_settings_tab_open ||
+            activeSectionTab !== 'advanced' ||
+            !activeDlg ||
+            !activeDlg.isConnected
+          ) {
             syncStatusPoller();
             return;
           }
           fetchSettingsState({ includeModels: false, refreshModels: false });
-        }, 1500);
+        }, 3000);
       }
 
       const VALID_CUSTOM_MODEL_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
@@ -1406,8 +2736,14 @@
       }
 
       function getPickerModelId(targetKey) {
-        if (targetKey === 'subagentRouting.add') {
+        if (targetKey === 'subagentRouting.add' || targetKey === 'magpie.chainAdd') {
           return '';
+        }
+        if (targetKey === 'magpie.primary') {
+          return resolveNativeRolePickerModelId('orchestrator');
+        }
+        if (targetKey === 'magpie.executor') {
+          return resolveNativeRolePickerModelId('executor');
         }
         if (targetKey === 'flow.judgeModel') {
           return (uiState.config.flow && uiState.config.flow.judgeModel) || DEFAULT_FLOW_UI.judgeModel;
@@ -1422,6 +2758,35 @@
         if (!modelId) return;
         if (targetKey === 'subagentRouting.add') {
           addSubagentAllowedModel(modelId, '');
+          return;
+        }
+        if (targetKey === 'magpie.primary' || targetKey === 'magpie.executor') {
+          const m = /^enum:(\d+)$/.exec(String(modelId));
+          if (!m) return;
+          const prefKey = targetKey === 'magpie.primary' ? 'orchestratorModel' : 'orchestratorExecutorModel';
+          void setNativeOrchPref(prefKey, Number(m[1]));
+          return;
+        }
+        if (targetKey === 'magpie.chainAdd') {
+          const raw = String(modelId);
+          let model = '';
+          let effort = '';
+          if (raw.startsWith('mp:')) {
+            const body = raw.slice(3);
+            const sep = body.indexOf('::');
+            model = sep >= 0 ? body.slice(0, sep) : body;
+            effort = sep >= 0 ? body.slice(sep + 2) : '';
+          } else if (raw.startsWith('native:')) {
+            model = raw.slice(7);
+          }
+          if (!model) return;
+          magpieSaveLocal((cfg) => {
+            const curQ = Array.isArray(cfg.executorQueue) ? cfg.executorQueue.map((x) => Object.assign({}, x)) : [];
+            const idx = curQ.findIndex((x) => String(x && x.model) === model);
+            if (idx >= 0) curQ[idx].effort = effort || curQ[idx].effort || '';
+            else curQ.push({ model, effort });
+            cfg.executorQueue = curQ;
+          }, { syncPicker: false });
           return;
         }
         if (targetKey === 'flow.judgeModel') {
@@ -1620,9 +2985,11 @@
         const listEl = root.querySelector('.ag-s-menu-list');
         if (!listEl) return;
         const curModelId = getPickerModelId(activeModelPickerTarget);
-        const selInfo = findSelectedModelInfo(curModelId);
-        const showRecBadge = activeModelPickerTarget !== 'flow.remapTargetModel';
-        const families = uiState.families || AG_SETTINGS_FALLBACK_FAMILIES;
+        const families = getPickerFamiliesForTarget(activeModelPickerTarget);
+        const selInfo = findSelectedModelInfo(curModelId, families);
+        const showRecBadge =
+          activeModelPickerTarget !== 'flow.remapTargetModel' &&
+          !String(activeModelPickerTarget || '').startsWith('magpie.');
 
         listEl.innerHTML = families
           .map((fam) => {
@@ -1732,6 +3099,9 @@
             hoverSwitchTimer = null;
           }
         });
+        // Resolved per event: the popover element is long-lived but the active target is not.
+        const pickerFamilyFor = (key) => getPickerFamiliesForTarget(activeModelPickerTarget).find((f) => f.key === key);
+
         list.addEventListener('mouseover', (ev) => {
           const row = ev.target && ev.target.closest ? ev.target.closest('[data-fam-key]') : null;
           if (!row) return;
@@ -1758,7 +3128,7 @@
                 try { row.focus(); } catch {}
               }
             }
-            const fam = (uiState.families || AG_SETTINGS_FALLBACK_FAMILIES).find((f) => f.key === key);
+            const fam = pickerFamilyFor(key);
             openEffortSubmenu(fam, row, { focusFirst: false });
           };
           if (key !== hoveredFamilyKey && isPopoverOpen(sub) && ev.isTrusted) {
@@ -1776,7 +3146,7 @@
           const row = ev.target && ev.target.closest ? ev.target.closest('[data-fam-key]') : null;
           if (!row) return;
           const key = row.getAttribute('data-fam-key');
-          const fam = (uiState.families || AG_SETTINGS_FALLBACK_FAMILIES).find((f) => f.key === key);
+          const fam = pickerFamilyFor(key);
           if (!fam) return;
           if (fam.singleId) {
             const targetKey = activeModelPickerTarget;
@@ -1820,12 +3190,12 @@
             if (!isSub) {
               const key = nextBtn.getAttribute('data-fam-key');
               hoveredFamilyKey = key || '';
-              const fam = (uiState.families || AG_SETTINGS_FALLBACK_FAMILIES).find((f) => f.key === key);
+              const fam = pickerFamilyFor(key);
               openEffortSubmenu(fam, nextBtn, { focusFirst: false });
             }
           } else if (!isSub && ev.key === 'ArrowRight' && idx >= 0) {
             const key = items[idx].getAttribute('data-fam-key');
-            const fam = (uiState.families || AG_SETTINGS_FALLBACK_FAMILIES).find((f) => f.key === key);
+            const fam = pickerFamilyFor(key);
             if (fam && fam.efforts && fam.efforts.length > 0) {
               ev.preventDefault();
               ev.stopPropagation();
@@ -1875,8 +3245,9 @@
         const fg = root.firstElementChild;
         if (fg && nextTriggerId) fg.setAttribute('aria-labelledby', nextTriggerId);
 
-        const selInfo = findSelectedModelInfo(getPickerModelId(activeModelPickerTarget));
-        hoveredFamilyKey = selInfo.family.key || (uiState.families[0] && uiState.families[0].key) || '';
+        const pickerFamilies = getPickerFamiliesForTarget(activeModelPickerTarget);
+        const selInfo = findSelectedModelInfo(getPickerModelId(activeModelPickerTarget), pickerFamilies);
+        hoveredFamilyKey = selInfo.family.key || (pickerFamilies[0] && pickerFamilies[0].key) || '';
         renderModelMenuItems();
 
         if (SUPPORTS_POPOVER) {
@@ -1904,7 +3275,7 @@
 
         // Preview submenu for currently selected family on open
         const selectedRow = root.querySelector('[data-fam-key="' + hoveredFamilyKey + '"]');
-        const selectedFam = (uiState.families || AG_SETTINGS_FALLBACK_FAMILIES).find((f) => f.key === hoveredFamilyKey);
+        const selectedFam = pickerFamilies.find((f) => f.key === hoveredFamilyKey);
         if (selectedRow && selectedFam && selectedFam.efforts && selectedFam.efforts.length > 0) {
           openEffortSubmenu(selectedFam, selectedRow, { focusFirst: false });
         }
@@ -2190,7 +3561,7 @@
         const savedLabel = window.__ag_settings_saved_label === 'refreshed' ? s.refreshedBadge : s.savedBadge;
         const updateCardHtml = buildUpdateCardHtml(s);
 
-        // Fast zero-flicker in-place state sync when pane is already mounted in the same locale
+        // Fast zero-flicker in-place state sync when pane is already mounted in the same locale.
         const renderedLocale = pane.getAttribute ? pane.getAttribute('data-ag-rendered-locale') : '';
         if (
           !forceRebuild &&
@@ -2217,6 +3588,10 @@
               });
             } catch {}
           }
+          if (curSection === 'magpie') {
+            updateMagpieSection();
+            if (!magpieLoadedFromDaemon) refreshMagpieFromDaemon();
+          }
 
           const syncSwitch = (id, checked) => {
             const el = document.getElementById(id);
@@ -2242,7 +3617,6 @@
           syncSwitch('ag-s-sw-flow-compact', Boolean(fl.compactEnabled));
           syncSwitch('ag-s-sw-ovquota', cfg.overviewQuota !== false);
           syncSwitch('ag-s-sw-show-claude', Boolean(cfg.showClaudeQuota));
-          syncSwitch('ag-s-sw-ovprogress', cfg.overviewProgress !== false);
 
           pane.querySelectorAll('.ag-s-seg-btn[data-seg]').forEach((btn) => {
             const field = btn.getAttribute('data-seg');
@@ -2429,6 +3803,11 @@
           '">' +
           '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2L13 4.2v3.6c0 3.1-2.1 5.1-5 6-2.9-.9-5-2.9-5-6V4.2L8 2.2z"/><path d="M5.8 8.2l1.5 1.5 3-3.1"/></svg>' +
           '<span>' + escHtml(s.tabFlow) + '</span></button>' +
+          '<button type="button" class="ag-s-nav-tab" role="tab" data-section-tab="magpie" aria-selected="' +
+          (curSection === 'magpie' ? 'true' : 'false') +
+          '">' +
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3v-5z"/><path d="M2.5 5.5L8 8.5l5.5-3M8 8.5v5"/></svg>' +
+          '<span>' + escHtml(s.tabMagpie) + '</span></button>' +
           '<button type="button" class="ag-s-nav-tab" role="tab" data-section-tab="advanced" aria-selected="' +
           (curSection === 'advanced' ? 'true' : 'false') +
           '">' +
@@ -2521,15 +3900,6 @@
           '</div></div>' +
           '<input id="ag-s-sw-show-claude" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-flag="showClaudeQuota" ' +
           (cfg.showClaudeQuota ? 'checked' : '') +
-          ' /></div>' +
-          '<div class="ag-s-subrow">' +
-          '<div class="ag-s-row-info"><label class="ag-s-sub-label" for="ag-s-sw-ovprogress" style="cursor:pointer">' +
-          escHtml(s.overviewProgressLbl) +
-          '</label><div class="ag-s-sub-desc">' +
-          escHtml(s.overviewProgressDesc) +
-          '</div></div>' +
-          '<input id="ag-s-sw-ovprogress" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-flag="overviewProgress" ' +
-          (cfg.overviewProgress !== false ? 'checked' : '') +
           ' /></div>' +
           '</div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main">' +
@@ -2675,7 +4045,6 @@
             .join('') +
           '</div>' +
           '</div></div>' +
-          '</div>' +
           '</div>' +
           '</div>' +
           // ==================== TAB 2: Accounts ====================
@@ -3067,7 +4436,13 @@
           '</div>' +
           '</div>' +
           '</div>' +
-          // ==================== TAB 4: Add-ons & Updates ====================
+          // ==================== TAB 4: Magpie Gateway ====================
+          '<div class="ag-s-tab-panel" data-settings-panel="magpie"' +
+          (curSection === 'magpie' ? '' : ' hidden') +
+          '>' +
+          '<div id="ag-s-magpie-tab-root" class="ag-s-mp-root"></div>' +
+          '</div>' +
+          // ==================== TAB 5: Add-ons & Updates ====================
           '<div class="ag-s-tab-panel" data-settings-panel="advanced"' +
           (curSection === 'advanced' ? '' : ' hidden') +
           '>' +
@@ -3260,13 +4635,19 @@
           '</div>' +
           '</div>';
 
-        if (pane.setAttribute) pane.setAttribute('data-ag-rendered-locale', activeLoc);
+        if (pane.setAttribute) {
+          pane.setAttribute('data-ag-rendered-locale', activeLoc);
+        }
         if (typeof window.__ag_on_accounts_tab_active === 'function') {
           try {
             window.__ag_on_accounts_tab_active(Boolean(window.__ag_settings_tab_open && curSection === 'accounts'), {
               forceMount: curSection === 'accounts'
             });
           } catch {}
+        }
+        if (curSection === 'magpie') {
+          updateMagpieSection();
+          if (!magpieLoadedFromDaemon) refreshMagpieFromDaemon();
         }
         const chipsMounted = document.getElementById('ag-s-ssh-chips');
         if (chipsMounted) chipsMounted.__ag_html = chipsHtml;
@@ -3408,6 +4789,7 @@
               pane.scrollTop = 0;
               window.__ag_settings_scroll_top = 0;
               renderPane();
+              syncStatusPoller();
             }
             return;
           }
@@ -3664,7 +5046,192 @@
           if (ev.target && ev.target.closest && ev.target.closest('#ag-s-host-ok')) {
             const inp = document.getElementById('ag-s-host-input');
             submitNewHost(inp ? inp.value : '');
+            return;
           }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-mp-probe')) {
+            magpieBusy = true;
+            magpieStatusMsg = '';
+            updateMagpieSection(true);
+            void callDaemonBinding('__agMagpieAction', { action: 'probe' }, 10000).then((res) => {
+              if (disposed) return;
+              magpieBusy = false;
+              if (res && res.ok && res.state) {
+                magpieState = res.state;
+                magpieLoadedFromDaemon = true;
+                magpieStatusMsg = res.state.status?.reachable ? 'Magpie connected (' + (res.state.status.modelCount || 0) + ' models)' : (res.state.status?.error || 'Unreachable');
+              }
+              updateMagpieSection(true);
+            });
+            return;
+          }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-mp-sync-picker')) {
+            magpieBusy = true;
+            magpieStatusMsg = '';
+            updateMagpieSection(true);
+            void callDaemonBinding('__agMagpieAction', { action: 'probe' }, 10000)
+              .then((probeRes) => {
+                if (!disposed && probeRes && probeRes.ok && probeRes.state) {
+                  magpieState = probeRes.state;
+                  magpieLoadedFromDaemon = true;
+                }
+                return callDaemonBinding('__agMagpieAction', { action: 'refreshPicker' }, 10000);
+              })
+              .then(async (res) => {
+                if (disposed) return;
+                let feRes = null;
+                if (res && res.ok) {
+                  feRes = await syncFrontendUserStatusFromAgentService();
+                }
+                if (disposed) return;
+                magpieBusy = false;
+                if (res && res.ok) {
+                  magpieStatusMsg =
+                    feRes && feRes.ok
+                      ? 'Synced (' + feRes.total + ' models, ' + feRes.magpieCount + ' Magpie)'
+                      : 'Synced to model picker';
+                } else {
+                  magpieStatusMsg = res?.error || 'Sync failed';
+                }
+                updateMagpieSection(true);
+              });
+            return;
+          }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-mp-save-conn')) {
+            const uEl = document.getElementById('ag-s-mp-baseurl');
+            const kEl = document.getElementById('ag-s-mp-key');
+            const baseUrl = uEl ? String(uEl.value || '').trim() : '';
+            const gatewayKey = kEl ? String(kEl.value || '').trim() : '';
+            magpieBusy = true;
+            updateMagpieSection(true);
+            void callDaemonBinding('__agMagpieAction', { action: 'save', magpie: { baseUrl, gatewayKey } }, 10000).then((res) => {
+              if (disposed) return;
+              magpieBusy = false;
+              if (res && res.ok && res.state) {
+                magpieState = res.state;
+                magpieStatusMsg = 'Connection saved';
+              } else {
+                magpieStatusMsg = res?.error || 'Save failed';
+              }
+              updateMagpieSection(true);
+            });
+            return;
+          }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-mp-clear-key')) {
+            void callDaemonBinding('__agMagpieAction', { action: 'save', magpie: { clearGatewayKey: true } }, 10000).then((res) => {
+              if (disposed) return;
+              if (res && res.ok && res.state) {
+                magpieState = res.state;
+                magpieStatusMsg = 'Gateway key cleared';
+              }
+              updateMagpieSection(true);
+            });
+            return;
+          }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-mp-clear-cd')) {
+            void callDaemonBinding('__agMagpieAction', { action: 'clearCooldowns' }, 8000).then((res) => {
+              if (disposed) return;
+              if (res && res.ok && res.state) magpieState = res.state;
+              updateMagpieSection(true);
+            });
+            return;
+          }
+
+          const mpSyncModeBtn = ev.target && ev.target.closest ? ev.target.closest('[data-mp-syncmode]') : null;
+          if (mpSyncModeBtn) {
+            const nextMode = String(mpSyncModeBtn.getAttribute('data-mp-syncmode') || 'all');
+            magpieSaveLocal((cfg) => {
+              cfg.syncMode = nextMode;
+            }, { syncPicker: true });
+            return;
+          }
+
+          const mpFilterBtn = ev.target && ev.target.closest ? ev.target.closest('[data-mp-filter]') : null;
+          if (mpFilterBtn) {
+            magpieProviderFilter = String(mpFilterBtn.getAttribute('data-mp-filter') || 'all');
+            updateMagpieSection(true);
+            return;
+          }
+
+          const mpTestBtn = ev.target && ev.target.closest ? ev.target.closest('[data-mp-test-model]') : null;
+          if (mpTestBtn) {
+            const mid = String(mpTestBtn.getAttribute('data-mp-test-model') || '');
+            const eff = String(mpTestBtn.getAttribute('data-mp-test-effort') || '');
+            if (mid) {
+              magpieTestStatusById[mid] = { testing: true };
+              updateMagpieSection();
+              void callDaemonBinding('__agMagpieAction', { action: 'testModel', model: mid, effort: eff }, 25000).then((res) => {
+                if (disposed) return;
+                magpieTestStatusById[mid] = res || { ok: false, error: 'timeout' };
+                updateMagpieSection();
+              });
+            }
+            return;
+          }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-mp-switch-all')) {
+            void callDaemonBinding('__agMagpieAction', { action: 'save', magpie: { syncMode: 'all' } }, 10000).then((res) => {
+              if (!disposed && res && res.ok && res.state) {
+                magpieState = res.state;
+                updateMagpieSection(true);
+                void syncFrontendUserStatusFromAgentService();
+              }
+            });
+            return;
+          }
+
+          const mpSetPrimaryBtn = ev.target && ev.target.closest ? ev.target.closest('[data-mp-set-primary]') : null;
+          if (mpSetPrimaryBtn) {
+            const mid = String(mpSetPrimaryBtn.getAttribute('data-mp-set-primary') || '').trim();
+            const model = (Array.isArray(magpieState?.status?.models) ? magpieState.status.models : []).find(
+              (m) => String(m.id || '') === mid
+            );
+            if (model) void setMagpieNativeRole('orchestrator', model);
+            return;
+          }
+
+          const mpSetExecutorBtn = ev.target && ev.target.closest ? ev.target.closest('[data-mp-set-executor]') : null;
+          if (mpSetExecutorBtn) {
+            const mid = String(mpSetExecutorBtn.getAttribute('data-mp-set-executor') || '').trim();
+            const model = (Array.isArray(magpieState?.status?.models) ? magpieState.status.models : []).find(
+              (m) => String(m.id || '') === mid
+            );
+            if (model) void setMagpieNativeRole('executor', model);
+            return;
+          }
+
+          const mpQueueAct = (attr, fn) => {
+            const btn = ev.target && ev.target.closest ? ev.target.closest('[' + attr + ']') : null;
+            if (!btn) return false;
+            const raw = String(btn.getAttribute(attr) || '');
+            const sep = raw.lastIndexOf(':');
+            if (sep <= 0) return false;
+            const qk = raw.slice(0, sep);
+            const idx = Number(raw.slice(sep + 1));
+            const curQ = Array.isArray(magpieState?.config?.[qk]) ? magpieState.config[qk].slice() : [];
+            if (!Number.isInteger(idx) || idx < 0 || idx >= curQ.length) return true;
+            magpieSaveLocal((cfg) => {
+              cfg[qk] = fn(curQ, idx);
+            });
+            return true;
+          };
+
+          if (mpQueueAct('data-mp-q-up', (q, i) => {
+            if (i > 0) { const t = q[i - 1]; q[i - 1] = q[i]; q[i] = t; }
+            return q;
+          })) return;
+          if (mpQueueAct('data-mp-q-down', (q, i) => {
+            if (i < q.length - 1) { const t = q[i + 1]; q[i + 1] = q[i]; q[i] = t; }
+            return q;
+          })) return;
+          if (mpQueueAct('data-mp-q-del', (q, i) => {
+            q.splice(i, 1);
+            return q;
+          })) return;
         });
 
         listen(pane, 'keydown', (ev) => {
@@ -3968,16 +5535,111 @@
         observer.observe(document.body, { childList: true, subtree: true });
       }
       listen(document, 'click', onDocClick, true);
+      listen(document, 'input', (ev) => {
+        if (disposed || !window.__ag_settings_tab_open) return;
+        const t = ev.target;
+        if (t && t.id === 'ag-s-mp-search') {
+          magpieSearchQuery = String(t.value || '');
+          const catBody = document.getElementById('ag-s-mp-catalog-body');
+          if (catBody) catBody.innerHTML = buildMagpieCatalogListHtml();
+        }
+      }, true);
+      listen(document, 'change', (ev) => {
+        if (disposed || !window.__ag_settings_tab_open) return;
+        const t = ev.target;
+        if (!t) return;
+        if (t.id === 'ag-s-sw-mp-enable') {
+          void callDaemonBinding('__agMagpieAction', { action: 'save', magpie: { enabled: Boolean(t.checked) } }, 10000).then((res) => {
+            if (!disposed && res && res.ok && res.state) {
+              magpieState = res.state;
+              updateMagpieSection(true);
+              void syncFrontendUserStatusFromAgentService();
+            }
+          });
+        } else if (t.id === 'ag-s-mp-cooldown-sec') {
+          const sec = Math.max(15, Math.min(1800, Math.round(Number(t.value || 120))));
+          magpieSaveLocal((cfg) => {
+            cfg.fallbackCooldownSec = sec;
+          }, { rerender: false });
+        } else if (t.id === 'ag-s-sw-mp-fallback-native') {
+          magpieSaveLocal((cfg) => {
+            cfg.fallbackToNative = Boolean(t.checked);
+          });
+        } else if (t.hasAttribute && t.hasAttribute('data-mp-select-model')) {
+          const mid = String(t.getAttribute('data-mp-select-model') || '');
+          const curSel = new Set(Array.isArray(magpieState?.config?.selectedModels) ? magpieState.config.selectedModels : []);
+          if (t.checked) curSel.add(mid);
+          else curSel.delete(mid);
+          const nextSel = Array.from(curSel);
+          magpieSaveLocal((cfg) => {
+            cfg.selectedModels = nextSel;
+          }, { rerender: false, syncPicker: true });
+        } else if (t.hasAttribute && t.hasAttribute('data-mp-default-effort')) {
+          const mid = String(t.getAttribute('data-mp-default-effort') || '');
+          const nextEff = Object.assign({}, magpieState?.config?.defaultEfforts || {});
+          const val = String(t.value || '').trim();
+          if (val) nextEff[mid] = val;
+          else delete nextEff[mid];
+          magpieSaveLocal((cfg) => {
+            cfg.defaultEfforts = nextEff;
+          }, { rerender: false, syncPicker: true });
+        } else if (t.hasAttribute && t.hasAttribute('data-mp-q-effort')) {
+          const raw = String(t.getAttribute('data-mp-q-effort') || '');
+          const sep = raw.lastIndexOf(':');
+          if (sep > 0) {
+            const qk = raw.slice(0, sep);
+            const idx = Number(raw.slice(sep + 1));
+            const curQ = Array.isArray(magpieState?.config?.[qk]) ? magpieState.config[qk].map((x) => Object.assign({}, x)) : [];
+            if (Number.isInteger(idx) && idx >= 0 && idx < curQ.length) {
+              curQ[idx].effort = String(t.value || '').trim();
+              magpieSaveLocal((cfg) => {
+                cfg[qk] = curQ;
+              });
+            }
+          }
+        }
+      }, true);
 
       tryMountInSettingsModal();
+
+      const bootSyncTimers = [];
+      const scheduleOrchBootSync = () => {
+        let done = false;
+        const attempt = () => {
+          if (disposed || done) return;
+          // Bind to the native SettingsContext as early as possible: it is what makes the native
+          // Orchestrator panel and this card the same setting instead of two copies.
+          getNativeSettingsCtx();
+          const res = syncFrontendOrchestratorRoles();
+          if (res && res.ok) {
+            done = true;
+            const { store } = findReactStoreAndAgentService();
+            const cmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+            const hasMagpie = cmc.some(
+              (x) => x && (x.tagTitle === 'Magpie' || String(x.modelId || '').startsWith('ag-mp-'))
+            );
+            if (magpieState?.config?.enabled && !hasMagpie) {
+              void syncFrontendUserStatusFromAgentService();
+            }
+            if (window.__ag_settings_tab_open) updateMagpieSection();
+          }
+        };
+        attempt();
+        for (const delay of [800, 2500, 5000]) {
+          bootSyncTimers.push(setTimeout(attempt, delay));
+        }
+      };
+      scheduleOrchBootSync();
 
       if (Array.isArray(window.__ag_cleanup_fns)) {
         window.__ag_cleanup_fns.push(() => {
           disposed = true;
+          for (const t of bootSyncTimers) clearTimeout(t);
           if (scanTimer) clearTimeout(scanTimer);
           if (statusPollTimer) clearInterval(statusPollTimer);
           if (saveBadgeTimer) clearTimeout(saveBadgeTimer);
           if (hoverSwitchTimer) clearTimeout(hoverSwitchTimer);
+          if (magpiePickerSyncTimer) clearTimeout(magpiePickerSyncTimer);
           if (observer) observer.disconnect();
           if (abortCtrl) {
             try { abortCtrl.abort(); } catch {}
@@ -3999,7 +5661,12 @@
           // so the next bundle seamlessly re-binds in place with zero visual flicker.
           // Full teardown when disabled is handled by 00-head.js (!ENABLED) and mountCodexSettingsUi().
           try { delete window.__ag_on_settings_state; } catch { window.__ag_on_settings_state = null; }
+          try { delete window.__ag_on_magpie_response; } catch { window.__ag_on_magpie_response = null; }
+          try { delete window.__ag_sync_frontend_models; } catch { window.__ag_sync_frontend_models = null; }
+          try { delete window.__ag_sync_orchestrator_roles; } catch { window.__ag_sync_orchestrator_roles = null; }
+          try { delete window.__ag_on_magpie_event; } catch { window.__ag_on_magpie_event = null; }
           try { delete window.__ag_open_settings_tab; } catch { window.__ag_open_settings_tab = null; }
+          try { delete window.__ag_native_settings_ctx; } catch { window.__ag_native_settings_ctx = null; }
         });
       }
     })();

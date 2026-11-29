@@ -47,6 +47,8 @@ const flowSessionsMod = await loadOptionalModule('flow/sessions.mjs');
 const flowProxyMod = await loadOptionalModule('flow/proxy.mjs');
 const flowAsarMod = await loadOptionalModule('flow/asar-patch.mjs');
 const flowPurifyMod = await loadOptionalModule('flow/purify.mjs');
+const flowMagpieMod = await loadOptionalModule('flow/magpie-client.mjs');
+const flowMagpieBridgeMod = await loadOptionalModule('flow/magpie-bridge.mjs');
 
 const parseProto = protoMod?.parseProto || null;
 const parseGenMetadataRow = protoMod?.parseGenMetadataRow || null;
@@ -143,6 +145,67 @@ function openGoogleOAuthUrl(rawUrl) {
 }
 
 const credVault = credVaultMod ? credVaultMod.createCredentialVault() : null;
+const magpieBridge =
+  flowMagpieMod && typeof flowMagpieMod.createMagpieBridge === 'function'
+    ? flowMagpieMod.createMagpieBridge({
+        getConfig: () => bundleCtrl.getState().activeConfig?.magpie || null,
+        getApiKey: () =>
+          credVault && typeof credVault.readMagpieGatewayKey === 'function'
+            ? credVault.readMagpieGatewayKey().key || ''
+            : '',
+        log: (msg) => console.log(msg)
+      })
+    : null;
+
+/**
+ * Periodic liveness probe for cooled-down models.
+ *
+ * A cooldown only records that a model refused once, so without this an execution chain would
+ * keep using a later model until the timer expired even though the preferred one recovered
+ * moments later. Probing turns a cooldown into a temporary degradation that ends as soon as the
+ * model answers again. It only looks at models whose cooldown has already run out, and only at
+ * the head of the configured chain, so it stays cheap.
+ */
+let magpieRecoveryTimer = null;
+const MAGPIE_RECOVERY_INTERVAL_MS = 60_000;
+function syncMagpieRecoveryTimer() {
+  const cfg = bundleCtrl.getState().activeConfig;
+  const shouldRun =
+    Boolean(magpieBridge) &&
+    !cliOpts.runOnce &&
+    !cliOpts.safeMode &&
+    Boolean(cfg?.magpie?.enabled) &&
+    Boolean(cfg?.modules?.flow);
+  if (!shouldRun) {
+    if (magpieRecoveryTimer) {
+      clearInterval(magpieRecoveryTimer);
+      magpieRecoveryTimer = null;
+    }
+    return;
+  }
+  if (magpieRecoveryTimer) return;
+  magpieRecoveryTimer = setInterval(() => {
+    const magpie = flowMagpieMod?.normalizeMagpieConfig
+      ? flowMagpieMod.normalizeMagpieConfig(bundleCtrl.getState().activeConfig?.magpie || {})
+      : bundleCtrl.getState().activeConfig?.magpie || {};
+    const chain = [magpie.executorModel, ...(magpie.executorQueue || []).map((q) => q && q.model)].filter(Boolean);
+    if (chain.length === 0) return;
+    void magpieBridge
+      .recoverCooledModels({ models: chain, limit: 2, probeIntervalMs: MAGPIE_RECOVERY_INTERVAL_MS })
+      .then((res) => {
+        if (res && Array.isArray(res.recovered) && res.recovered.length > 0) {
+          // Surface the change so an open settings pane can drop the stale cooldown badge.
+          if (typeof flowEventSink === 'function') {
+            try {
+              flowEventSink({ type: 'magpie-cooldown-cleared', models: res.recovered });
+            } catch {}
+          }
+        }
+      })
+      .catch(() => {});
+  }, MAGPIE_RECOVERY_INTERVAL_MS);
+  if (typeof magpieRecoveryTimer.unref === 'function') magpieRecoveryTimer.unref();
+}
 const accountsManager =
   accountsMod && credVault && !cliOpts.runOnce
     ? accountsMod.createAccountsManager({
@@ -225,6 +288,12 @@ flowProxyCtrl =
         getConfig: () => bundleCtrl.getState().activeConfig?.flow || {},
         getSystemPrompt: () => bundleCtrl.getState().activeConfig?.customSystemPrompt || null,
         getSubagentRouting: () => ({ enabled: false, allowedModels: [] }),
+        getMagpieConfig: () => bundleCtrl.getState().activeConfig?.magpie || null,
+        getMagpieApiKey: () =>
+          credVault && typeof credVault.readMagpieGatewayKey === 'function'
+            ? credVault.readMagpieGatewayKey().key || ''
+            : '',
+        getMagpieBridge: () => magpieBridge,
         getActiveMainSessions: () => activeMainSessionIds,
         resolveCascadeId: (id) =>
           typeof metricsReader.resolveCascadeId === 'function'
@@ -316,6 +385,7 @@ const flowController =
           const cfg = bundleCtrl.getState().activeConfig;
           const active = Boolean(!cliOpts.safeMode && !cliOpts.runOnce && cfg.enabled && cfg.modules?.flow);
           if (!active) warnRelayDisabledWithPatchedAsar(cfg);
+          syncMagpieRecoveryTimer();
           if (flowProxyCtrl) return await flowProxyCtrl.syncState({ enabled: active });
           return { running: false, port: cfg.flow?.port || 18100, error: '' };
         },
@@ -387,6 +457,127 @@ const flowController =
             port: cfg.flow?.port || 18100,
             backupDir: flowBackupDir
           });
+        },
+        getMagpieState: () => {
+          const rawCfg = bundleCtrl.getState().activeConfig?.magpie || {};
+          const config = flowMagpieMod?.normalizeMagpieConfig ? flowMagpieMod.normalizeMagpieConfig(rawCfg) : rawCfg;
+          const status = magpieBridge
+            ? magpieBridge.getStatus()
+            : {
+                reachable: false,
+                baseUrl: '',
+                version: '',
+                error: '',
+                modelCount: 0,
+                models: [],
+                injectedModelCount: 0,
+                injectedVariantCount: 0,
+                slotCount: 0,
+                cooldowns: {}
+              };
+          const keyInfo =
+            credVault && typeof credVault.readMagpieGatewayKey === 'function'
+              ? credVault.readMagpieGatewayKey()
+              : { exists: false, key: '' };
+          const rawKey = String(keyInfo.key || '');
+          const gatewayKeyMask = rawKey
+            ? rawKey.length <= 8
+              ? `${rawKey.slice(0, 2)}***`
+              : `${rawKey.slice(0, 4)}...${rawKey.slice(-4)}`
+            : '';
+          return {
+            config,
+            status: {
+              ...status,
+              hasGatewayKey: Boolean(keyInfo.exists && rawKey),
+              gatewayKeyMask
+            }
+          };
+        },
+        probeMagpie: async ({ force = true } = {}) => {
+          if (magpieBridge) {
+            await magpieBridge.probe({ force });
+          }
+          return { ok: true, state: flowController.getMagpieState() };
+        },
+        saveMagpieConfig: async (patch = {}) => {
+          if (!flowMagpieMod) return { ok: false, error: 'magpie-client module unavailable' };
+          if (credVault) {
+            if (patch.clearGatewayKey && typeof credVault.deleteMagpieGatewayKey === 'function') {
+              credVault.deleteMagpieGatewayKey();
+            } else if (
+              typeof patch.gatewayKey === 'string' &&
+              patch.gatewayKey.trim() &&
+              typeof credVault.writeMagpieGatewayKey === 'function'
+            ) {
+              credVault.writeMagpieGatewayKey(patch.gatewayKey.trim());
+            }
+          }
+          const cleanPatch = flowMagpieMod.sanitizeMagpiePatch(patch);
+          if (Object.keys(cleanPatch).length > 0) {
+            const upd = bundleCtrl.updateUserConfig({ magpie: cleanPatch });
+            if (!upd.ok) return { ok: false, error: upd.error || 'save_failed' };
+          }
+          syncMagpieRecoveryTimer();
+          const needReprobe = Boolean(
+            patch.baseUrl !== undefined ||
+              (typeof patch.gatewayKey === 'string' && patch.gatewayKey.trim()) ||
+              patch.clearGatewayKey ||
+              (magpieBridge && magpieBridge.getCachedModels().length === 0)
+          );
+          if (magpieBridge) {
+            if (needReprobe) {
+              await magpieBridge.probe({ force: true });
+            } else {
+              magpieBridge.getCatalogIndex();
+            }
+          }
+          // Which edits change the conversation model picker. Queue edits and the orchestrator
+          // model do not: the picker never lists them, so refreshing the native model list on
+          // every "add to queue" click was a multi-second round trip that made the panel feel
+          // frozen. injectIntoModelPicker is gone — enabling the gateway implies injection.
+          const affectsPicker = Boolean(
+            cleanPatch.enabled !== undefined ||
+              cleanPatch.syncMode !== undefined ||
+              cleanPatch.selectedModels !== undefined ||
+              cleanPatch.defaultEfforts !== undefined
+          );
+          if (affectsPicker && lsClient && typeof lsClient.refreshAvailableModels === 'function') {
+            // Detached: the save is authoritative and the picker catches up. Blocking the
+            // response on a language-server round trip is what made the panel feel slow.
+            void lsClient.refreshAvailableModels().catch(() => {});
+          }
+          return { ok: true, pickerRefreshed: affectsPicker, state: flowController.getMagpieState() };
+        },
+        testMagpieModel: async ({ model = '', effort = '' } = {}) => {
+          if (!flowMagpieBridgeMod || !magpieBridge) {
+            return { ok: false, error: 'magpie-bridge module unavailable' };
+          }
+          const cleanModel = String(model || '').trim();
+          if (!cleanModel) return { ok: false, error: 'model_required' };
+          const keyInfo =
+            credVault && typeof credVault.readMagpieGatewayKey === 'function'
+              ? credVault.readMagpieGatewayKey()
+              : { key: '' };
+          return await flowMagpieBridgeMod.testMagpieModel({
+            baseUrl: magpieBridge.getEffectiveBaseUrl(),
+            apiKey: keyInfo.key || flowMagpieMod?.MAGPIE_DEFAULT_AGENT_KEY || 'magpie-antigravity',
+            model: cleanModel,
+            effort: String(effort || '').trim()
+          });
+        },
+        clearMagpieCooldowns: () => {
+          if (magpieBridge && typeof magpieBridge.clearCooldowns === 'function') {
+            magpieBridge.clearCooldowns();
+          }
+          return { ok: true, state: flowController.getMagpieState() };
+        },
+        refreshNativeModelPicker: async () => {
+          if (!lsClient || typeof lsClient.refreshAvailableModels !== 'function') {
+            return { ok: false, error: 'ls_client_unavailable' };
+          }
+          const r = await lsClient.refreshAvailableModels();
+          return { ok: Boolean(r?.ok), status: r?.status || 0, error: r?.error || '' };
         }
       }
     : null;
@@ -476,7 +667,10 @@ export async function startDaemon() {
     }
   });
   if (cliOpts.runOnce && promptSuggester && typeof promptSuggester.stop === 'function') {
-    process.on('exit', () => promptSuggester.stop({ terminateAll: true }));
+    process.on('exit', () => {
+    promptSuggester.stop({ terminateAll: true });
+    if (magpieRecoveryTimer) clearInterval(magpieRecoveryTimer);
+  });
   }
   trimDaemonLogsIfNeeded(cliOpts.runOnce);
   bundleCtrl.rebuildBundleIfNeeded();
@@ -485,6 +679,10 @@ export async function startDaemon() {
   console.log(
     `[Antigravity Codex Daemon] Started (${cachedPatchVersion}) | preset=${activeConfig.preset} | channel=${activeConfig.channel} | sqlite=${Boolean(DatabaseSync)} | safeMode=${cliOpts.safeMode}`
   );
+  if (!cliOpts.runOnce && magpieBridge && activeConfig.magpie?.enabled) {
+    void magpieBridge.probe({ force: false }).catch(() => {});
+    syncMagpieRecoveryTimer();
+  }
 
   await cdpManager.sync();
   if (cliOpts.runOnce) {

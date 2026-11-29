@@ -1,7 +1,6 @@
 /**
  * core/daemon/sqlite-metrics.mjs — Incremental Conversation DB Reader (node:sqlite)
  */
-import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -11,8 +10,6 @@ import {
   extractUserStepSig,
   extractStep17Message,
   extractProtoLeafStrings,
-  extractStepTimingMs,
-  parseStepToolSummary,
   isCancelText
 } from './protobuf.mjs';
 import { readRecentLsRetryInfo } from './ls-log.mjs';
@@ -301,19 +298,6 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
 
       const turnStat = db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 15 AND idx > ?').get(lastUserStepIdx);
       const rawTurnSteps = turnStat?.cnt ?? 0;
-
-      const turnToolRows =
-        lastUserStepIdx >= 0
-          ? db
-              .prepare(
-                'SELECT idx, step_type, status, metadata FROM steps WHERE idx > ? AND step_type NOT IN (14, 15, 17, 23) ORDER BY idx DESC LIMIT 8'
-              )
-              .all(lastUserStepIdx)
-          : [];
-      const turnToolCountRow =
-        lastUserStepIdx >= 0
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE idx > ? AND step_type NOT IN (14, 15, 17, 23)').get(lastUserStepIdx)
-          : null;
 
       let inc = incrementalMetricsMap.get(dbPath);
       if (
@@ -699,61 +683,6 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
 
       const multiModels = buildModelContexts(valid, checkpointCount);
 
-      let overviewProgress = null;
-      try {
-        const turnUserTiming = lastUserMetaRow ? extractStepTimingMs(lastUserMetaRow.metadata) : { createdMs: 0, startedMs: 0, completedMs: 0 };
-        const turnStartMs = turnUserTiming.startedMs || turnUserTiming.createdMs || 0;
-        const recentActivity = [];
-        for (let i = turnToolRows.length - 1; i >= 0; i--) {
-          const item = parseStepToolSummary(turnToolRows[i]);
-          if (item) recentActivity.push(item);
-        }
-        const tailActivity = recentActivity.slice(-4);
-        const turnToolCount = turnToolCountRow?.cnt ?? toolCount;
-        const runningStep = tailActivity.find((a) => a.status === 'running') || null;
-        const phase = statusLevel === 'error'
-          ? 'error'
-          : pendingRetrying
-          ? 'retrying'
-          : compactingNow
-          ? 'compacting'
-          : runningStep
-          ? 'tool'
-          : generatingPending
-          ? 'thinking'
-          : 'complete';
-        const turnEndMs = generatingPending || pendingRetrying ? Date.now() : (lastReqTsMs || Date.now());
-        const elapsedMs = turnStartMs > 0 && turnEndMs >= turnStartMs ? turnEndMs - turnStartMs : Math.round((last.totDur || 0) * 1000);
-        let tasks = [];
-        try {
-          const taskMdPath = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', cascadeId, 'task.md');
-          if (fs.existsSync(taskMdPath)) {
-            const rawTask = fs.readFileSync(taskMdPath, 'utf8');
-            const matched = rawTask
-              .split('\n')
-              .map((line) => line.match(/^(\s*)[-*+]\s+\[([ xX/\-])\]\s+(.+)/))
-              .filter(Boolean)
-              .map((m) => ({
-                depth: m[1].length,
-                status: /x/i.test(m[2]) ? 'complete' : /[/\-]/.test(m[2]) ? 'running' : 'pending',
-                title: m[3].replace(/\*\*|`/g, '').trim()
-              }));
-            tasks = matched.filter((t, idx) => !matched[idx + 1] || matched[idx + 1].depth <= t.depth).slice(0, 12);
-          }
-        } catch {}
-        overviewProgress = {
-          conversationId: cascadeId,
-          status: phase === 'error' ? 'error' : (generatingPending || pendingRetrying || runningStep) ? 'running' : 'complete',
-          phase,
-          phaseDetail: runningStep?.toolName || (pendingRetrying ? pendingRetryReason : '') || (last.modelName || ''),
-          retryCount: pendingRetryCount,
-          toolCount: turnToolCount,
-          elapsedMs,
-          recentActivity: tailActivity,
-          tasks
-        };
-      } catch {}
-
       const tooltipHtml = buildMetricsTooltipHtml({
         genIdx: last.idx + 1,
         streamTps,
@@ -859,7 +788,6 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           lastErrorMsg,
           statusLevel,
           statusDotHtml,
-          overviewProgress,
           stepCacheRate: lastCacheRate + '%',
           sessionCacheRate: sessionCacheRate + '%'
         }

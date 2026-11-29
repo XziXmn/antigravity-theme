@@ -284,13 +284,12 @@ test('sanitizeConfigPatch validates Codex UI preference fields and excludes Powe
   const patch = sanitizeConfigPatch({}, {
     compactTypography: true,
     topbarUsageMetric: 'todayTokens',
-    overviewQuota: true,
-    overviewProgress: true
+    overviewQuota: true
   });
   assert.equal(patch.compactTypography, true);
   assert.equal(patch.topbarUsageMetric, 'todayTokens');
   assert.equal(patch.overviewQuota, true);
-  assert.equal(patch.overviewProgress, true);
+  assert.equal('overviewProgress' in patch, false);
 
   const fallback = sanitizeConfigPatch({ topbarUsageMetric: 'quota' }, {
     topbarUsageMetric: 'not-a-metric'

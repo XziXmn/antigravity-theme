@@ -477,12 +477,23 @@ test('Multi-variant Chinese locales (zh-CN/zh-SG/zh-TW), greetings, file verbs, 
   // 2. syncAgentLanguageRule creates & removes managed rule file cleanly with required always_on YAML frontmatter
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-rule-test-'));
   try {
+    assert.equal(AI_LANG_RULE_FILENAME, 'chinese-thinking-and-reply.md');
+    const fakeRulesDir = path.join(fakeHome, '.gemini', 'config', 'rules');
+    fs.mkdirSync(fakeRulesDir, { recursive: true });
+    const legacyRulePath = path.join(fakeRulesDir, '99_antigravity_codex_lang.md');
+    fs.writeFileSync(legacyRulePath, '---\ntrigger: always_on\n---\nlegacy copy\n', 'utf8');
+
     const written = syncAgentLanguageRule('zh-SG', true, { customHome: fakeHome });
     assert.ok(written.endsWith(AI_LANG_RULE_FILENAME));
+    assert.equal(fs.existsSync(legacyRulePath), false);
     const body = fs.readFileSync(written, 'utf8');
     assert.match(body, /^---\r?\ntrigger:\s*always_on\r?\n/);
     assert.match(body, /zh-SG/);
     assert.match(body, /Agent/);
+    assert.match(body, /Thinking/);
+    assert.match(body, /update_steps/);
+    assert.match(body, /update_focus/);
+    assert.match(body, /工具步骤摘要/);
 
     const removed = syncAgentLanguageRule('zh-SG', false, { customHome: fakeHome });
     assert.equal(removed, '');
