@@ -1489,7 +1489,16 @@
        * enum in `modelOrAlias.choice.value`, which is exactly what the native preference stores.
        */
       function readNativeModelCatalogue() {
-        const out = { variants: [], grouped: {}, orchRoleSet: new Set(), execRoleSet: new Set() };
+        const out = {
+          variants: [],
+          grouped: {},
+          orchRoleSet: new Set(),
+          execRoleSet: new Set(),
+          // Declaration order matters: native `cX` walks this list and takes the first family that
+          // has variants, so we must preserve order (a Set alone cannot).
+          orchRoleList: [],
+          execRoleList: []
+        };
         try {
           const found = findReactStoreAndAgentService();
           const store = found.store || window.__ag_orch_roles_store || null;
@@ -1522,11 +1531,17 @@
               const execList = parsed && typeof parsed === 'object' ? parsed.executors : null;
               for (const k of Array.isArray(orchList) ? orchList : []) {
                 const key = String(k || '').trim();
-                if (key) out.orchRoleSet.add(key);
+                if (key && !out.orchRoleSet.has(key)) {
+                  out.orchRoleSet.add(key);
+                  out.orchRoleList.push(key);
+                }
               }
               for (const k of Array.isArray(execList) ? execList : []) {
                 const key = String(k || '').trim();
-                if (key) out.execRoleSet.add(key);
+                if (key && !out.execRoleSet.has(key)) {
+                  out.execRoleSet.add(key);
+                  out.execRoleList.push(key);
+                }
               }
             } catch {}
           }
@@ -1545,6 +1560,64 @@
           }
         }
         return best || mid.replace(/-(low|medium|high|xhigh|max|none|ultra|minimal)$/, '');
+      }
+
+      // Effort ordering mirrors the native `l9b` table in main.js.
+      const NATIVE_ROLE_EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
+      const NATIVE_ROLE_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;
+
+      /**
+       * Mirrors native `X8b`: an explicit `defaultThinkingSuffix` wins; when it is empty (which is
+       * the case for every native Gemini/Claude family) native prefers `medium` and only then the
+       * first variant. Falling back straight to the first variant made every native family read
+       * "Low" while the native panel said "High"/"Medium".
+       */
+      function pickNativeFamilyDefaultEffort(efforts, modelIds, defaultSuffix) {
+        const list = Array.isArray(efforts) ? efforts : [];
+        if (list.length === 0) return null;
+        const ids = Array.isArray(modelIds) ? modelIds : [];
+        const suffix = String(defaultSuffix || '').trim();
+        if (suffix) {
+          const idx = ids.findIndex((id) => String(id || '').endsWith('-' + suffix));
+          return idx >= 0 ? list[idx] : list[0];
+        }
+        const medIdx = ids.findIndex((id) => String(id || '').endsWith('-medium'));
+        return medIdx >= 0 ? list[medIdx] : list[0];
+      }
+
+      /**
+       * Mirrors native `cX` + `fX`: with no stored preference the native panel walks the
+       * `orchestrator-model-roles` declaration order and takes the first family it can render,
+       * preferring the `high` variant and otherwise the highest supported effort. That is why the
+       * native panel defaults to "Gemini 4 Neon High" rather than the first variant of the list.
+       */
+      function resolveNativeRoleDefaultEnum(role, cat, families) {
+        const roleList = role === 'executor' ? cat.execRoleList : cat.orchRoleList;
+        if (!Array.isArray(roleList) || roleList.length === 0) return '';
+        const effortOf = (modelId) => {
+          const m = NATIVE_ROLE_EFFORT_SUFFIX_RE.exec(String(modelId || ''));
+          return m ? m[1] : '';
+        };
+        for (const roleKey of roleList) {
+          const matches = cat.variants.filter(
+            (v) =>
+              v &&
+              String(v.modelId || '').replace(NATIVE_ROLE_EFFORT_SUFFIX_RE, '') === roleKey &&
+              familyHasModelId(families, 'enum:' + v.enumVal)
+          );
+          if (matches.length === 0) continue;
+          const high = matches.find((v) => effortOf(v.modelId) === 'high');
+          const picked =
+            high ||
+            matches.reduce((best, cur) =>
+              NATIVE_ROLE_EFFORT_RANK.indexOf(effortOf(cur.modelId)) >
+              NATIVE_ROLE_EFFORT_RANK.indexOf(effortOf(best.modelId))
+                ? cur
+                : best
+            );
+          if (picked && picked.enumVal > 0) return 'enum:' + picked.enumVal;
+        }
+        return '';
       }
 
       function buildNativeRolePickerFamilies(role) {
@@ -1609,10 +1682,7 @@
               if (!label) label = (v.label.match(/\(([^)]*)\)\s*$/) || [, ''])[1] || v.label;
               return { id: 'enum:' + v.enumVal, label };
             });
-            const defEffort = efforts.find((ef) => {
-              const v = ranked[efforts.indexOf(ef)];
-              return defaultSuffix && v.modelId.endsWith('-' + defaultSuffix);
-            });
+            const defEffort = pickNativeFamilyDefaultEffort(efforts, ranked.map((v) => v.modelId), defaultSuffix);
             built.push({
               key: famKey,
               name: displayName,
@@ -1622,12 +1692,8 @@
           }
         }
 
-        // Magpie families first: the injected models are the ones this panel exists for.
-        built.sort((a, b) => {
-          const am = a.key.startsWith('ag-mp-') ? 0 : 1;
-          const bm = b.key.startsWith('ag-mp-') ? 0 : 1;
-          return am - bm;
-        });
+        // Keep `clientModelConfigs` order exactly as the native menu does (native families first,
+        // injected ag-mp-* families after them). Reordering here made the two dropdowns disagree.
         return built;
       }
 
@@ -1687,8 +1753,15 @@
         const prefVal = Number(getNativeOrchPref(prefKey)) || 0;
         // A stored preference always wins, even when the role menu would not re-offer it: showing a
         // different model here would claim a setting the native panel does not actually hold.
-        if (prefVal > 0) return 'enum:' + prefVal;
+        if (prefVal > 0 && (families.length === 0 || familyHasModelId(families, 'enum:' + prefVal))) {
+          return 'enum:' + prefVal;
+        }
         if (families.length === 0) return '';
+
+        // No preference yet: native walks `orchestrator-model-roles` in declaration order and picks
+        // the first renderable family, preferring its `high` variant (cX + fX).
+        const roleDefault = resolveNativeRoleDefaultEnum(role, readNativeModelCatalogue(), families);
+        if (roleDefault) return roleDefault;
 
         const defaultInfo = nativeRoleDefaultInfo(role);
         if (defaultInfo) {
@@ -1817,7 +1890,7 @@
                 return { id: 'native:' + v.modelId, label };
               });
               const defSuffix = String(grp?.defaultThinkingSuffix || '');
-              const defEffort = efforts.find((ef) => defSuffix && String(ef.id).endsWith('-' + defSuffix));
+              const defEffort = pickNativeFamilyDefaultEffort(efforts, list.map((v) => String(v.modelId || '')), defSuffix);
               nativeFamilies.push({
                 key: 'native:' + famKey,
                 name: displayName,

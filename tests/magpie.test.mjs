@@ -1585,9 +1585,15 @@ test('settings UI mirrors native Orchestrator settings through two-level popover
   assert.ok(uiSrc.includes('sameCfg'));
   assert.ok(uiSrc.includes('scheduleMagpiePickerSync'));
 
-  // Magpie families must be listed before native ones in the mirrored picker.
+  // The mirrored picker must keep clientModelConfigs order (native families first, ag-mp-* after)
+  // so it reads identically to the native Orchestrator submenu.
   const fnIdx = uiSrc.indexOf('function buildNativeRolePickerFamilies(');
   assert.ok(fnIdx > 0);
-  const sortIdx = uiSrc.indexOf("a.key.startsWith('ag-mp-')", fnIdx);
-  assert.ok(sortIdx > fnIdx, 'Magpie families must be sorted ahead of native families');
+  const fnEnd = uiSrc.indexOf('\n      /** True when a picker id', fnIdx);
+  assert.ok(fnEnd > fnIdx);
+  const fnBody = uiSrc.slice(fnIdx, fnEnd);
+  assert.ok(
+    !fnBody.includes('built.sort('),
+    'buildNativeRolePickerFamilies must not reorder ag-mp-* families ahead of native ones'
+  );
 });

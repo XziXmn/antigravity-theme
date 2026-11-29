@@ -1004,3 +1004,111 @@ test('Settings modal HTML structure: every tab panel is a direct sibling of .ag-
   const fileCloses = (settingsSrc.match(/<\/div>/g) || []).length;
   assert.equal(fileOpens, fileCloses, '75-settings-ui.js must keep balanced <div>/</div> counts');
 });
+
+/**
+ * Pulls a top-level `function name(...) { ... }` body out of the runtime bundle so the pure
+ * helpers can be executed for real instead of being grepped for magic strings.
+ */
+function extractFunctionBody(source, name) {
+  const start = source.indexOf('function ' + name + '(');
+  assert.ok(start >= 0, `must define ${name}()`);
+  let depth = 0;
+  let seenBrace = false;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') {
+      depth += 1;
+      seenBrace = true;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (seenBrace && depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  assert.fail(`unterminated body for ${name}()`);
+}
+
+test('Orchestrator picker mirrors native X8b / cX defaults (medium fallback, high-preferred role default)', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  assert.match(settingsSrc, /const NATIVE_ROLE_EFFORT_RANK = \['low', 'medium', 'high', 'xhigh', 'max'\]/);
+
+  const sandbox = {
+    NATIVE_ROLE_EFFORT_RANK: ['low', 'medium', 'high', 'xhigh', 'max'],
+    NATIVE_ROLE_EFFORT_SUFFIX_RE: /-(low|medium|high|xhigh|max)$/
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      extractFunctionBody(settingsSrc, 'familyHasModelId'),
+      extractFunctionBody(settingsSrc, 'pickNativeFamilyDefaultEffort'),
+      extractFunctionBody(settingsSrc, 'resolveNativeRoleDefaultEnum'),
+      'this.pick = pickNativeFamilyDefaultEffort;',
+      'this.resolve = resolveNativeRoleDefaultEnum;'
+    ].join('\n'),
+    sandbox
+  );
+
+  // Real catalogue values: every native family ships an EMPTY defaultThinkingSuffix, and the
+  // variants are ordered low -> medium -> high -> xhigh. Native X8b therefore defaults to Medium.
+  const neonEfforts = [
+    { id: 'enum:1534', label: 'Low' },
+    { id: 'enum:1533', label: 'Medium' },
+    { id: 'enum:1532', label: 'High' },
+    { id: 'enum:1535', label: 'Extra High' }
+  ];
+  const neonIds = ['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'];
+
+  assert.equal(sandbox.pick(neonEfforts, neonIds, '').label, 'Medium', 'empty suffix must fall back to medium');
+  assert.equal(sandbox.pick(neonEfforts, neonIds, 'xhigh').label, 'Extra High', 'explicit suffix wins');
+  assert.equal(sandbox.pick([{ id: 'a', label: 'Only' }], ['no-suffix'], '').label, 'Only', 'single variant falls back to first');
+
+  const families = [
+    { key: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: neonEfforts },
+    {
+      key: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      efforts: [
+        { id: 'enum:1527', label: 'Low' },
+        { id: 'enum:1526', label: 'Medium' },
+        { id: 'enum:1525', label: 'High' },
+        { id: 'enum:1528', label: 'Extra High' }
+      ]
+    }
+  ];
+  const catalogue = {
+    variants: [
+      { modelId: 'gemini-4-neon-low', enumVal: 1534 },
+      { modelId: 'gemini-4-neon-medium', enumVal: 1533 },
+      { modelId: 'gemini-4-neon-high', enumVal: 1532 },
+      { modelId: 'gemini-4-neon-xhigh', enumVal: 1535 },
+      { modelId: 'gemini-4-hydrogen-low', enumVal: 1527 },
+      { modelId: 'gemini-4-hydrogen-medium', enumVal: 1526 },
+      { modelId: 'gemini-4-hydrogen-high', enumVal: 1525 },
+      { modelId: 'gemini-4-hydrogen-xhigh', enumVal: 1528 }
+    ],
+    orchRoleList: ['gemini-4-neon'],
+    execRoleList: ['gemini-4-hydrogen']
+  };
+
+  // Native cX prefers the `high` variant, so an unset preference shows Neon High — not Neon Low.
+  assert.equal(sandbox.resolve('orchestrator', catalogue, families), 'enum:1532');
+  assert.equal(sandbox.resolve('executor', catalogue, families), 'enum:1525');
+  assert.equal(sandbox.resolve('orchestrator', { ...catalogue, orchRoleList: [] }, families), '');
+  assert.equal(
+    sandbox.resolve(
+      'orchestrator',
+      { variants: [{ modelId: 'unlisted-high', enumVal: 9 }], orchRoleList: ['unlisted'], execRoleList: [] },
+      families
+    ),
+    '',
+    'families outside the renderable role list must be skipped'
+  );
+
+  // The picker list must keep clientModelConfigs order, and the stored-preference path must not
+  // claim a model the role menu cannot render.
+  assert.equal(
+    /built\.sort\(/.test(settingsSrc),
+    false,
+    'buildNativeRolePickerFamilies must not reorder native families behind ag-mp-* ones'
+  );
+  assert.match(settingsSrc, /prefVal > 0 && \(families\.length === 0 \|\| familyHasModelId\(families, 'enum:' \+ prefVal\)\)/);
+});
