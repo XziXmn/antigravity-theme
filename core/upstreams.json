@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-27T02:52:11.277Z",
+  "updatedAt": "2026-11-29T04:32:26.461Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -9,10 +9,11 @@
       "url": "https://github.com/nkjDSLcvanv/antigravity-codex-theme",
       "branch": "main",
       "license": "MIT",
-      "commit": "8c5a353f322e442a60b09d343ad3d9add4b216d4",
-      "shortCommit": "8c5a353",
-      "commitDate": "2026-11-25",
-      "cherryPickedFrom": "58a34cb (v1.4.2 self-update lock/logging + i18n branch/project pill guard)"
+      "commit": "68d2fa7",
+      "shortCommit": "68d2fa7",
+      "commitDate": "2026-11-28",
+      "forkRelationship": "initial-fork-then-independent",
+      "syncedUpTo": "v1.4.4 (68d2fa7) — final selective sync; repository evolves independently from here"
     },
     "langpack": {
       "id": "antigravity-langpack",
@@ -26,10 +27,10 @@
         "zh-SG": "dict/base.zh-SG.json",
         "zh-TW": "dict/base.zh-TW.json"
       },
-      "commit": "2d9db95e7c1c5a917c97af723f92501e700305b5",
-      "shortCommit": "2d9db95",
-      "commitDate": "2026-11-26",
-      "commitSubject": "feat: release v1.8.0 with 2,865-entry 3-channel sweep, IDE protocol wakeup fix & event-scoped context menus"
+      "commit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
+      "shortCommit": "344230d",
+      "commitDate": "2026-11-28",
+      "commitSubject": "chore(release): v1.8.3 (keep incremental staging headroom in ru coverage test)"
     },
     "zhLauncher": {
       "id": "antigravity-zh-launcher",
@@ -42,10 +43,10 @@
         "zh-CN": "locales/zh-CN.json",
         "zh-TW": "locales/zh-TW.json"
       },
-      "commit": "dc9cac9dcfdd08bf34957ce952a15bac443245c4",
-      "shortCommit": "dc9cac9",
-      "commitDate": "2026-11-25",
-      "commitSubject": "fix(cdp): re-inject after same-URL reload and redirect Windows app logs"
+      "commit": "0d1419b2c3e3c1b3a0a2987cf23b1cd5c15e339e",
+      "shortCommit": "0d1419b",
+      "commitDate": "2026-11-28",
+      "commitSubject": "fix(overlay): support 2.36 upstream anchors, harden overlay guard, and expand 9-locale keys"
     },
     "chuanban": {
       "id": "chuanban-antigravity-theme-patch",
@@ -54,10 +55,10 @@
       "url": "https://github.com/Anarcadia/chuanban-antigravity-theme-patch",
       "branch": "main",
       "license": "MIT",
-      "commit": "e52ca77a371d68fdf23eb31bc8a2278dda42eb5e",
-      "shortCommit": "e52ca77",
-      "commitDate": "2026-11-26",
-      "commitSubject": "release: v6.0.5 — WSL2 UNC deadlock fix (#49), native preset state closure (#48) & model Leaving Soon i18n (#47)"
+      "commit": "01568322ff6281e680e230bf83cf15f163b54253",
+      "shortCommit": "0156832",
+      "commitDate": "2026-11-29",
+      "commitSubject": "release: v6.1.2 (Blink hash-bucket CSS optimizer, 6-sheet lazy partitioning & perfShield)"
     },
     "contextViewer": {
       "id": "antigravity-context-viewer",
@@ -65,10 +66,7 @@
       "repo": "elviscjn-cjn/antigravity-context-viewer",
       "url": "https://github.com/elviscjn-cjn/antigravity-context-viewer",
       "branch": "main",
-      "license": "MIT",
-      "commit": "c057717000000000000000000000000000000000",
-      "shortCommit": "c057717",
-      "commitDate": "2026-11-25"
+      "license": "MIT"
     },
     "agyPowertools": {
       "id": "agy-powertools",
@@ -76,28 +74,48 @@
       "repo": "WhiteBr1ck/agy-powertools",
       "url": "https://github.com/WhiteBr1ck/agy-powertools",
       "branch": "main",
-      "license": "MIT",
-      "commit": "e785013000000000000000000000000000000000",
-      "shortCommit": "e785013",
-      "commitDate": "2026-11-27",
-      "commitSubject": "fix: proxy HTTPS tunnel agent (#90), Windows IME flicker (#89), and add settings export/import (#88) (v2.16.10)"
+      "license": "MIT"
+    },
+    "magpie": {
+      "id": "magpie",
+      "role": "external-model-gateway-protocol",
+      "repo": "yetone/magpie",
+      "url": "https://github.com/yetone/magpie",
+      "branch": "main",
+      "license": "MIT"
+    },
+    "sub2api": {
+      "id": "sub2api",
+      "role": "tool-schema-normalization-reference",
+      "repo": "Wei-Shaw/sub2api",
+      "url": "https://github.com/Wei-Shaw/sub2api",
+      "branch": "main",
+      "license": "MIT"
+    },
+    "newApi": {
+      "id": "new-api",
+      "role": "tool-schema-normalization-reference",
+      "repo": "Calcium-Ion/new-api",
+      "url": "https://github.com/Calcium-Ion/new-api",
+      "branch": "main",
+      "license": "MIT"
     }
   },
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3045,
-      "sha256": "46b861f6334b4b0907abaefcf9d795d6fef70062d066603dc31411b59433e3fc"
+      "entries": 3078,
+      "sha256": "7869a9ff8a9c33de758550dc693c5ef7b50b65ff6d2551e7f7f8ea39864650cc"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3028,
-      "sha256": "6387eb92ed0c49f9a02362c05d7294bd116676a11cb8a42aefae01bacc9810ae"
+      "entries": 3060,
+      "sha256": "d516a23aebfde377b80ce148524a1ebfbcdc4ca8ecad57e59588715871361ed0"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3045,
-      "sha256": "3c4aaf53dc7a6a758817f56e0cff7d11b6b5b87fd07a937817887f374392c8c3"
+      "entries": 3078,
+      "sha256": "0d11be9d67fa2a326e61137c1a2b1f1f689e6d0ebb2fbc0886aedfba3693a19d"
     }
   }
 }

@@ -1,6 +1,6 @@
 ---
 name: antigravity-codex-theme
-description: Deploy, selectively install, relaunch with CDP opt-in (Antigravity 2.33.0+), diagnose, configure, or troubleshoot antigravity-codex-theme (Codex pure-white/charcoal-dark theme, Chinese UI localization, 4-state session status indicator, expandable L1/L2 usage panels, and per-turn footer stats) on macOS, Windows, and Linux.
+description: Deploy, selectively install, relaunch with CDP opt-in (Antigravity 2.33.0+), diagnose, configure, or troubleshoot antigravity-codex-theme — a Google Antigravity enhancement suite with Codex pure-white/charcoal-dark themes, hybrid 5h/7-day quota forecasting and a unified usage dashboard, a multi-account credential vault, a local Flow sliding-window compaction proxy, a Magpie external-model gateway with Orchestrator/fallback routing, multi-variant Chinese UI localization (zh-CN / zh-SG / zh-TW / en), a 4-state session status indicator, expandable L1/L2 usage panels, and per-turn footer stats — on macOS, Windows, and Linux.
 ---
 
 # Agent Operations Guide: antigravity-codex-theme
@@ -9,8 +9,8 @@ Follow this guide when a user asks you to install, selectively install specific 
 
 > **Platform & Node.js Alignment**:
 > - Minimum Node.js version: **`>= 22.13.0`** (aligned with `package.json`, required for built-in `node:sqlite`).
-> - Supported Antigravity versions: **`2.30.x` – `2.35.1+`** (includes single-icon M1/M2 `--remote-debugging-port=0` opt-in relaunch for `2.33.0+`).
-> - Real-device verified platforms: **macOS, Windows, and Linux desktops** with Antigravity **`2.31.0` / `2.32.1` / `2.33.0` / `2.34.0` / `2.35.1`** (covering macOS `LaunchAgent`, Windows `schtasks` + `.lnk`, and Linux `systemd --user` + `.desktop`), plus GitHub Actions CI (`ubuntu-latest`) for syntax checks and unit tests.
+> - Supported Antigravity versions: **`2.30.x` – `2.36.x`** (includes single-icon M1/M2 `--remote-debugging-port=0` opt-in relaunch for `2.33.0+`, and `data-model-label` / tab-separated `agy models` parsing for `2.36.0+`).
+> - Real-device verified platforms: **macOS, Windows, and Linux desktops** with Antigravity **`2.31.0` / `2.32.1` / `2.33.0` / `2.34.0` / `2.35.1` / `2.36.0`** (covering macOS `LaunchAgent`, Windows `schtasks` + `.lnk`, and Linux `systemd --user` + `.desktop`), plus GitHub Actions CI (`ubuntu-latest`) for syntax checks and unit tests.
 
 ## 1. Key Paths & Service Identifiers
 
@@ -31,17 +31,18 @@ Users can install all features or only the modules they request:
 | Feature ID | Config Keys | Purpose |
 | :--- | :--- | :--- |
 | `theme` | `modules.theme` | Codex pure-white light & charcoal-dark themes (`00-base.css`, `10-light-codex.css`, `20-dark-codex.css`, `20-theme-sync.js`, including Swarm iframe sync) |
-| `i18n` | `modules.i18n` | 1,900+ Chinese UI localization entries (`core/i18n.json`, `60-i18n-engine.js`, preserving English model names & reasoning effort labels) |
+| `i18n` | `modules.i18n` | 3,000+ Chinese UI localization entries across `zh-CN` / `zh-SG` / `zh-TW` (`core/i18n.json`, `core/i18n/*.json`, `60-i18n-engine.js`, preserving English model names & reasoning effort labels, with branch/project/code mistranslation guards and localized Electron context menus) |
 | `metrics` | `modules.metrics`, `modules.sshRemote` | 4-state session status indicator (`会话状态`), L1/L2 expandable usage panels, and per-turn footer stats (main conversation, Side Question pane, and opt-in in-memory SSH Remote telemetry via `sshHosts`) |
 | `fixes` | `modules.deadlockHealer`, `modules.zoomShortcuts` | Settings modal router deadlock fix & `Cmd/Ctrl + -/=/0` zoom shortcuts (`10-guards.js`) |
+| `flow` | `modules.flow` | Local Flow relay: per-conversation mode picker, sliding-window compaction takeover, output recovery/continuation, refusal rewrite, and the Magpie external-model gateway with Orchestrator routing (`core/flow/`, `78-flow-mode-picker.js`, `48-flow-mode-picker.css`) |
 | `suggest` | `modules.promptSuggestions` | Opt-in (default `false`) Claude Code-style Ghost Text + `Tab`/`→` prompt suggestions via persistent background `agy` worker (`prompt-suggest.mjs`, `70-prompt-suggestions.js`, `40-prompt-suggestions.css`) |
 
 ## 3. Standard & Selective Workflows
 
 ### Fast Sparse Clone (Recommended for AI Agents — skips `assets/` screenshots & `tests/`)
 ```bash
-git clone --depth=1 --filter=blob:none --sparse https://github.com/nkjDSLcvanv/antigravity-codex-theme.git
-cd antigravity-codex-theme
+git clone --depth=1 --filter=blob:none --sparse https://github.com/XziXmn/antigravity-theme.git
+cd antigravity-theme
 git sparse-checkout set core user
 ```
 If the user requests only specific modules without even downloading unused `core/` files, run `git sparse-checkout set --no-cone ...` with only the needed files (for an existing clone, run `node install.mjs sparse-paths --only <features>` to list exact paths).
@@ -59,7 +60,7 @@ node install.mjs update --check
 node install.mjs update
 ```
 Optional flags:
-- `--only theme,i18n,metrics,fixes,suggest`: enable only the specified feature groups (`suggest` is opt-in and off by default unless listed)
+- `--only theme,i18n,metrics,fixes,flow,suggest`: enable only the specified feature groups (`suggest` is opt-in and off by default unless listed)
 - `--without <features>`: exclude specific feature groups
 - `--minimal`: prune excluded feature files inside `~/.gemini/antigravity/codex-theme/core` and rebuild its manifest
 - `--with-launcher`: (macOS only) optionally create `~/Applications/Antigravity (Codex Theme).app`; by default macOS uses single-icon mode (`single-icon-m2-relay`) with no duplicate app icon
@@ -90,7 +91,7 @@ node --disable-warning=ExperimentalWarning install.mjs verify --safe-mode
 If `--safe-mode` works cleanly, inspect `~/.gemini/antigravity/codex-theme/user/` rather than `core/`.
 
 ### Configuration Tweaks (Embedded Settings UI or Hot-Reloaded `user/config.json`)
-Users can toggle modules, pick prompt-suggestion models, edit `sshHosts`, trigger manual reload, and check/apply plugin updates visually inside Antigravity under **Settings → Codex Theme** (`设置 → Codex 主题`), or edit `~/.gemini/antigravity/codex-theme/user/config.json`:
+Users can toggle modules, pick prompt-suggestion models, edit `sshHosts`, configure the Magpie gateway, trigger manual reload, and check/apply plugin updates visually inside Antigravity under **Settings → Enhancements** (`设置 → 增强设置`, page title `增强设置` / `Enhancements`), or edit `~/.gemini/antigravity/codex-theme/user/config.json`:
 - **Toggle individual modules**: `"modules": { "theme": true, "i18n": true, "metrics": true, "sshRemote": false, "promptSuggestions": false, "deadlockHealer": true, "zoomShortcuts": true, "cdpAutoRelaunch": true }`
 - **Enable opt-in prompt suggestions** (zero overhead / no `agy` process when disabled): set `"modules": { "promptSuggestions": true }` (optional `"promptSuggestionModel": "gemini-3.8-flash-low"`)
 - **Enable opt-in SSH Remote telemetry** (reads remote SQLite via read-only `python3` over `ssh`, strips all conversation text remotely, zero local `.db` copy): set `"modules": { "sshRemote": true }` and `"sshHosts": ["your-ssh-host"]`
