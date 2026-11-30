@@ -1307,8 +1307,31 @@ export function createFlowProxyServer({
       return;
     }
 
+    /**
+     * Mirrors the native managed path for the two gateway routes: the seat goes into
+     * `systemInstruction` for instruction weight, and the same text is echoed as a
+     * `<SYSTEM_MESSAGE>` content block so the routed model actually obeys it. `seat-only`
+     * strategy and an active custom prompt both strip stale managed blocks first, and the
+     * per-turn placement (head of the first user turn vs tail of the latest) honours
+     * `customSystemPrompt.everyInvocation` exactly like `prepareOutboundPayload` does.
+     */
+    const applyOutboundPromptInjection = (targetPayload, seatText, customPromptObj) => {
+      const clean = String(seatText || '').trim();
+      if (!clean) return { injectedChars: 0, injectPos: 'none', everyTurn: false };
+      if (customPromptObj.active || flowCfg.systemPromptStrategy === 'seat-only') {
+        stripManagedPromptBlocks(targetPayload);
+      }
+      injectSystemSeat(targetPayload, clean);
+      const localEveryTurn = Boolean(customPromptObj.active && customPromptObj.everyInvocation);
+      const wantContentMsg = Boolean(customPromptObj.active || getModeSeatText(mode, flowCfg) || subRoutingPrompt);
+      let injectPos = 'sys-only';
+      if (wantContentMsg) {
+        injectPos = injectProxySystemMessage(targetPayload, clean, { everyTurn: localEveryTurn }).position;
+      }
+      return { injectedChars: clean.length, injectPos, everyTurn: localEveryTurn };
+    };
+
     const prepareMagpieOutbound = () => {
-      let mpPayload = workingPayload;
       const customPromptMp = resolveProxyCustomPrompt(flowCfg);
       const mpSeat = buildPromptAssembly({
         mode,
@@ -1321,14 +1344,11 @@ export function createFlowProxyServer({
         origPayload: workingPayload,
         dedupeAgainstPayload: !customPromptMp.active
       });
-      if (mpSeat) {
-        mpPayload = mpPayload === origPayload ? structuredClone(mpPayload) : mpPayload;
-        if (customPromptMp.active || flowCfg.systemPromptStrategy === 'seat-only') {
-          stripManagedPromptBlocks(mpPayload);
-        }
-        injectSystemSeat(mpPayload, mpSeat);
-      }
-      return mpPayload;
+      // Always clone: the payload outlives this call across multiple gateway hops and the
+      // compactor may still hand the same `workingPayload` back for the native fallback.
+      const mpPayload = structuredClone(workingPayload);
+      const inj = applyOutboundPromptInjection(mpPayload, mpSeat, customPromptMp);
+      return { payload: mpPayload, ...inj };
     };
 
     const prepareNativeOutbound = (targetModelId = '') => {
@@ -1348,14 +1368,9 @@ export function createFlowProxyServer({
       const rewritten = targetModelId
         ? resolveNativeExecutionModel(workingPayload, targetModelId)
         : structuredClone(workingPayload);
-      if (executorSeat) {
-        if (executorCustomPrompt.active || flowCfg.systemPromptStrategy === 'seat-only') {
-          stripManagedPromptBlocks(rewritten);
-        }
-        injectSystemSeat(rewritten, executorSeat);
-      }
+      const inj = applyOutboundPromptInjection(rewritten, executorSeat, executorCustomPrompt);
       ensureThoughtSignatures(rewritten);
-      return Buffer.from(JSON.stringify(rewritten), 'utf8');
+      return { body: Buffer.from(JSON.stringify(rewritten), 'utf8'), ...inj };
     };
 
     // 1. Direct selection or Orchestrator primary-model override:
@@ -1363,7 +1378,7 @@ export function createFlowProxyServer({
     if (mpRoute.matched && mpRoute.direct && mpRoute.candidates.length > 0) {
       const candidate = mpRoute.candidates[0];
       if (candidate.via === 'native') {
-        const nativeBody = prepareNativeOutbound(candidate.model);
+        const nativePrep = prepareNativeOutbound(candidate.model);
         const diagNativeDirect = pushDiag({
           bytes: bodyBuf.length,
           encoding: bodyEncoding,
@@ -1373,9 +1388,12 @@ export function createFlowProxyServer({
           mode,
           isSubagent,
           isOrchestratorWorker: subInfo.isOrchestratorWorker,
-          route: `native:${mpRoute.reason}`
+          route: `native:${mpRoute.reason}`,
+          injectedChars: nativePrep.injectedChars,
+          injectPos: nativePrep.injectPos,
+          everyTurn: nativePrep.everyTurn
         });
-        const outcome = await forwardNativeOnce(req, res, nativeBody, flowCfg.upstream, reqPath, {
+        const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
           refuseStatuses: null
         });
@@ -1388,7 +1406,7 @@ export function createFlowProxyServer({
       const rawKey = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
       const mpApiKey = rawKey || MAGPIE_DEFAULT_AGENT_KEY;
       const mpBaseUrl = magpieBridge ? magpieBridge.getEffectiveBaseUrl() : magpieCfg.baseUrl || 'http://127.0.0.1:3425';
-      const mpPayload = prepareMagpieOutbound();
+      const mpPrep = prepareMagpieOutbound();
       const diagEntryMp = pushDiag({
         bytes: bodyBuf.length,
         encoding: bodyEncoding,
@@ -1400,7 +1418,10 @@ export function createFlowProxyServer({
         mode,
         isSubagent,
         isOrchestratorWorker: subInfo.isOrchestratorWorker,
-        route: `magpie:${mpRoute.reason}`
+        route: `magpie:${mpRoute.reason}`,
+        injectedChars: mpPrep.injectedChars,
+        injectPos: mpPrep.injectPos,
+        everyTurn: mpPrep.everyTurn
       });
 
       let schemaTelemetry = null;
@@ -1435,7 +1456,7 @@ export function createFlowProxyServer({
           candidates: [candidate],
           baseUrl: mpBaseUrl,
           apiKey: mpApiKey,
-          payload: mpPayload,
+          payload: mpPrep.payload,
           res,
           isStream: isStreamReq,
           signal: abortCtrl ? abortCtrl.signal : undefined,
@@ -1530,10 +1551,18 @@ export function createFlowProxyServer({
         schemaTelemetry.repaired += cleaned.repaired || 0;
       };
 
-      let mpPayloadCached = null;
+      let mpPrepCached = null;
       const getMpPayload = () => {
-        if (!mpPayloadCached) mpPayloadCached = prepareMagpieOutbound();
-        return mpPayloadCached;
+        if (!mpPrepCached) mpPrepCached = prepareMagpieOutbound();
+        return mpPrepCached;
+      };
+      // The chain diag is pushed before the first hop is prepared, so the injection facts are
+      // mirrored onto it lazily: whichever hop (native or gateway) actually ships the turn wins.
+      const markExecInjection = (prep) => {
+        if (!prep) return;
+        diagEntryExec.injectedChars = prep.injectedChars;
+        diagEntryExec.injectPos = prep.injectPos;
+        diagEntryExec.everyTurn = prep.everyTurn;
       };
 
       const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -1563,8 +1592,9 @@ export function createFlowProxyServer({
 
           if (hop.via === 'native' || hop.via === 'native-default') {
             if (hop.via === 'native-default') triedNativeDefault = true;
-            const body = prepareNativeOutbound(hop.via === 'native-default' ? '' : hop.model);
-            const outcome = await forwardNativeOnce(req, res, body, flowCfg.upstream, reqPath, {
+            const nativePrep = prepareNativeOutbound(hop.via === 'native-default' ? '' : hop.model);
+            markExecInjection(nativePrep);
+            const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
               stripContentEncoding: true,
               refuseStatuses: (status) => isQuotaOrRetryableStatus(status)
             });
@@ -1616,11 +1646,13 @@ export function createFlowProxyServer({
           }
 
           // Magpie gateway hop
+          const mpPrep = getMpPayload();
+          markExecInjection(mpPrep);
           const qRes = await invokeMagpieWithQueue({
             candidates: [hop],
             baseUrl: mpBaseUrl,
             apiKey: mpApiKey,
-            payload: getMpPayload(),
+            payload: mpPrep.payload,
             res,
             isStream: isStreamReq,
             signal: abortCtrl ? abortCtrl.signal : undefined,
@@ -1732,8 +1764,9 @@ export function createFlowProxyServer({
         const fallbackTargetModel = isMagpieModelId(modelName)
           ? nativeMeta?.defaultExecutor?.placeholder || nativeMeta?.defaultExecutor?.id || 'MODEL_PLACEHOLDER_M669'
           : '';
-        const nativeBody = prepareNativeOutbound(fallbackTargetModel);
-        const outcome = await forwardNativeOnce(req, res, nativeBody, flowCfg.upstream, reqPath, {
+        const nativePrep = prepareNativeOutbound(fallbackTargetModel);
+        markExecInjection(nativePrep);
+        const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
           refuseStatuses: null
         });
