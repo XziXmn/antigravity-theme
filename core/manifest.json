@@ -9,12 +9,12 @@
       "bytes": 31151
     },
     "daemon/account-oauth.mjs": {
-      "sha256": "85fccf0807f2af9bf7865072670f313e177d2790ce28788b4d2153b536ec3ea5",
-      "bytes": 27931
+      "sha256": "b395b68a03e4b3cc762eed0362e91422a1089b6391aa16b1da8aab24705c9edd",
+      "bytes": 29770
     },
     "daemon/accounts.mjs": {
-      "sha256": "d3493f2e2b0a4c0715ae4b48eeee20ceae20cbdd823b1b73af792c8bc2bb4d07",
-      "bytes": 37006
+      "sha256": "a65728cc9679e6aaedc23adacf4f41a26b0b360fcf780cf786e23969611b2b74",
+      "bytes": 40259
     },
     "daemon/cdp-bridge.mjs": {
       "sha256": "aa7b494f29814412ee1ee987750f454fcaeff05731de98aa2f3dc99f0d8a9981",
@@ -221,8 +221,8 @@
       "bytes": 49375
     },
     "runtime/79-accounts-dashboard.js": {
-      "sha256": "83ec8ac07746b9f5eae110676a5d72a9c43b071fce737ad1a8abf7c9eadcc24b",
-      "bytes": 116929
+      "sha256": "85d5ba35f09a8689c4a8ec4c6e666194c0c34d417e3e2ce2722853cca9ad3f2f",
+      "bytes": 117119
     },
     "runtime/90-tail.js": {
       "sha256": "55515d618a87f256641634d22414c52b10fd9d3e4465db4a24432bcc8b174ae4",

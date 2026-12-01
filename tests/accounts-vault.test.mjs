@@ -21,7 +21,8 @@ import {
   OFFICIAL_OAUTH_CLIENT_PAIRS,
   scanAntigravityOAuthPairs,
   parseOAuthTokenPayload,
-  buildVaultCredentialJson
+  buildVaultCredentialJson,
+  fetchAccountCloudCodeQuota
 } from '../core/daemon/account-oauth.mjs';
 import { createAccountsManager } from '../core/daemon/accounts.mjs';
 import { validateRelaunchJob, syncOnboardingStorageFile } from '../core/installer/relaunch-worker.mjs';
@@ -1223,6 +1224,304 @@ test('refreshQuota skips remote CloudCode calls for fresh background accounts un
     // 2. Manual force=true bypasses cooldown and refreshes remote CloudCode immediately
     await mgr.refreshQuota('all', { minIntervalMs: 600_000, force: true });
     assert.ok(remoteCalls >= 2, 'manual force=true must refresh remote CloudCode immediately');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('CloudCode quota aborts on the first 403 TOS_VIOLATION without hitting fallback endpoints', async () => {
+  const seen = [];
+  const raw = buildVaultCredentialJson({
+    accessToken: 'ya29.tos',
+    refreshToken: '1//rtos',
+    expiryDate: Date.parse('2026-11-30T10:00:00Z') + 3600_000,
+    email: 'tos@test.com'
+  });
+
+  const res = await fetchAccountCloudCodeQuota({
+    rawCredentialJson: raw,
+    email: 'tos@test.com',
+    oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+    nowFn: () => Date.parse('2026-11-30T10:00:00Z'),
+    fetchImpl: async (url) => {
+      seen.push(String(url));
+      return {
+        ok: false,
+        status: 403,
+        text: async () =>
+          JSON.stringify({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: 'This service has been disabled in this account for violation of Terms of Service (TOS_VIOLATION)'
+            }
+          })
+      };
+    }
+  });
+
+  assert.equal(seen.length, 1, 'a TOS-restricted account must trigger exactly one request');
+  assert.match(seen[0], /loadCodeAssist/);
+  assert.equal(res.ok, false);
+  assert.equal(res.httpStatus, 403);
+  assert.equal(res.tosViolation, true);
+  assert.equal(res.rateLimited, false);
+});
+
+test('CloudCode quota stops on 429 and never retries the fallback domain', async () => {
+  const seen = [];
+  const raw = buildVaultCredentialJson({
+    accessToken: 'ya29.rl',
+    refreshToken: '1//rrl',
+    expiryDate: Date.parse('2026-11-30T10:00:00Z') + 3600_000,
+    email: 'rl@test.com'
+  });
+
+  const res = await fetchAccountCloudCodeQuota({
+    rawCredentialJson: raw,
+    email: 'rl@test.com',
+    oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+    nowFn: () => Date.parse('2026-11-30T10:00:00Z'),
+    fetchImpl: async (url) => {
+      seen.push(String(url));
+      return { ok: false, status: 429, text: async () => JSON.stringify({ error: { message: 'Quota exceeded' } }) };
+    }
+  });
+
+  assert.equal(seen.length, 1, 'a 429 must abort immediately instead of trying the second domain');
+  assert.match(seen[0], /daily-cloudcode-pa/);
+  assert.equal(res.ok, false);
+  assert.equal(res.httpStatus, 429);
+  assert.equal(res.rateLimited, true);
+  assert.equal(res.tosViolation, false);
+});
+
+test('background account enters remoteBlocked on 403 and only an explicit single-account retry lifts it', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-breaker-'));
+  try {
+    const curTime = Date.parse('2026-11-30T10:00:00Z');
+    let remoteCalls = 0;
+    const activeRaw = buildVaultCredentialJson({
+      accessToken: 'ya29.a',
+      refreshToken: '1//rfa',
+      expiryDate: curTime + 3600_000,
+      email: 'active@test.com'
+    });
+    const bgRaw = buildVaultCredentialJson({
+      accessToken: 'ya29.b',
+      refreshToken: '1//rfb',
+      expiryDate: curTime + 3600_000,
+      email: 'bg@test.com'
+    });
+    const mockVault = {
+      getCapability: () => ({ supported: true, backend: 'mock' }),
+      readActiveInfo: () => ({ exists: true, email: 'active@test.com', hash: 'H1' }),
+      readSavedRaw: (id) => ({ exists: true, raw: id === 'acc_bg' ? bgRaw : activeRaw }),
+      saveActiveTo: () => ({ ok: true, email: 'active@test.com', hash: 'H1' })
+    };
+    const mgr = createAccountsManager({
+      userDir: tmpDir,
+      vault: mockVault,
+      nowFn: () => curTime,
+      remoteSerialGapMs: 0,
+      sleepFn: async () => {},
+      oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+      fetchImpl: async () => {
+        remoteCalls += 1;
+        return {
+          ok: false,
+          status: 403,
+          text: async () => JSON.stringify({ error: { message: 'TOS_VIOLATION' } })
+        };
+      },
+      lsClient: {
+        getUserIdentity: async () => ({ email: 'active@test.com', planName: 'Pro' }),
+        getQuotaStatus: async () => ({
+          ok: true,
+          planName: 'Pro',
+          groups: [{ key: 'gemini', label: 'Gemini', fiveHour: { remainingPct: 70 }, weekly: { remainingPct: 80 } }]
+        })
+      }
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'accounts.json'),
+      JSON.stringify({
+        activeId: 'acc_active',
+        accounts: [
+          { id: 'acc_active', email: 'active@test.com', hasCredential: true, updatedAt: curTime },
+          { id: 'acc_bg', email: 'bg@test.com', hasCredential: true, updatedAt: curTime - 3_600_000 }
+        ]
+      })
+    );
+
+    const first = await mgr.refreshQuota('all', { force: true });
+    assert.equal(remoteCalls, 1, 'the restricted account must be probed exactly once');
+    const blocked = first.overview.accounts.find((a) => a.id === 'acc_bg');
+    assert.equal(blocked.remoteBlocked, true);
+    assert.equal(blocked.remoteBlockedReason, 'tos_violation');
+    assert.equal(blocked.quotaSource, 'cached');
+
+    // A second full refresh must not touch the network for the blocked account.
+    await mgr.refreshQuota('all', { force: true });
+    assert.equal(remoteCalls, 1, 'blocked accounts must never be retried by automatic or bulk refreshes');
+
+    // Only an explicit single-account retry is allowed to probe again.
+    await mgr.refreshQuota('acc_bg', { force: true });
+    assert.equal(remoteCalls, 2, 'an explicit single-account refresh may retry a blocked account');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('background account cools down for 30 minutes after a 429 instead of being re-polled', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-429-'));
+  try {
+    let curTime = Date.parse('2026-11-30T10:00:00Z');
+    let remoteCalls = 0;
+    const activeRaw = buildVaultCredentialJson({
+      accessToken: 'ya29.a',
+      refreshToken: '1//rfa',
+      expiryDate: curTime + 7200_000,
+      email: 'active@test.com'
+    });
+    const bgRaw = buildVaultCredentialJson({
+      accessToken: 'ya29.b',
+      refreshToken: '1//rfb',
+      expiryDate: curTime + 7200_000,
+      email: 'bg@test.com'
+    });
+    const mgr = createAccountsManager({
+      userDir: tmpDir,
+      vault: {
+        getCapability: () => ({ supported: true, backend: 'mock' }),
+        readActiveInfo: () => ({ exists: true, email: 'active@test.com', hash: 'H1' }),
+        readSavedRaw: (id) => ({ exists: true, raw: id === 'acc_bg' ? bgRaw : activeRaw }),
+        saveActiveTo: () => ({ ok: true, email: 'active@test.com', hash: 'H1' })
+      },
+      nowFn: () => curTime,
+      remoteSerialGapMs: 0,
+      sleepFn: async () => {},
+      oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+      fetchImpl: async () => {
+        remoteCalls += 1;
+        return { ok: false, status: 429, text: async () => JSON.stringify({ error: { message: 'Quota exceeded' } }) };
+      },
+      lsClient: {
+        getUserIdentity: async () => ({ email: 'active@test.com', planName: 'Pro' }),
+        getQuotaStatus: async () => ({
+          ok: true,
+          planName: 'Pro',
+          groups: [{ key: 'gemini', label: 'Gemini', fiveHour: { remainingPct: 70 }, weekly: { remainingPct: 80 } }]
+        })
+      }
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'accounts.json'),
+      JSON.stringify({
+        activeId: 'acc_active',
+        accounts: [
+          { id: 'acc_active', email: 'active@test.com', hasCredential: true, updatedAt: curTime },
+          { id: 'acc_bg', email: 'bg@test.com', hasCredential: true, updatedAt: curTime - 3_600_000 }
+        ]
+      })
+    );
+
+    const first = await mgr.refreshQuota('all');
+    assert.equal(remoteCalls, 1);
+    const cooled = first.overview.accounts.find((a) => a.id === 'acc_bg');
+    assert.ok(cooled.remoteCooldownUntil > curTime, 'a 429 must open a cool-down window');
+    assert.equal(cooled.remoteCooldownUntil, curTime + 30 * 60 * 1000);
+    assert.equal(cooled.remoteBlocked, false, 'a 429 is transient and must not permanently block');
+
+    curTime += 10 * 60 * 1000; // still inside the 30 min window
+    await mgr.refreshQuota('all');
+    assert.equal(remoteCalls, 1, 'cool-down must suppress further remote polling');
+
+    curTime += 25 * 60 * 1000; // now past the window
+    await mgr.refreshQuota('all');
+    assert.equal(remoteCalls, 2, 'quota refresh resumes after the cool-down lapses');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('refreshQuota("all") polls background accounts serially with a gap between network calls', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-serial-'));
+  try {
+    const curTime = Date.parse('2026-11-30T10:00:00Z');
+    const events = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const raw = (email, tok) =>
+      buildVaultCredentialJson({ accessToken: tok, refreshToken: `1//${tok}`, expiryDate: curTime + 3600_000, email });
+    const slots = new Map([
+      ['acc_bg1', raw('bg1@test.com', 'ya29.b1')],
+      ['acc_bg2', raw('bg2@test.com', 'ya29.b2')]
+    ]);
+    const mgr = createAccountsManager({
+      userDir: tmpDir,
+      vault: {
+        getCapability: () => ({ supported: true, backend: 'mock' }),
+        readActiveInfo: () => ({ exists: true, email: 'active@test.com', hash: 'H1' }),
+        readSavedRaw: (id) => ({ exists: slots.has(id), raw: slots.get(id) || '' }),
+        saveActiveTo: () => ({ ok: true, email: 'active@test.com', hash: 'H1' })
+      },
+      nowFn: () => curTime,
+      remoteSerialGapMs: 1200,
+      sleepFn: async (ms) => {
+        events.push(`sleep:${ms}`);
+      },
+      oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+      fetchImpl: async (url) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        events.push(`fetch:${String(url).includes('loadCodeAssist') ? 'lca' : 'sum'}`);
+        await Promise.resolve();
+        inFlight -= 1;
+        if (String(url).includes('loadCodeAssist')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ cloudaicompanionProject: 'p' }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.5, resetTime: '2026-11-30T15:00:00Z' }] }]
+            })
+        };
+      },
+      lsClient: {
+        getUserIdentity: async () => ({ email: 'active@test.com', planName: 'Pro' }),
+        getQuotaStatus: async () => ({ ok: true, planName: 'Pro', groups: [{ key: 'gemini', fiveHour: { remainingPct: 70 } }] })
+      }
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'accounts.json'),
+      JSON.stringify({
+        activeId: 'acc_active',
+        accounts: [
+          {
+            id: 'acc_active',
+            email: 'active@test.com',
+            hasCredential: true,
+            updatedAt: curTime,
+            lastQuota: { ok: true, groups: [{ key: 'gemini', fiveHour: { remainingPct: 70 } }] }
+          },
+          { id: 'acc_bg1', email: 'bg1@test.com', hasCredential: true, updatedAt: curTime - 3_600_000 },
+          { id: 'acc_bg2', email: 'bg2@test.com', hasCredential: true, updatedAt: curTime - 3_600_000 }
+        ]
+      })
+    );
+
+    await mgr.refreshQuota('all', { force: true });
+
+    assert.equal(maxInFlight, 1, 'network requests must never overlap (serial execution)');
+    assert.ok(events.includes('sleep:1200'), 'a gap must be inserted between two networked accounts');
+    const sleepIndex = events.indexOf('sleep:1200');
+    const fetchesBefore = events.slice(0, sleepIndex).filter((e) => e.startsWith('fetch:')).length;
+    const fetchesAfter = events.slice(sleepIndex).filter((e) => e.startsWith('fetch:')).length;
+    assert.ok(fetchesBefore >= 2, 'the first account must be fully polled before the gap');
+    assert.ok(fetchesAfter >= 2, 'the second account must be polled after the gap');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

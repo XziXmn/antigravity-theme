@@ -2208,14 +2208,16 @@
         const accts = Array.isArray(ui.overview?.accounts) ? ui.overview.accounts : [];
         const hasMissingOrVeryStaleBg = accts.some((a) => {
           if (a.disabled || a.id === ui.overview?.activeId) return false;
+          // Skip accounts whose remote quota is paused (403/TOS) or cooling down after a 429.
+          if (a.remoteBlocked || Number(a.remoteCooldownUntil || 0) > nowMs) return false;
           const groups = Array.isArray(a.lastQuota?.groups) ? a.lastQuota.groups : [];
           if (groups.length === 0) return true;
           const fetched = Number(a.lastQuota?.fetchedAt || a.updatedAt || 0);
-          return !fetched || nowMs - fetched > 600_000;
+          return !fetched || nowMs - fetched > 1_800_000;
         });
         triggerAutoQuotaRefresh(10_000, 'active');
         if (hasMissingOrVeryStaleBg) {
-          triggerAutoQuotaRefresh(600_000, 'all');
+          triggerAutoQuotaRefresh(1_800_000, 'all');
         }
       });
       acctAutoRefreshTimer = setInterval(() => {

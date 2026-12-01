@@ -18,6 +18,12 @@ const QUOTA_SAMPLE_MAX_AGE_MS = 90 * 24 * 3600 * 1000;
 const AUTO_SWITCH_COOLDOWN_MS = 120 * 1000;
 const SAMPLE_MIN_GAP_MS = 5 * 60 * 1000;
 const PENDING_SWITCH_TTL_MS = 5 * 60 * 1000;
+/** Cool-down after an HTTP 429 from the CloudCode control plane. */
+const REMOTE_RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
+/** Cool-down after a generic (network / 5xx) remote quota failure. */
+const REMOTE_ERROR_COOLDOWN_MS = 10 * 60 * 1000;
+/** Jittered gap between two background accounts that both hit the network. */
+const DEFAULT_REMOTE_SERIAL_GAP_MS = 1200;
 
 function sanitizePendingSwitch(raw, nowMs = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
@@ -109,6 +115,8 @@ export function createAccountsManager({
   nowFn = () => Date.now(),
   fetchImpl = globalThis.fetch,
   oauthPairs = null,
+  remoteSerialGapMs = DEFAULT_REMOTE_SERIAL_GAP_MS,
+  sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   log = () => {}
 } = {}) {
   const accountsPath = path.join(userDir, 'accounts.json');
@@ -362,6 +370,10 @@ export function createAccountsManager({
       return {
         ...a,
         lastQuota: rec ? rec.quota : null,
+        // Surface the breaker state so the dashboard can skip paused accounts when scheduling refresh.
+        remoteBlocked: Boolean(a.remoteBlocked),
+        remoteBlockedReason: a.remoteBlockedReason || '',
+        remoteCooldownUntil: Number(a.remoteCooldownUntil || 0),
         isActive: a.id === effectiveActiveId,
         isPendingTarget: Boolean(pendingSwitch && a.id === pendingSwitch.targetId)
       };
@@ -430,7 +442,17 @@ export function createAccountsManager({
     return { ok: true, account: acct, overview: getOverview() };
   }
 
-  async function refreshOneAccountQuota(store, acct, { activeEmail = '', allowRemote = true, remoteMinIntervalMs = 0, force = false } = {}) {
+  function clearRemoteHalt(acct) {
+    acct.remoteBlocked = false;
+    acct.remoteBlockedReason = '';
+    acct.remoteCooldownUntil = 0;
+  }
+
+  async function refreshOneAccountQuota(
+    store,
+    acct,
+    { activeEmail = '', allowRemote = true, remoteMinIntervalMs = 0, force = false, isSingleExplicit = false } = {}
+  ) {
     const norm = normalizeCredEmail(acct.email);
     const pending = sanitizePendingSwitch(store.pendingSwitch, nowFn());
     const isCurrent = pending
@@ -447,9 +469,35 @@ export function createAccountsManager({
         acct.quotaSource = 'local-ls';
         acct.quotaError = '';
         acct.updatedAt = nowFn();
+        // A healthy local read proves the account is usable again: lift any remote breaker.
+        clearRemoteHalt(acct);
         recordQuotaSamples(norm, q);
         return { ok: true, id: acct.id, source: 'local-ls' };
       }
+    }
+
+    // Hard circuit breaker: a 403/TOS-restricted account only retries when the user explicitly asks
+    // for that single account, otherwise every dashboard refresh would hammer the control plane.
+    if (!isCurrent && acct.remoteBlocked && !(force && isSingleExplicit)) {
+      const haltedRec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
+      acct.lastQuota = haltedRec ? haltedRec.quota : null;
+      acct.quotaSource = 'cached';
+      return {
+        ok: false,
+        id: acct.id,
+        source: 'cached',
+        blocked: true,
+        remoteAttempted: false,
+        error: acct.quotaError || 'Remote quota paused'
+      };
+    }
+
+    // Soft cool-down: after a 429 or a transient failure, skip the network until the window lapses.
+    if (!isCurrent && !force && Number(acct.remoteCooldownUntil || 0) > nowFn()) {
+      const cooledRec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
+      acct.lastQuota = cooledRec ? cooledRec.quota : null;
+      acct.quotaSource = 'cached';
+      return { ok: true, id: acct.id, source: 'cached', offline: true, cooldown: true, remoteAttempted: false };
     }
 
     const withinRemoteCooldown =
@@ -480,6 +528,7 @@ export function createAccountsManager({
             acct.quotaSource = 'cloudcode';
             acct.quotaError = '';
             acct.updatedAt = nowFn();
+            clearRemoteHalt(acct);
             if (remoteRes.refreshedCredJson && typeof vault.writeSavedRaw === 'function') {
               try {
                 const wr = vault.writeSavedRaw(acct.id, remoteRes.refreshedCredJson, { expectedEmail: acct.email });
@@ -487,14 +536,30 @@ export function createAccountsManager({
               } catch {}
             }
             recordQuotaSamples(norm, remoteRes.quota);
-            return { ok: true, id: acct.id, source: 'cloudcode' };
+            return { ok: true, id: acct.id, source: 'cloudcode', remoteAttempted: true };
           }
           if (remoteRes?.error) {
             const rec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
             acct.lastQuota = rec ? rec.quota : null;
             acct.quotaSource = 'cached';
             acct.quotaError = String(remoteRes.error).slice(0, 180);
-            return { ok: false, id: acct.id, source: 'cached', error: acct.quotaError };
+            if (remoteRes.tosViolation || remoteRes.httpStatus === 403) {
+              acct.remoteBlocked = true;
+              acct.remoteBlockedReason = remoteRes.tosViolation ? 'tos_violation' : 'forbidden';
+              acct.remoteCooldownUntil = 0;
+              log(`[Accounts] Remote quota paused for ${norm} (${acct.remoteBlockedReason})`);
+            } else if (remoteRes.rateLimited || remoteRes.httpStatus === 429) {
+              acct.remoteCooldownUntil = nowFn() + REMOTE_RATE_LIMIT_COOLDOWN_MS;
+            } else {
+              acct.remoteCooldownUntil = nowFn() + REMOTE_ERROR_COOLDOWN_MS;
+            }
+            return {
+              ok: false,
+              id: acct.id,
+              source: 'cached',
+              remoteAttempted: true,
+              error: acct.quotaError
+            };
           }
         }
       }
@@ -527,21 +592,21 @@ export function createAccountsManager({
       : store.accounts.filter((a) => a.id === accountId);
 
     const results = new Array(targets.length);
-    const concurrency = isAll ? 3 : 1;
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(concurrency, Math.max(1, targets.length)) }, async () => {
-      while (cursor < targets.length) {
-        const idx = cursor;
-        cursor += 1;
-        results[idx] = await refreshOneAccountQuota(store, targets[idx], {
-          activeEmail: effectiveActiveEmail,
-          allowRemote: !isActiveOnly || targets[idx].id !== store.activeId || !lsClient,
-          remoteMinIntervalMs: isAll && !force ? effectiveMinMs : 0,
-          force
-        });
+    // Strictly serial: parallel control-plane calls from one IP are a classic anti-abuse trigger.
+    const isSingleExplicit = !isAll && !isActiveOnly;
+    for (let i = 0; i < targets.length; i++) {
+      results[i] = await refreshOneAccountQuota(store, targets[i], {
+        activeEmail: effectiveActiveEmail,
+        allowRemote: !isActiveOnly || targets[i].id !== store.activeId || !lsClient,
+        remoteMinIntervalMs: isAll && !force ? effectiveMinMs : 0,
+        force,
+        isSingleExplicit
+      });
+      const hasMore = i < targets.length - 1;
+      if (isAll && hasMore && results[i]?.remoteAttempted && remoteSerialGapMs > 0) {
+        await sleepFn(remoteSerialGapMs);
       }
-    });
-    await Promise.all(workers);
+    }
 
     if (isAll) lastRefreshAllAtMs = nowFn();
     if (isActiveOnly) lastRefreshActiveAtMs = nowFn();
@@ -841,6 +906,8 @@ export function createAccountsManager({
         if (quota.planName) acct.planName = quota.planName;
         acct.lastUsedAtMs = now;
         acct.updatedAt = now;
+        // Live local status means the account is healthy: release any remote circuit breaker.
+        clearRemoteHalt(acct);
         dirty = true;
       }
       if (dirty) {

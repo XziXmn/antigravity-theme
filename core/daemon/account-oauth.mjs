@@ -659,7 +659,12 @@ export async function fetchAccountCloudCodeQuota({
       error: isRevoked ? 'OAuth token expired or revoked; please re-add account' : msg,
       quota: null,
       planName: '',
-      refreshedCredJson: ''
+      refreshedCredJson: '',
+      // Structured failure classification so callers can trip a circuit breaker instead of retrying blindly.
+      httpStatus: isRevoked ? 401 : 0,
+      tosViolation: false,
+      rateLimited: false,
+      authRevoked: Boolean(isRevoked)
     };
   }
 
@@ -689,22 +694,59 @@ export async function fetchAccountCloudCodeQuota({
     return res;
   };
 
+  /**
+   * Hard-stop statuses (auth revoked / forbidden / rate limited) must not be retried against the
+   * fallback domain nor followed by further control-plane calls: every extra request on a
+   * TOS-restricted account increases the anti-abuse footprint.
+   */
+  const isHardStopStatus = (status) => status === 401 || status === 403 || status === 429;
+  const isTosViolation = (res) => {
+    if (!res) return false;
+    let haystack = String(res.error || '');
+    if (res.data) {
+      try {
+        haystack += ' ' + JSON.stringify(res.data);
+      } catch {}
+    }
+    return /TOS_VIOLATION|Terms of Service/i.test(haystack);
+  };
+
   let lastErr = '';
+  let lastStatus = 0;
+  let tosViolation = false;
   for (const baseUrl of CLOUDCODE_QUOTA_BASES) {
     const lcaRes = await callWithAuthRetry(baseUrl, '/v1internal:loadCodeAssist', {
       metadata: { ideType: 'ANTIGRAVITY', pluginType: 'GEMINI' }
     });
+    if (isHardStopStatus(lcaRes.status)) {
+      lastStatus = lcaRes.status;
+      lastErr = lcaRes.error || `HTTP ${lcaRes.status}`;
+      tosViolation = isTosViolation(lcaRes);
+      break;
+    }
     const proj = String(lcaRes.data?.cloudaicompanionProject || '').trim();
     const planName = normalizeCloudCodePlanName(lcaRes.data);
     const reqBody = proj ? { project: proj } : {};
 
     const sumRes = await callWithAuthRetry(baseUrl, '/v1internal:retrieveUserQuotaSummary', reqBody);
+    if (isHardStopStatus(sumRes.status)) {
+      lastStatus = sumRes.status;
+      lastErr = sumRes.error || `HTTP ${sumRes.status}`;
+      tosViolation = isTosViolation(sumRes);
+      break;
+    }
     const doneNow = nowFn();
     const sumParsed = sumRes.ok && sumRes.data ? parseQuotaSummary(sumRes.data, doneNow, { planName }) : null;
     let quota = sumParsed;
 
     if (!quota) {
       const famRes = await callWithAuthRetry(baseUrl, '/v1internal:fetchAvailableModels', reqBody);
+      if (isHardStopStatus(famRes.status)) {
+        lastStatus = famRes.status;
+        lastErr = famRes.error || `HTTP ${famRes.status}`;
+        tosViolation = isTosViolation(famRes);
+        break;
+      }
       if (famRes.ok && famRes.data) {
         quota = parseAvailableModelsQuota(famRes.data, nowFn(), { planName });
       }
@@ -731,11 +773,16 @@ export async function fetchAccountCloudCodeQuota({
         planName: quota.planName || planName,
         project: proj,
         refreshedCredJson,
-        error: ''
+        error: '',
+        httpStatus: 200,
+        tosViolation: false,
+        rateLimited: false,
+        authRevoked: false
       };
     }
 
     if (sumRes.status === 401 || sumRes.status === 403 || lcaRes.status === 403) {
+      lastStatus = sumRes.status || lcaRes.status;
       lastErr = sumRes.error || lcaRes.error || `HTTP ${sumRes.status || lcaRes.status}`;
       break;
     }
@@ -746,6 +793,10 @@ export async function fetchAccountCloudCodeQuota({
     error: lastErr || 'CloudCode quota request failed',
     quota: null,
     planName: '',
-    refreshedCredJson: ''
+    refreshedCredJson: '',
+    httpStatus: lastStatus,
+    tosViolation: Boolean(tosViolation),
+    rateLimited: lastStatus === 429,
+    authRevoked: lastStatus === 401
   };
 }
