@@ -438,7 +438,7 @@
     const groups = Array.isArray(q?.groups) ? q.groups : [];
     const g = groups.find((x) => x.key === 'gemini') || groups[0];
     if (!g) return null;
-    const w5 = resolveLiveQuotaWin(g.fiveHour);
+    const w5 = resolveLiveQuotaWin(g.fiveHour) || resolveLiveQuotaWin(g.weekly);
     if (!w5) return null;
     return { label: g.label || 'Gemini', pct: w5.remainingPct, resetInSec: w5.resetInSec, planName: q?.planName || '' };
   }
@@ -1460,14 +1460,21 @@
               ? '<div class="ag-acc-quotas' + (visibleGroups.length === 1 ? ' is-single' : '') + '">' +
                 visibleGroups
                   .slice(0, 2)
-                  .map(
-                    (g) =>
+                  .map((g) => {
+                    // One rule for every card: once a pool's weekly allowance is effectively gone, the
+                    // 5h row is dropped. Otherwise both rows show, so all cards share the same shape.
+                    const liveWk = resolveLiveQuotaWin(g.weekly, Date.now(), a.updatedAt);
+                    const hideFiveHour = Boolean(
+                      liveWk && typeof liveWk.remainingPct === 'number' && liveWk.remainingPct <= 1
+                    );
+                    return (
                       '<div class="ag-acc-qgroup">' +
                       '<div class="ag-acc-qgtitle">' + esc(g.label || g.key) + '</div>' +
-                      renderAccMeterRow(s.win5h, g.fiveHour, a.updatedAt) +
+                      (hideFiveHour ? '' : renderAccMeterRow(s.win5h, g.fiveHour, a.updatedAt)) +
                       renderAccMeterRow(s.win7d, g.weekly, a.updatedAt) +
                       '</div>'
-                  )
+                    );
+                  })
                   .join('') +
                 '</div>'
               : emptyQuotaHint;
@@ -2432,11 +2439,20 @@
     const liveGroups = qGroups.map((g) => {
       const fh = resolveLiveQuotaWin(g.fiveHour, nowMs);
       const wk = resolveLiveQuotaWin(g.weekly, nowMs);
-      const fhPct = fh?.remainingPct ?? 100;
-      const wkPct = wk?.remainingPct ?? 100;
-      const resetSec = fhPct < 100 && fh?.resetInSec > 0 ? fh.resetInSec : (wkPct < 100 && wk?.resetInSec > 0 ? wk.resetInSec : 0);
+      // A pool may only report one window (a depleted weekly pool omits its 5h bucket). Missing
+      // windows must not be coerced to 100%, otherwise an exhausted pool would look untouched.
+      const fhPct = typeof fh?.remainingPct === 'number' ? fh.remainingPct : null;
+      const wkPct = typeof wk?.remainingPct === 'number' ? wk.remainingPct : null;
+      const present = [fhPct, wkPct].filter((v) => typeof v === 'number');
+      const minPct = present.length ? Math.min(...present) : 100;
+      const resetSec =
+        fhPct !== null && fhPct < 100 && fh?.resetInSec > 0
+          ? fh.resetInSec
+          : wkPct !== null && wkPct < 100 && wk?.resetInSec > 0
+          ? wk.resetInSec
+          : 0;
       const resetTxt = resetSec > 0 ? `${fmtReset(resetSec)} 后重置` : '';
-      return { key: g.key, label: g.label, fh, wk, fhPct, wkPct, resetTxt };
+      return { key: g.key, label: g.label, fh, wk, fhPct, wkPct, minPct, resetTxt };
     });
 
     const sig = JSON.stringify([
@@ -2449,11 +2465,13 @@
 
     let quotaHtml = '';
     if (liveGroups.length > 0) {
-      const minPct = Math.min(...liveGroups.map((g) => Math.min(g.fhPct, g.wkPct)));
+      const minPct = Math.min(...liveGroups.map((g) => g.minPct));
       const qTone = minPct <= 20 ? 'critical' : minPct <= 50 ? 'warning' : '';
       const qBadge = ui.overviewQuotaCollapsed ? `${minPct}%` : '';
       const renderOvLine = (lbl, win) => {
-        const pct = typeof win?.remainingPct === 'number' ? Math.max(0, Math.min(100, win.remainingPct)) : 100;
+        // Omit a window the pool does not report rather than drawing a false 100% bar.
+        if (!win || typeof win.remainingPct !== 'number') return '';
+        const pct = Math.max(0, Math.min(100, win.remainingPct));
         const tone = pct <= 20 ? 'critical' : pct <= 50 ? 'warning' : 'ok';
         return (
           '<div class="ag-ov-qline" data-tone="' + tone + '">' +
@@ -2476,13 +2494,15 @@
             liveGroups
               .map((g) => {
                 const labelShort = /claude|gpt/i.test(g.label || g.key) ? 'Claude / GPT' : /gemini/i.test(g.label || g.key) ? 'Gemini' : (g.label || g.key);
+                // Mirror the account-card rule so both views hide/show the 5h row identically.
+                const hideFiveHour = typeof g.wkPct === 'number' && g.wkPct <= 1;
                 return (
                   '<button type="button" class="ag-ov-pool" data-ag-ov-open-accounts="1">' +
                   '<div class="ag-ov-pool-hd">' +
                   '<span class="ag-ov-pool-name">' + esc(labelShort) + '</span>' +
                   (g.resetTxt ? '<span class="ag-ov-pool-reset">' + esc(g.resetTxt) + '</span>' : '') +
                   '</div>' +
-                  renderOvLine('5h 限额', g.fh) +
+                  (hideFiveHour ? '' : renderOvLine('5h 限额', g.fh)) +
                   renderOvLine('周限额', g.wk) +
                   '</button>'
                 );

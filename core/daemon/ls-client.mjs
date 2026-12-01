@@ -173,17 +173,97 @@ export function parseUserStatusQuota(rawJson, nowMs = Date.now()) {
       typeof planStatus.availablePromptCredits === 'number' ? planStatus.availablePromptCredits : null,
     availableFlowCredits:
       typeof planStatus.availableFlowCredits === 'number' ? planStatus.availableFlowCredits : null,
-    groups: buckets.map((b) => ({
-      key: b.key,
-      label: b.label,
-      fiveHour: {
+    groups: buckets.map((b) => {
+      // GetUserStatus reports a single quota window per model group. A window whose reset lands more
+      // than 6 hours out is the weekly bucket, anything shorter belongs to the 5-hour bucket.
+      const win = {
         remainingFraction: b.remainingFraction,
         remainingPct: b.remainingPct,
         resetTime: b.resetTime,
         resetInSec: b.resetInSec
-      },
-      weekly: null
-    })),
+      };
+      const isWeekly = typeof b.resetInSec === 'number' && b.resetInSec > 6 * 3600;
+      // The status endpoint reports min(5h, weekly) and never says which pool is tighter. An untrimmed
+      // 100% with a live reset means neither pool was consumed, so the weekly row must not vanish.
+      const bothFull = !isWeekly && b.remainingFraction === 1 && b.resetInSec !== 0;
+      const fullWeekly = { remainingFraction: 1, remainingPct: 100, resetTime: '', resetInSec: null };
+      return {
+        key: b.key,
+        label: b.label,
+        fiveHour: isWeekly ? null : win,
+        weekly: isWeekly ? win : bothFull ? fullWeekly : null
+      };
+    }),
+    buckets
+  };
+}
+
+/**
+ * Per-model `fetchAvailableModels` and the grouped `retrieveUserQuotaSummary` answer different
+ * questions: Google omits a model group from the summary once that group's weekly pool is nearly
+ * exhausted, while the per-model endpoint still reports its remaining fraction. Merge the two so a
+ * depleted pool shows up as 0% instead of silently disappearing from the dashboard.
+ */
+export function mergeMissingQuotaGroups(primary, fallback) {
+  if (!primary) return fallback || null;
+  if (!fallback) return primary;
+
+  // `retrieveUserQuotaSummary` names the third-party pool "claude-gpt", while `GetUserStatus`
+  // splits it into separate "claude" and "gpt" keys. Match by pool family, otherwise the fallback
+  // would add a duplicate row next to a pool the summary already reported.
+  const family = (key) => {
+    const k = String(key || '').toLowerCase();
+    if (!k) return '';
+    if (k === 'gemini' || k.startsWith('gemini')) return 'gemini';
+    if (k === 'gpt' || k.startsWith('gpt') || k === 'claude' || k.startsWith('claude')) return 'claude-gpt';
+    return k;
+  };
+  const rank = (k) => {
+    const f = family(k);
+    return f === 'gemini' ? 0 : f === 'claude-gpt' ? 1 : 2;
+  };
+  const primaryGroups = Array.isArray(primary.groups) ? primary.groups : [];
+  const fallbackGroups = Array.isArray(fallback.groups) ? fallback.groups : [];
+  const seen = new Set(primaryGroups.map((g) => g && family(g.key)).filter(Boolean));
+
+  const merged = primaryGroups.slice();
+  for (const g of fallbackGroups) {
+    if (!g || !g.key) continue;
+    const fam = family(g.key);
+    if (!fam || seen.has(fam)) continue;
+    seen.add(fam);
+    merged.push(g);
+  }
+  merged.sort((a, b) => rank(a.key) - rank(b.key));
+
+  const primaryBuckets = Array.isArray(primary.buckets) ? primary.buckets : [];
+  const buckets = primaryBuckets.slice();
+  const seenBucket = new Set(primaryBuckets.map((b) => b && family(b.key)).filter(Boolean));
+  for (const g of merged) {
+    if (!g || !g.key) continue;
+    const fam = family(g.key);
+    if (!fam || seenBucket.has(fam)) continue;
+    const win = g.fiveHour || g.weekly;
+    if (!win) continue;
+    seenBucket.add(fam);
+    buckets.push({
+      key: g.key,
+      label: g.label,
+      remainingFraction: win.remainingFraction ?? null,
+      remainingPct: win.remainingPct ?? null,
+      resetTime: win.resetTime || '',
+      resetInSec: win.resetInSec ?? null,
+      modelCount: 0
+    });
+  }
+  buckets.sort((a, b) => rank(a.key) - rank(b.key));
+
+  return {
+    ...primary,
+    planName: primary.planName || fallback.planName || '',
+    availablePromptCredits: primary.availablePromptCredits ?? fallback.availablePromptCredits ?? null,
+    availableFlowCredits: primary.availableFlowCredits ?? fallback.availableFlowCredits ?? null,
+    groups: merged,
     buckets
   };
 }
@@ -399,13 +479,9 @@ export function createLanguageServerClient({
             summaryRes.ok && summaryRes.data
               ? parseQuotaSummary(summaryRes.data, nowDone, { planName: statusParsed?.planName || '' })
               : null;
-          const parsed = summaryParsed
-            ? {
-                ...summaryParsed,
-                availablePromptCredits: statusParsed?.availablePromptCredits ?? null,
-                availableFlowCredits: statusParsed?.availableFlowCredits ?? null
-              }
-            : statusParsed;
+          // The summary drops a group once its weekly pool is nearly exhausted; backfill it from the
+          // per-model status endpoint so depleted pools still render instead of vanishing.
+          const parsed = mergeMissingQuotaGroups(summaryParsed, statusParsed);
           if (parsed) {
             const enriched = {
               ...parsed,

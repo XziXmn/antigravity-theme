@@ -9,8 +9,8 @@
       "bytes": 31151
     },
     "daemon/account-oauth.mjs": {
-      "sha256": "b395b68a03e4b3cc762eed0362e91422a1089b6391aa16b1da8aab24705c9edd",
-      "bytes": 29770
+      "sha256": "3280988238c8bd91efddfce809a5f9c54f0bac009c6d516307642bf305ca973d",
+      "bytes": 31053
     },
     "daemon/accounts.mjs": {
       "sha256": "a65728cc9679e6aaedc23adacf4f41a26b0b360fcf780cf786e23969611b2b74",
@@ -41,8 +41,8 @@
       "bytes": 11216
     },
     "daemon/ls-client.mjs": {
-      "sha256": "327cb32c6d83f7463803ebe0ea80d1419632cc293cc4e27f0129d57f62b2abe7",
-      "bytes": 20785
+      "sha256": "0820e025adcdfeffca7daa66b19bc2c5446975ba9b217c2d1cb5027ba5f44e1b",
+      "bytes": 24358
     },
     "daemon/ls-log.mjs": {
       "sha256": "bc81e76d861392490903eede432ecc64913acb8617835cc7aa01b74fb0509834",
@@ -221,8 +221,8 @@
       "bytes": 49375
     },
     "runtime/79-accounts-dashboard.js": {
-      "sha256": "85d5ba35f09a8689c4a8ec4c6e666194c0c34d417e3e2ce2722853cca9ad3f2f",
-      "bytes": 117119
+      "sha256": "5e5408a793c6d63e0c885a6da4be996b7dab6175e310c1942b5eace6d0cf1f0a",
+      "bytes": 118472
     },
     "runtime/90-tail.js": {
       "sha256": "55515d618a87f256641634d22414c52b10fd9d3e4465db4a24432bcc8b174ae4",

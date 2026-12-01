@@ -12,7 +12,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { URL } from 'node:url';
 import { decodeJwtEmail, normalizeCredEmail } from './credential-vault.mjs';
-import { discoverLiveHub, parseQuotaSummary } from './ls-client.mjs';
+import { discoverLiveHub, parseQuotaSummary, mergeMissingQuotaGroups } from './ls-client.mjs';
 
 export const OFFICIAL_OAUTH_CLIENT_PAIRS = Object.freeze([
   {
@@ -555,7 +555,19 @@ export function parseAvailableModelsQuota(rawJson, nowMs = Date.now(), { planNam
     const win = pools.get(key);
     if (!win) continue;
     const label = key === 'gemini' ? 'Gemini' : 'Claude / GPT';
-    groups.push({ key, label, fiveHour: win, weekly: null });
+    // A reset further out than 6h is a weekly bucket, not a 5-hour one; the per-model endpoint only
+    // carries a single window per model, so classify it instead of always parking it in fiveHour.
+    const isWeekly = typeof win.resetInSec === 'number' && win.resetInSec > 6 * 3600;
+    // A reported 100% is min(5h, weekly), so both pools are provably untouched. Fill the weekly window
+    // too; otherwise a full-quota card would drop its weekly row while a depleted one kept it.
+    const bothFull = !isWeekly && !win.expiredReset && win.remainingFraction === 1;
+    const fullWeekly = { remainingFraction: 1, remainingPct: 100, resetTime: '', resetInSec: null };
+    groups.push({
+      key,
+      label,
+      fiveHour: isWeekly ? null : win,
+      weekly: isWeekly ? win : bothFull ? fullWeekly : null
+    });
     buckets.push({
       key,
       label,
@@ -739,7 +751,11 @@ export async function fetchAccountCloudCodeQuota({
     const sumParsed = sumRes.ok && sumRes.data ? parseQuotaSummary(sumRes.data, doneNow, { planName }) : null;
     let quota = sumParsed;
 
-    if (!quota) {
+    // Google drops a model group from retrieveUserQuotaSummary once that group's weekly pool is near
+    // exhaustion, which used to leave a depleted Gemini pool invisible (and made the card fall back to
+    // a 100% Claude/GPT row). fetchAvailableModels still carries the per-model fraction, so backfill.
+    const missingGemini = !quota || !Array.isArray(quota.groups) || !quota.groups.some((g) => g.key === 'gemini');
+    if (missingGemini) {
       const famRes = await callWithAuthRetry(baseUrl, '/v1internal:fetchAvailableModels', reqBody);
       if (isHardStopStatus(famRes.status)) {
         lastStatus = famRes.status;
@@ -748,7 +764,8 @@ export async function fetchAccountCloudCodeQuota({
         break;
       }
       if (famRes.ok && famRes.data) {
-        quota = parseAvailableModelsQuota(famRes.data, nowFn(), { planName });
+        const famParsed = parseAvailableModelsQuota(famRes.data, nowFn(), { planName });
+        quota = mergeMissingQuotaGroups(quota, famParsed);
       }
       if (!quota) {
         lastErr = sumRes.error || famRes.error || lcaRes.error || 'CloudCode quota unavailable';

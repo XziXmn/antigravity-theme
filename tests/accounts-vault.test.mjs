@@ -1527,6 +1527,233 @@ test('refreshQuota("all") polls background accounts serially with a gap between 
   }
 });
 
+test('CloudCode backfills a depleted Gemini pool that retrieveUserQuotaSummary omits', async () => {
+  const now = Date.parse('2026-12-01T02:15:00Z');
+  const raw = buildVaultCredentialJson({
+    accessToken: 'ya29.depleted',
+    refreshToken: '1//rdep',
+    expiryDate: now + 3600_000,
+    email: 'depleted@test.com'
+  });
+  const seen = [];
+
+  const res = await fetchAccountCloudCodeQuota({
+    rawCredentialJson: raw,
+    email: 'depleted@test.com',
+    oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+    nowFn: () => now,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      seen.push(u);
+      if (u.includes('loadCodeAssist')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ cloudaicompanionProject: 'aicode-consumers', paidTier: { id: 'g1-pro-tier' } })
+        };
+      }
+      if (u.includes('retrieveUserQuotaSummary')) {
+        // Real Google behaviour once a group's weekly pool is nearly exhausted: the group is omitted.
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              groups: [
+                {
+                  displayName: 'Claude and GPT models',
+                  buckets: [
+                    { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1 },
+                    { bucketId: '3p-5h', window: '5h', remainingFraction: 1 }
+                  ]
+                }
+              ]
+            })
+        };
+      }
+      if (u.includes('fetchAvailableModels')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              models: {
+                'gemini-3-flash': {
+                  displayName: 'Gemini 3 Flash',
+                  quotaInfo: { remainingFraction: 0.0023173, resetTime: '2026-12-03T08:45:37Z' }
+                },
+                'claude-opus-5-5-high': {
+                  displayName: 'Claude Opus 5.5 (High)',
+                  quotaInfo: { remainingFraction: 1, resetTime: '2026-12-01T07:14:51Z' }
+                }
+              }
+            })
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    }
+  });
+
+  assert.ok(
+    seen.some((u) => u.includes('fetchAvailableModels')),
+    'a summary response missing the gemini group must trigger the per-model fallback'
+  );
+  assert.equal(res.ok, true);
+  const geminiPool = res.quota.groups.find((g) => g.key === 'gemini');
+  assert.ok(geminiPool, 'the depleted Gemini pool must still be reported');
+  assert.equal(geminiPool.fiveHour, null, 'a 54h reset belongs to the weekly window, not 5h');
+  assert.equal(geminiPool.weekly.remainingPct, 0, 'a near-zero weekly pool must round down to 0%');
+  assert.ok(geminiPool.weekly.resetInSec > 6 * 3600, 'weekly reset must stay in the weekly window');
+  const claudePool = res.quota.groups.find((g) => g.key === 'claude-gpt');
+  assert.equal(claudePool.fiveHour.remainingPct, 100, 'the healthy group keeps both windows from the summary');
+  assert.equal(claudePool.weekly.remainingPct, 100);
+  assert.equal(res.quota.groups[0].key, 'gemini', 'Gemini must stay sorted first');
+});
+
+test('a full quota reported by fetchAvailableModels fills both windows', async () => {
+  const now = Date.parse('2026-12-01T02:15:00Z');
+  const raw = buildVaultCredentialJson({
+    accessToken: 'ya29.full',
+    refreshToken: '1//rfull',
+    expiryDate: now + 3600_000,
+    email: 'full@test.com'
+  });
+
+  const res = await fetchAccountCloudCodeQuota({
+    rawCredentialJson: raw,
+    email: 'full@test.com',
+    oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
+    nowFn: () => now,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('loadCodeAssist')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ cloudaicompanionProject: 'aicode-consumers' }) };
+      }
+      if (u.includes('retrieveUserQuotaSummary')) {
+        // Gemini omitted even though the pool is untouched.
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              groups: [
+                {
+                  displayName: 'Claude and GPT models',
+                  buckets: [
+                    { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1 },
+                    { bucketId: '3p-5h', window: '5h', remainingFraction: 1 }
+                  ]
+                }
+              ]
+            })
+        };
+      }
+      if (u.includes('fetchAvailableModels')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              models: {
+                'gemini-3-flash': {
+                  displayName: 'Gemini 3 Flash',
+                  quotaInfo: { remainingFraction: 1, resetTime: '2026-12-01T07:37:34Z' }
+                }
+              }
+            })
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    }
+  });
+
+  const geminiPool = res.quota.groups.find((g) => g.key === 'gemini');
+  assert.ok(geminiPool, 'the untouched Gemini pool must be reported');
+  assert.equal(geminiPool.fiveHour.remainingPct, 100);
+  assert.equal(geminiPool.weekly.remainingPct, 100, 'an untouched pool must also expose its weekly row');
+});
+
+test('quota cards hide the 5h row whenever the weekly pool is effectively gone', async () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'core', 'runtime', '79-accounts-dashboard.js'), 'utf8');
+  assert.ok(
+    src.includes('const hideFiveHour = Boolean(') && src.includes('liveWk.remainingPct <= 1'),
+    'the account card must derive one hide rule from the weekly pool'
+  );
+  assert.ok(
+    src.includes('(hideFiveHour ? \'\' : renderAccMeterRow(s.win5h'),
+    'the account card must drop the 5h row when that rule matches'
+  );
+  assert.ok(
+    src.includes("(hideFiveHour ? '' : renderOvLine('5h 限额', g.fh))"),
+    'the overview panel must follow the same rule'
+  );
+});
+
+test('mergeMissingQuotaGroups only backfills absent pools and keeps existing windows intact', async () => {
+  const { mergeMissingQuotaGroups, parseUserStatusQuota } = await import('../core/daemon/ls-client.mjs');
+  const primary = {
+    ok: true,
+    planName: 'Pro',
+    availablePromptCredits: null,
+    availableFlowCredits: null,
+    groups: [{ key: 'claude-gpt', label: 'Claude / GPT', fiveHour: { remainingPct: 100 }, weekly: { remainingPct: 100 } }],
+    buckets: [{ key: 'claude-gpt', remainingPct: 100 }]
+  };
+  const fallback = {
+    ok: true,
+    planName: '',
+    availablePromptCredits: 500,
+    availableFlowCredits: 100,
+    groups: [
+      { key: 'gemini', label: 'Gemini', fiveHour: null, weekly: { remainingPct: 1, resetInSec: 200008 } },
+      { key: 'claude-gpt', label: 'Claude / GPT', fiveHour: { remainingPct: 42 }, weekly: null }
+    ],
+    buckets: [{ key: 'gemini', remainingPct: 1 }]
+  };
+
+  const merged = mergeMissingQuotaGroups(primary, fallback);
+  assert.equal(merged.groups.length, 2);
+  assert.equal(merged.groups[0].key, 'gemini');
+  assert.equal(merged.groups[0].weekly.remainingPct, 1);
+  assert.equal(merged.groups[1].fiveHour.remainingPct, 100, 'an existing pool must never be overwritten by the fallback');
+  assert.equal(merged.planName, 'Pro');
+  assert.equal(merged.availablePromptCredits, 500, 'credits still come from the status endpoint');
+
+  // GetUserStatus splits the third-party pool into "claude" and "gpt"; neither may be appended as a
+  // duplicate row when the summary already reported the combined "claude-gpt" pool.
+  const splitFallback = {
+    ok: true,
+    groups: [
+      { key: 'gemini', label: 'Gemini', fiveHour: null, weekly: { remainingPct: 3 } },
+      { key: 'claude', label: 'Claude', fiveHour: { remainingPct: 100 }, weekly: null }
+    ],
+    buckets: [{ key: 'claude', remainingPct: 100 }]
+  };
+  const noDupes = mergeMissingQuotaGroups(primary, splitFallback);
+  assert.equal(noDupes.groups.length, 2, 'claude must not duplicate the existing claude-gpt pool');
+  assert.deepEqual(
+    noDupes.groups.map((g) => g.key),
+    ['gemini', 'claude-gpt']
+  );
+
+  const statusParsed = parseUserStatusQuota(
+    {
+      userStatus: {
+        planStatus: { planInfo: { planName: 'Pro' } },
+        cascadeModelConfigData: {
+          clientModelConfigs: [
+            { label: 'Gemini 3 Flash', quotaInfo: { remainingFraction: 0.0023, resetTime: '2026-12-03T08:45:37Z' } }
+          ]
+        }
+      }
+    },
+    Date.parse('2026-12-01T02:15:00Z')
+  );
+  assert.equal(statusParsed.groups[0].key, 'gemini');
+  assert.equal(statusParsed.groups[0].fiveHour, null, 'a multi-day reset must not be reported as a 5h window');
+  assert.ok(statusParsed.groups[0].weekly.resetInSec > 6 * 3600);
+});
+
 test('requests table truncates long model names with ellipsis and keeps full name in title', () => {
   const jsSrc = fs.readFileSync(path.join(process.cwd(), 'core/runtime/79-accounts-dashboard.js'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(process.cwd(), 'core/styles/49-accounts-dashboard.css'), 'utf8');
