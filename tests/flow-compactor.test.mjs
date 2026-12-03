@@ -16,8 +16,11 @@ import {
 import {
   CODEX_COMPACTION_MARKER,
   estimateModelContextWindow,
+  estimatePayloadTokens,
   splitHistoryForCodexCompact,
   isNativeCompactionRequest,
+  isValidNativeCompactionResponse,
+  resolveCompactModelCandidates,
   rewriteNativeCompactionRequest,
   buildCompactionSummaryPayload,
   buildCompactedContents,
@@ -120,6 +123,18 @@ test('buildCompactedContents injects first-person anchor and resists anchor drif
   assert.equal(badBuilt.applied, false);
 });
 
+test('token estimates include declared tools', () => {
+  const request = { contents: [makeTurn('user', 'Compile the project')] };
+  const tools = [{ functionDeclarations: [{ name: 'build', description: 'Build the project' }] }];
+  assert.ok(estimatePayloadTokens({ request: { ...request, tools } }) > estimatePayloadTokens({ request }));
+});
+
+test('single-message native compaction requires a checkpoint signal', () => {
+  const payload = (text) => ({ request: { contents: [makeTurn('user', text)] } });
+  assert.equal(isNativeCompactionRequest(payload('Prepare a handoff summary. ' + 'a'.repeat(49000))), false);
+  assert.equal(isNativeCompactionRequest(payload('Create a conversation checkpoint.')), true);
+});
+
 test('isNativeCompactionRequest and rewriteNativeCompactionRequest strip tools and inlineData', () => {
   const nativePayload = {
     model: 'gemini-4-neon',
@@ -134,6 +149,8 @@ test('isNativeCompactionRequest and rewriteNativeCompactionRequest strip tools a
   };
   assert.equal(isNativeCompactionRequest(nativePayload), true);
   const rewritten = rewriteNativeCompactionRequest(nativePayload);
+  assert.equal(rewritten.model, nativePayload.model);
+  assert.equal(rewriteNativeCompactionRequest(nativePayload, { compactModel: 'gemini-4-carbon-low' }).model, 'gemini-4-carbon-low');
   assert.equal(rewritten.request.tools, undefined);
   assert.ok(rewritten.request.contents[0].parts[0].text.includes('媒体附件已省略'));
   assert.ok(rewritten.request.contents[2].parts.some((p) => p.text.includes('Codex 精简压缩规范')));
@@ -465,6 +482,7 @@ test('buildCompactionSummaryPayload merges consecutive user roles and uses clean
     makeTurn('user', 'Second adjacent user turn')
   ];
   const out = buildCompactionSummaryPayload(basePayload, head);
+  assert.equal(out.model, 'gemini-4-hydrogen-low');
   assert.ok(out.request.generationConfig.maxOutputTokens >= 8192);
   const sysText = out.request.systemInstruction.parts.map((p) => p.text).join('\n');
   assert.doesNotMatch(sysText, /CUSTOM_PERSONA_SHOULD_NOT_LEAK_TO_COMPACTOR/);
@@ -473,7 +491,7 @@ test('buildCompactionSummaryPayload merges consecutive user roles and uses clean
   assert.equal(out.request.contents[0].parts.length, 3);
 });
 
-test('runCompaction falls back to gemini-3.8-flash-low on primary error and records lastError on failure', async () => {
+test('runCompaction starts with Hydrogen Low and falls back in order without inheriting the conversation model', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-compactor-fb-'));
   try {
     const cid = '22222222-3333-4444-8555-666666666666';
@@ -493,7 +511,7 @@ test('runCompaction falls back to gemini-3.8-flash-low on primary error and reco
       reason: 'manual',
       sendUpstream: async ({ payloadObj }) => {
         seenModels.push(payloadObj.model);
-        if (payloadObj.model === 'gemini-4-neon-high') {
+        if (payloadObj.model !== 'gemini-3.5-flash-lite') {
           return { status: 500, body: 'internal error' };
         }
         return {
@@ -503,9 +521,12 @@ test('runCompaction falls back to gemini-3.8-flash-low on primary error and reco
       }
     });
     assert.equal(rOk.ok, true);
-    assert.deepEqual(seenModels, ['gemini-4-neon-high', 'gemini-3.8-flash-low']);
+    const expectedModels = ['gemini-4-hydrogen-low', 'gemini-4-carbon-low', 'gemini-3-flash', 'gemini-3.5-flash-lite'];
+    assert.deepEqual(seenModels, expectedModels);
     assert.equal(compactor.getStatus(cid).lastError, '');
 
+    assert.equal(resolveCompactModelCandidates({ compactModel: 'gemini-4-carbon-low' })[0], 'gemini-4-carbon-low');
+    const failedModels = [];
     const cidFail = '33333333-4444-4555-8666-777777777777';
     compactor.captureTurnPayload(cidFail, { model: 'gemini-4-neon-high', request: { contents: turns } }, { model: 'gemini-4-neon-high' });
     const rFail = await compactor.runCompaction(cidFail, {
@@ -513,12 +534,167 @@ test('runCompaction falls back to gemini-3.8-flash-low on primary error and reco
       authHeaders: { authorization: 'Bearer test' },
       keepTailTokens: 20000,
       reason: 'manual',
-      sendUpstream: async () => ({ status: 502, body: 'bad gateway' })
+      sendUpstream: async ({ payloadObj }) => {
+        failedModels.push(payloadObj.model);
+        return { status: 502, body: 'bad gateway' };
+      }
     });
     assert.equal(rFail.ok, false);
+    assert.deepEqual(failedModels, expectedModels);
     assert.equal(compactor.getStatus(cidFail).lastError, 'COMPACT_HTTP_502');
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 }); } catch {}
+  }
+});
+
+test('runCompaction skips non-native Magpie models, rewrites /v1beta path to /v1internal, and falls back to Carbon Low', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-compactor-mp-'));
+  try {
+    const cidMp = '44444444-5555-4666-8777-888888888888';
+    const compactor = createFlowCompactor({ compactionDir: tmpDir });
+    const turns = [];
+    for (let i = 0; i < 6; i += 1) {
+      turns.push(makeTurn('user', `U${i}: ${'X'.repeat(2400)}`));
+      turns.push(makeTurn('model', `M${i}: ${'Y'.repeat(2400)}`));
+    }
+    compactor.captureTurnPayload(
+      cidMp,
+      { model: 'ag-mp-dbb9899470-max', request: { contents: turns } },
+      {
+        model: 'ag-mp-dbb9899470-max',
+        reqPath: '/v1beta/models/ag-mp-dbb9899470-max:streamGenerateContent?alt=sse'
+      }
+    );
+
+    const seenCalls = [];
+    const rMp = await compactor.runCompaction(cidMp, {
+      upstream: 'https://example.invalid',
+      authHeaders: { authorization: 'Bearer test' },
+      keepTailTokens: 20000,
+      reason: 'manual',
+      sendUpstream: async ({ reqPath, payloadObj }) => {
+        seenCalls.push({ reqPath, model: payloadObj.model });
+        return {
+          status: 200,
+          body: 'data: {"candidates":[{"content":{"parts":[{"text":"## Summary\\nNative fallback succeeded cleanly for Magpie-routed session."}]}}]}\n\n'
+        };
+      }
+    });
+    assert.equal(rMp.ok, true);
+    assert.deepEqual(seenCalls, [
+      { reqPath: '/v1internal:streamGenerateContent?alt=sse', model: 'gemini-4-hydrogen-low' }
+    ]);
+
+    const cidCascade = '55555555-6666-4777-8888-999999999999';
+    compactor.captureTurnPayload(
+      cidCascade,
+      { model: 'ag-mp-dbb9899470-max', request: { contents: turns } },
+      {
+        model: 'ag-mp-dbb9899470-max',
+        reqPath: '/v1beta/models/ag-mp-dbb9899470-max:streamGenerateContent?alt=sse'
+      }
+    );
+    const seenCascadeModels = [];
+    const rCascade = await compactor.runCompaction(cidCascade, {
+      upstream: 'https://example.invalid',
+      authHeaders: { authorization: 'Bearer test' },
+      keepTailTokens: 20000,
+      reason: 'manual',
+      sendUpstream: async ({ payloadObj }) => {
+        seenCascadeModels.push(payloadObj.model);
+        if (payloadObj.model === 'gemini-4-hydrogen-low') {
+          return { status: 404, body: 'not found' };
+        }
+        return {
+          status: 200,
+          body: 'data: {"candidates":[{"content":{"parts":[{"text":"## Summary\\nSecondary fallback gemini-4-carbon-low succeeded cleanly."}]}}]}\n\n'
+        };
+      }
+    });
+    assert.equal(rCascade.ok, true);
+    assert.deepEqual(seenCascadeModels, ['gemini-4-hydrogen-low', 'gemini-4-carbon-low']);
+    assert.equal(compactor.getStatus(cidCascade).lastError, '');
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 }); } catch {}
+  }
+});
+
+test('only a valid native summary can arm checkpoint reconciliation', () => {
+  const text = 'The work is complete through the build checks and the next step is the integration test.';
+  const response = (value, finishReason = 'STOP') => ({
+    response: { candidates: [{ content: { parts: [{ text: value }] }, finishReason }] }
+  });
+  const sse = (frame) => `data: ${JSON.stringify(frame)}\n\n`;
+  assert.equal(isValidNativeCompactionResponse(sse(response(text))), true);
+  assert.equal(isValidNativeCompactionResponse(JSON.stringify(response(text))), true);
+  for (const body of [
+    '',
+    sse(response('short')),
+    sse(response(text, 'MAX_TOKENS')),
+    sse(response(text, 'SAFETY')),
+    sse(response(text)) + sse({ error: { message: 'stream failed' } })
+  ]) {
+    assert.equal(isValidNativeCompactionResponse(body), false);
+  }
+});
+
+test('native checkpoint reconciliation retains the old snapshot until adoption and supersedes an in-flight summary', async () => {
+  const compactionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-compactor-native-'));
+  try {
+    const cid = 'native-checkpoint-cid';
+    const compactor = createFlowCompactor({ compactionDir });
+    const oldSummary = 'Shared checkpoint history. '.repeat(30);
+    const summaryTurn = (suffix) => makeTurn('user', `<CONTEXT_SUMMARY>\n${oldSummary}${suffix}\n</CONTEXT_SUMMARY>`);
+    const contents = [summaryTurn('old')];
+    for (let i = 0; i < 18; i += 1) {
+      contents.push(makeTurn('model', `M${i}: ${'X'.repeat(2400)}`));
+      contents.push(makeTurn('user', `U${i}: ${'Y'.repeat(2400)}`));
+    }
+    const checkpoint = makeTurn('user', 'Create a conversation checkpoint.');
+    const summaryResult = {
+      status: 200,
+      body: 'data: {"candidates":[{"content":{"parts":[{"text":"A complete handoff preserves the checked file paths and records remaining implementation work."}]}}]}\n\n'
+    };
+    const options = {
+      upstream: 'https://example.invalid',
+      authHeaders: { authorization: 'Bearer test' },
+      keepTailTokens: 4000,
+      sendUpstream: async () => summaryResult
+    };
+    compactor.captureTurnPayload(cid, { contents });
+    assert.equal((await compactor.runCompaction(cid, options)).ok, true);
+
+    const previousSummary = compactor.getLatestContextSummaryFingerprint(cid);
+    const nativeRequest = { contents: [...contents, checkpoint] };
+    assert.equal(compactor.applyToPayload(cid, nativeRequest, { preserveLastTurn: true }).applied, true);
+    assert.equal(nativeRequest.contents.at(-1), checkpoint);
+    assert.match(nativeRequest.contents[0].parts[0].text, /CODEX_VIRTUAL_COMPACTION_V1/);
+    compactor.recordNativeHijack(cid, { markPendingReset: true, prevSummaryFp: previousSummary });
+    assert.equal(compactor.applyToPayload(cid, { contents }).applied, true);
+    assert.equal(compactor.getStatus(cid).pendingNativeReset, true);
+    assert.equal(createFlowCompactor({ compactionDir }).getStatus(cid).pendingNativeReset, true);
+
+    const laterContents = [...contents, ...contents.slice(1, 16)];
+    compactor.captureTurnPayload(cid, { contents: laterContents });
+    const { promise, resolve } = Promise.withResolvers();
+    const sliding = compactor.runCompaction(cid, { ...options, sendUpstream: () => promise });
+    assert.equal(compactor.getStatus(cid).inFlight, true);
+    const adopted = { contents: [summaryTurn('new'), ...contents.slice(-2)] };
+    assert.equal(compactor.applyToPayload(cid, adopted).applied, false);
+    resolve(summaryResult);
+    assert.equal((await sliding).error, 'superseded_by_native_compaction');
+
+    for (const instance of [compactor, createFlowCompactor({ compactionDir })]) {
+      const status = instance.getStatus(cid);
+      assert.equal(status.virtualActive, false);
+      assert.equal(status.compactedAt, 0);
+      assert.equal(status.pendingNativeReset, false);
+      assert.equal(status.count, 2);
+      assert.equal(status.hijackCount, 1);
+      assert.equal(status.hasSnapshot, false);
+    }
+  } finally {
+    fs.rmSync(compactionDir, { recursive: true, force: true });
   }
 });
 
@@ -594,12 +770,25 @@ test('multi-round incremental compaction stores global splitIdx and keeps applyT
     });
     assert.equal(r1.ok, true);
 
+    const recent = [...turns, ...turns.slice(-4)];
+    compactor.captureTurnPayload(cid, { request: { contents: recent } });
+    const check = (promptTokenCount, keepTailTokens) => compactor.shouldAutoCompact(cid, {
+      promptTokenCount, contextWindow: 10000, thresholdPct: 80, keepTailTokens
+    });
+    assert.equal(check(8500, 3000), false);
+    assert.equal(compactor.getStatus(cid).lastCheck.reason, 'cooldown');
+    assert.equal(check(9100, 3000), true);
+    compactor.captureTurnPayload(cid, { request: { contents: turns.slice(0, 11) } });
+    assert.equal(check(9100, 3000), false);
+    assert.equal(compactor.getStatus(cid).lastCheck.reason, 'too_few_turns');
+
     // Append more turns so round 2 compacts the already-compacted effective history
     const turns2 = [...turns];
     for (let i = 8; i < 16; i += 1) {
       turns2.push(makeTurn('user', `Round2 User ${i}: ${'C'.repeat(2400)}`));
       turns2.push(makeTurn('model', `Round2 Model ${i}: ${'D'.repeat(2400)}`));
     }
+    turns2[30] = structuredClone(turns2[24]);
     compactor.captureTurnPayload(cid, { model: 'gemini-4-neon-high', request: { contents: turns2 } }, { model: 'gemini-4-neon-high' });
 
     const r2 = await compactor.runCompaction(cid, {
@@ -613,7 +802,7 @@ test('multi-round incremental compaction stores global splitIdx and keeps applyT
     assert.equal(r2.status.count, 2);
 
     const diskState = JSON.parse(fs.readFileSync(path.join(tmpDir, `${cid}.json`), 'utf8'));
-    assert.ok(diskState.splitIdx > 16, `expected global splitIdx > 16, got ${diskState.splitIdx}`);
+    assert.equal(diskState.splitIdx, 24, 'keep the selected anchor even when its text repeats later');
 
     const outbound = { request: { contents: structuredClone(turns2) } };
     const applied = compactor.applyToPayload(cid, outbound);
@@ -808,10 +997,11 @@ test('compactor awaitInFlight blocks until running compaction completes and prox
 
 test('proxy holds passthrough SSE stream open until auto-compaction finishes and serializes manual compactNow during active turn', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-stream-gate-'));
-  let releaseTurn = null;
   let releaseCompact = null;
+  let manualTurnRelease = null;
   let compactRequests = 0;
   let turnRequests = 0;
+  let nextTurnEncoding;
 
   const mockUpstream = http.createServer((req, res) => {
     const chunks = [];
@@ -830,18 +1020,14 @@ test('proxy holds passthrough SSE stream open until auto-compaction finishes and
         return;
       }
       turnRequests += 1;
+      if (turnRequests === 2) nextTurnEncoding = req.headers['accept-encoding'];
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
       res.write(`data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [{ text: 'First chunk' }] } }] } })}\n\n`);
-      if (releaseTurn) {
-        await new Promise((r) => {
-          releaseTurn = r;
-        });
-      }
       res.end(
         `data: ${JSON.stringify({
           response: {
             candidates: [{ content: { parts: [{ text: ' done' }] }, finishReason: 'STOP' }],
-            usageMetadata: { promptTokenCount: 7000, candidatesTokenCount: 10 }
+            usageMetadata: { promptTokenCount: turnRequests === 1 ? 7000 : 200, candidatesTokenCount: 10 }
           }
         })}\n\n`
       );
@@ -918,20 +1104,41 @@ test('proxy holds passthrough SSE stream open until auto-compaction finishes and
     assert.equal(compactRequests, 1);
     assert.equal(stream1Ended, false, 'client SSE response must stay open until auto-compaction completes');
 
+    const waitingTurn = await fetch(`http://127.0.0.1:${proxyPort}/v1internal:streamGenerateContent?alt=sse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        authorization: 'Bearer test-token',
+        'Accept-Encoding': 'gzip'
+      },
+      body: payload1,
+      signal: AbortSignal.timeout(10000)
+    });
+    const reader = waitingTurn.body.pipeThrough(new TextDecoderStream()).getReader();
+    let waitingBody = '';
+    while (!waitingBody.includes(': ag-compacting\n\n')) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false, 'waiting turn must receive a heartbeat before the summary completes');
+      waitingBody += value;
+    }
+    assert.equal(turnRequests, 1, 'waiting turn must stay local while compaction is in flight');
+
     releaseCompact();
     const body1 = await req1Promise;
     assert.equal(stream1Ended, true);
     assert.match(body1, /First chunk/);
     assert.ok(events.some((e) => e.type === 'compact' && e.ok === true));
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      waitingBody += value;
+    }
+    assert.match(waitingBody, /First chunk/);
+    assert.match(waitingBody, / done/);
+    assert.equal(nextTurnEncoding, 'identity');
 
     // 2. Manual compactNow during active turn queues into the active turn's stream gate (never concurrent)
-    let resolveTurnGate = null;
-    releaseTurn = () => {}; // non-null sentinel triggers pause inside mockUpstream
-    const origListenHandler = mockUpstream.listeners('request')[0];
-    assert.ok(origListenHandler);
-    // Replace releaseTurn setup cleanly for turn 2
     let manualTurnStarted = false;
-    let manualTurnRelease = null;
     mockUpstream.removeAllListeners('request');
     mockUpstream.on('request', (req, res) => {
       const chunks = [];
@@ -1009,10 +1216,19 @@ test('proxy holds passthrough SSE stream open until auto-compaction finishes and
     assert.equal(c2Res.ok, true);
     assert.equal(stream2Ended, true);
     assert.match(body2, /Active turn/);
-    void resolveTurnGate;
   } finally {
-    await new Promise((r) => server.close(r));
-    await new Promise((r) => mockUpstream.close(r));
+    releaseCompact?.();
+    manualTurnRelease?.();
+    await Promise.all([
+      new Promise((r) => {
+        server.close(r);
+        server.closeAllConnections();
+      }),
+      new Promise((r) => {
+        mockUpstream.close(r);
+        mockUpstream.closeAllConnections();
+      })
+    ]);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

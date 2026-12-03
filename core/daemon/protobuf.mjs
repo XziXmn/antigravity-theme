@@ -194,9 +194,34 @@ export function resolveActualModelName(clientLabel, responseVersion, plannerMode
   return actual;
 }
 
-export function parseGenMetadataRow(r) {
+const USAGE_IDENTITY_KEYS = new Map([
+  ['cascade_id', 'cascadeId'], ['request_id', 'requestId'],
+  ['parent_cascade_id', 'parentCascadeId'], ['root_cascade_id', 'rootCascadeId']
+]);
+
+function readUsageIdentity(chatBytes) {
+  // Chat metadata field 20 is a repeated string key/value message.
+  const identity = {};
+  for (const bytes of parseProtoMulti(chatBytes).get(20) || []) {
+    if (!(bytes instanceof Uint8Array)) continue;
+    const pair = parseProto(bytes);
+    const rawKey = pair.get(1);
+    const rawValue = pair.get(2);
+    if (!(rawKey instanceof Uint8Array) || !(rawValue instanceof Uint8Array)) continue;
+    const field = USAGE_IDENTITY_KEYS.get(Buffer.from(rawKey).toString('utf8'));
+    if (!field) continue;
+    const value = Buffer.from(rawValue).toString('utf8').trim();
+    if (!value || /[\x00-\x1f\x7f\ufffd]/.test(value)) continue;
+    // Conflicting copies of a key cannot establish an identity.
+    identity[field] = field in identity && identity[field] !== value ? '' : value;
+  }
+  return identity;
+}
+
+export function parseGenMetadataRow(r, { includeUsageIdentity = false } = {}) {
   const top = parseProto(r.data);
-  const chat = top.has(1) ? parseProto(top.get(1)) : new Map();
+  const chatBytes = top.get(1);
+  const chat = chatBytes instanceof Uint8Array ? parseProto(chatBytes) : new Map();
   const usage = chat.has(4) ? parseProto(chat.get(4)) : new Map();
   const chatStart = chat.has(9) ? parseProto(chat.get(9)) : new Map();
   const ctxMeta = chatStart.has(10) ? parseProto(chatStart.get(10)) : new Map();
@@ -290,7 +315,8 @@ export function parseGenMetadataRow(r) {
     stream,
     totDur: ttft + stream,
     errCode,
-    errMsg
+    errMsg,
+    ...(includeUsageIdentity ? readUsageIdentity(chatBytes) : {})
   };
 }
 

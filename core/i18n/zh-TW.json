@@ -1578,6 +1578,8 @@
   "Failed to rename conversation": "重新命名對話失敗",
   "Staged index changes and working tree changes": "已暫存變更與工作區變更",
   "Thinking effort": "思考強度",
+  "Higher limits on AI Ultra": "AI Ultra 享有更高額度",
+  "Upgrade to AI Ultra": "升級至 AI Ultra",
   "Note: A change to this setting will only apply to new messages sent to the agent. In-progress responses will use the previous setting value.": "注意：修改此設定僅對隨後發送給 AI 代理的新訊息生效，正在生成中的回覆仍沿用修改前的設定。",
   "Configure external tools via Model Context Protocol.": "透過模型上下文協定 (Model Context Protocol) 設定外部工具。",
   "Allow/deny agent browser actuation access to specific URLs.": "允許或拒絕 AI 代理對特定網址進行瀏覽器操控。",

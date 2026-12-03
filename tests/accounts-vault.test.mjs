@@ -26,7 +26,29 @@ import {
 } from '../core/daemon/account-oauth.mjs';
 import { createAccountsManager } from '../core/daemon/accounts.mjs';
 import { validateRelaunchJob, syncOnboardingStorageFile } from '../core/installer/relaunch-worker.mjs';
-import { createLanguageServerClient } from '../core/daemon/ls-client.mjs';
+import * as lsClientModule from '../core/daemon/ls-client.mjs';
+
+const { createLanguageServerClient } = lsClientModule;
+
+test('quota refresh keeps only unexpired measured windows from the previous pool snapshot', () => {
+  const now = Date.parse('2026-07-01T12:00:00Z');
+  const weekly = { remainingPct: 43, resetTime: '2026-07-02T12:00:00Z', resetInSec: 90000 };
+  const fiveHour = { remainingPct: 81, resetTime: '2026-07-01T13:00:00Z' };
+  const prev = { groups: [{ key: 'claude-gpt', weekly, fiveHour }] };
+  const missing = { groups: [{ key: 'claude', weekly: null, fiveHour: null }] };
+  const inferred = { groups: [{ key: 'claude', weekly: { remainingPct: 100 }, fiveHour }] };
+  const preserve = lsClientModule.preserveUnexpiredQuotaWindows;
+  assert.equal(typeof preserve, 'function');
+  assert.deepEqual(preserve(missing, prev, now).groups[0], {
+    key: 'claude',
+    weekly: { ...weekly, resetInSec: 86400 },
+    fiveHour: { ...fiveHour, resetInSec: 3600 }
+  });
+  assert.equal(preserve(inferred, prev, now).groups[0].weekly.remainingPct, 43);
+  assert.deepEqual(preserve(missing, prev, now + 86400000), missing);
+  assert.equal(weekly.resetInSec, 90000);
+  assert.equal(missing.groups[0].weekly, null);
+});
 
 test('credential-vault extracts email from nested token JSON and computes stable short hash', () => {
   const inner = Buffer.from(
@@ -257,6 +279,7 @@ test('switchAccount fires onBeforeCredentialSwitch before touching OS credential
       }
     };
     let seenOnboarding = null;
+    let seenVaultVerify = null;
     const mgr = createAccountsManager({
       userDir: tmpDir,
       vault: mockVault,
@@ -265,6 +288,7 @@ test('switchAccount fires onBeforeCredentialSwitch before touching OS credential
       },
       relaunchHost: async (opts) => {
         seenOnboarding = opts?.onboardingSync || null;
+        seenVaultVerify = opts?.vaultVerify || null;
         return { ok: true };
       }
     });
@@ -282,6 +306,7 @@ test('switchAccount fires onBeforeCredentialSwitch before touching OS credential
     assert.equal(sw.ok, true);
     assert.deepEqual(events, ['before_switch', 'restore:acc_b']);
     assert.deepEqual(seenOnboarding, { email: 'b@test.com', isGcpTos: null });
+    assert.deepEqual(seenVaultVerify, { accountId: 'acc_b', expectedEmail: 'b@test.com', userDir: tmpDir });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -326,6 +351,7 @@ test('accounts manager supports capture, anti-mismatch switch, timeline, and low
 
     let now = 1000000;
     let relaunchCalls = 0;
+    let currentQuotaPct = 80;
     const mgr = createAccountsManager({
       userDir: tmpDir,
       vault: mockVault,
@@ -336,7 +362,7 @@ test('accounts manager supports capture, anti-mismatch switch, timeline, and low
         getQuotaStatus: async () => ({
           ok: true,
           planName: 'Pro',
-          groups: [{ key: 'gemini', label: 'Gemini', fiveHour: { remainingPct: 80, resetTime: '' }, weekly: { remainingPct: 90, resetTime: '' } }]
+          groups: [{ key: 'gemini', label: 'Gemini', fiveHour: { remainingPct: currentQuotaPct, resetTime: '' }, weekly: { remainingPct: 90, resetTime: '' } }]
         })
       }
     });
@@ -362,14 +388,20 @@ test('accounts manager supports capture, anti-mismatch switch, timeline, and low
     // 4. Enable auto-switch and trigger when A drops to 3%
     await mgr.dispatchAction({ action: 'update_auto_switch', config: { enabled: true, pool: 'gemini', window: 'fiveHour', thresholdPct: 5 } });
     now += 200000;
-    const obs = await mgr.observeLiveStatus({
+    const lowQuota = {
       identity: { email: 'a@test.com', planName: 'Pro' },
       quota: {
         ok: true,
         planName: 'Pro',
         groups: [{ key: 'gemini', label: 'Gemini', fiveHour: { remainingPct: 3, resetTime: '' }, weekly: { remainingPct: 50, resetTime: '' } }]
       }
-    });
+    };
+    const recovered = await mgr.observeLiveStatus(lowQuota);
+    assert.equal(recovered.autoSwitched, false);
+    assert.equal(recovered.overview.accounts.find((a) => a.id === capA.account.id).lastQuota.groups[0].fiveHour.remainingPct, 80);
+    assert.equal(extractCredentialEmail(activeCredRaw), 'a@test.com');
+    currentQuotaPct = 3;
+    const obs = await mgr.observeLiveStatus(lowQuota);
     assert.equal(obs.autoSwitched, true);
     assert.equal(extractCredentialEmail(activeCredRaw), 'b@test.com');
 
@@ -563,20 +595,29 @@ test('79-accounts-dashboard mounts below #ag-settings-nav-wrap inside .settings-
     return walk(body);
   };
 
+  const docListeners = new Map();
+  const intervals = new Map();
+  let nextIntervalId = 0;
   const ctx = {
     window: null,
     document: {
       body,
+      hidden: false,
+      addEventListener: (type, callback) => docListeners.set(type, callback),
+      removeEventListener: (type, callback) => { if (docListeners.get(type) === callback) docListeners.delete(type); },
       createElement: mkEl,
       getElementById: byId,
       querySelector: (sel) => body.querySelector(sel),
       querySelectorAll: () => []
     },
-    __AG_BOOT_PAYLOAD__: { enabled: true, i18nLocale: 'zh-CN' },
+    __AG_BOOT_PAYLOAD__: { enabled: true, i18nLocale: 'zh-CN', showClaudeQuota: true },
     setTimeout,
     clearTimeout,
-    setInterval,
-    clearInterval,
+    setInterval: (callback, delay) => {
+      intervals.set(++nextIntervalId, { callback, delay });
+      return nextIntervalId;
+    },
+    clearInterval: (id) => intervals.delete(id),
     MutationObserver: class { observe() {} disconnect() {} }
   };
   ctx.window = ctx;
@@ -596,6 +637,22 @@ test('79-accounts-dashboard mounts below #ag-settings-nav-wrap inside .settings-
   assert.ok(!accPane.innerHTML.includes('data-subtab'), 'Settings pane must not include heatmap subtabs');
   assert.ok(!accPane.innerHTML.includes('ag-zc-heat-grid'), 'Settings pane must not render heatmap');
   assert.ok(!accPane.innerHTML.includes('data-acc-alias'), 'Settings pane must not render alias input');
+
+  ctx.__ag_on_accounts_response('', {
+    overview: {
+      accounts: [{
+        id: 'only-5h',
+        email: 'example@example.test',
+        lastQuota: { groups: [
+          { key: 'gemini', fiveHour: { remainingPct: 100 }, weekly: null },
+          { key: 'claude-gpt', fiveHour: { remainingPct: 37, resetTime: '2025-01-01T00:00:00Z', disabled: true, disabledReason: 'Paused after weekly limit' }, weekly: { remainingPct: 0 } }
+        ] }
+      }]
+    }
+  });
+  assert.match(accPane.innerHTML, /ag-acc-meter-lbl">周额<\/span>[^\n]*?style="width:0%"[^\n]*?ag-acc-meter-pct">—<\/span>/);
+
+  assert.match(accPane.innerHTML, /data-disabled="true" title="Paused after weekly limit"[^\n]*?ag-acc-meter-pct">37%<\/span>/);
 
   const tbBtn = byId('ag-topbar-usage-btn');
   assert.ok(tbBtn, '#ag-topbar-usage-btn must mount before titlebar-more-actions');
@@ -676,6 +733,31 @@ test('79-accounts-dashboard mounts below #ag-settings-nav-wrap inside .settings-
   ctx.__ag_refresh_topbar_usage();
   assert.equal(paneWrites, 0, 'sync_accounts_dialog must not rewrite #ag-accounts-pane innerHTML');
   assert.equal(popWrites, 0, 'refresh_topbar_usage must not rewrite #ag-usage-popover innerHTML when signature unchanged');
+  const visibilityChanged = docListeners.get('visibilitychange');
+  assert.equal(typeof visibilityChanged, 'function');
+  const popTimers = () => [...intervals.values()].filter((entry) => entry.delay === 5000);
+  const requestPayloads = [];
+  ctx.__agUsageAnalytics = (payload) => {
+    const request = JSON.parse(payload);
+    requestPayloads.push(request);
+    ctx.__ag_on_usage_analytics(request.reqId, { ok: false });
+  };
+  const [previousTimer] = popTimers();
+  assert.ok(previousTimer);
+  ctx.document.hidden = true;
+  visibilityChanged();
+  assert.equal(popTimers().length, 0);
+  previousTimer.callback();
+  assert.equal(requestPayloads.length, 0);
+  ctx.document.hidden = false;
+  visibilityChanged();
+  assert.equal(requestPayloads.length, 1);
+  assert.equal(requestPayloads[0].force, false);
+  assert.equal(popTimers().length, 1);
+  ctx.__ag_accounts_cleanup();
+  assert.equal(docListeners.has('visibilitychange'), false);
+  assert.equal(popTimers().length, 0);
+
   } finally {
     ctx.__ag_accounts_cleanup?.();
   }
@@ -1117,6 +1199,11 @@ test('offline account quota reconciles elapsed resetTime and fallback updatedAt+
                   // No resetTime, only resetInSec=1800 (30m from 1h ago -> expired 30m ago)
                   fiveHour: { remainingFraction: 0.01, remainingPct: 1, resetTime: '', resetInSec: 1800 },
                   weekly: { remainingFraction: 0.24, remainingPct: 24, resetTime: new Date(now + 500_000_000).toISOString(), resetInSec: 500_000 }
+                },
+                {
+                  key: 'claude-gpt',
+                  fiveHour: { remainingPct: 37, disabled: true, resetTime: new Date(now - 1000).toISOString() },
+                  weekly: { remainingPct: 0 }
                 }
               ]
             }
@@ -1136,11 +1223,14 @@ test('offline account quota reconciles elapsed resetTime and fallback updatedAt+
     assert.equal(bak.lastQuota.groups[0].fiveHour.remainingPct, 100);
     assert.equal(bak.lastQuota.groups[0].fiveHour.resetInSec, 0);
     assert.equal(bak.lastQuota.groups[0].weekly.remainingPct, 24);
+    assert.equal(bak.lastQuota.groups[1].fiveHour.remainingPct, 37);
+    assert.equal(bak.lastQuota.groups[1].fiveHour.disabled, true);
 
     // Verify reconciliation persisted to accounts.json
     const persisted = JSON.parse(fs.readFileSync(storePath, 'utf8'));
     const persistedBak = persisted.accounts.find((a) => a.id === 'acc_expired_by_fallback');
     assert.equal(persistedBak.lastQuota.groups[0].fiveHour.remainingPct, 100);
+    assert.equal(persistedBak.lastQuota.groups[1].fiveHour.remainingPct, 37);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

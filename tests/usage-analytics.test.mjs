@@ -14,6 +14,8 @@ import {
   inferPreSampleResets,
   computeQuotaStats,
   projectPoolMonthlyQuota,
+  classifyModelSource,
+  extractThirdPartyProvider,
   createUsageAnalytics
 } from '../core/daemon/usage-analytics.mjs';
 
@@ -36,23 +38,36 @@ function encodeVarintField(fieldNum, val) {
   return Buffer.concat([encodeVarint((fieldNum << 3) | 0), encodeVarint(val)]);
 }
 
-function buildGenMetaBlob({ inputTokens, cacheReadTokens, outputTokens, modelName, stepIdx = 0, errCode = 0 }) {
+function encodeDuration(ms) {
+  return Buffer.concat([encodeVarintField(1, Math.floor(ms / 1000)), encodeVarintField(2, (ms % 1000) * 1e6)]);
+}
+
+function buildGenMetaBlob({
+  inputTokens, cacheReadTokens, outputTokens, modelName, stepIdx = 0, errCode = 0,
+  ttftMs = 1000, streamMs = 2000, attributes = [], errMsg = ''
+}) {
   const usage = Buffer.concat([
     encodeVarintField(2, inputTokens),
     encodeVarintField(3, outputTokens),
     encodeVarintField(5, cacheReadTokens)
   ]);
-  const ttft = encodeVarintField(1, 1);
-  const stream = encodeVarintField(1, 2);
   const parts = [
     encodeBytes(4, usage),
-    encodeBytes(11, ttft),
-    encodeBytes(12, stream),
+    encodeBytes(11, encodeDuration(ttftMs)),
+    encodeBytes(12, encodeDuration(streamMs)),
     encodeBytes(21, Buffer.from(modelName, 'utf8'))
   ];
-  if (errCode) parts.push(encodeBytes(17, encodeVarintField(5, errCode)));
+  for (const [key, value] of attributes) {
+    parts.push(encodeBytes(20, Buffer.concat([
+      encodeBytes(1, Buffer.from(key)), encodeBytes(2, Buffer.from(value))
+    ])));
+  }
+  if (errCode) parts.push(encodeBytes(17, Buffer.concat([
+    encodeVarintField(5, errCode), encodeBytes(3, Buffer.from(errMsg))
+  ])));
   const chat = Buffer.concat(parts);
-  return Buffer.concat([encodeBytes(1, chat), encodeVarintField(2, stepIdx)]);
+  const step = stepIdx >= 0 ? encodeVarintField(2, stepIdx) : Buffer.alloc(0);
+  return Buffer.concat([encodeBytes(1, chat), step]);
 }
 
 function buildStepMetaBlob(ms) {
@@ -60,6 +75,341 @@ function buildStepMetaBlob(ms) {
   const tsMsg = encodeVarintField(1, sec);
   return encodeBytes(1, tsMsg);
 }
+
+function createUsageFixture(t, DatabaseSync, options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-usage-fixture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const conversationsDir = path.join(root, 'conversations');
+  fs.mkdirSync(conversationsDir);
+  const nowMs = new Date(2026, 10, 26, 12).getTime();
+  const analytics = createUsageAnalytics({
+    getDatabaseSync: () => DatabaseSync, conversationsDir, userDir: root, nowFn: () => nowMs, ...options
+  });
+  return { root, conversationsDir, analytics, nowMs };
+}
+
+function usageCid(number) {
+  return `00000000-0000-0000-0000-${String(number).padStart(12, '0')}`;
+}
+
+function writeUsageConversation(DatabaseSync, conversationsDir, cid, {
+  when, events, trajectoryType = 4, refs = [], parentCid = '', rootCid = ''
+}) {
+  const dbPath = path.join(conversationsDir, `${cid}.db`);
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);
+      CREATE TABLE trajectory_meta (trajectory_type INTEGER);
+      CREATE TABLE trajectory_metadata_blob (data BLOB);
+      CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);`);
+    db.prepare('INSERT INTO trajectory_meta VALUES (?)').run(trajectoryType);
+    if (parentCid || rootCid) {
+      db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(Buffer.concat([
+        encodeBytes(5, Buffer.from(parentCid)), encodeBytes(6, Buffer.from(rootCid))
+      ]));
+    }
+    const addRef = db.prepare('INSERT INTO parent_references VALUES (?, ?)');
+    for (const [index, [refCid, cutoff]] of refs.entries()) {
+      const step = cutoff === undefined ? Buffer.alloc(0) : encodeVarintField(2, cutoff);
+      addRef.run(index, Buffer.concat([encodeBytes(6, Buffer.from(refCid)), step]));
+    }
+    const addStep = db.prepare('INSERT OR IGNORE INTO steps VALUES (?, ?)');
+    const addGen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    for (const [index, event] of events.entries()) {
+      const { ts = when, stepIdx = index, genIdx = index, ...metadata } = event;
+      if (stepIdx >= 0) addStep.run(stepIdx, buildStepMetaBlob(ts));
+      addGen.run(genIdx, buildGenMetaBlob({
+        modelName: 'Gemini 4 Neon', inputTokens: 10, cacheReadTokens: 0, outputTokens: 0, stepIdx, ...metadata
+      }));
+    }
+  } finally {
+    db.close();
+  }
+  return dbPath;
+}
+
+test('fork cutoffs include zero and reconcile cached copies as parents appear and disappear', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbOpens = [];
+  class CountedDb extends DatabaseSync {
+    constructor(filename, options) {
+      super(filename, options);
+      dbOpens.push(path.basename(filename));
+    }
+  }
+  const { conversationsDir, analytics, nowMs } = createUsageFixture(t, DatabaseSync, { getDatabaseSync: () => CountedDb });
+  const parent = usageCid(9);
+  const forks = [usageCid(1), usageCid(2)];
+  const when = nowMs - 60_000;
+  for (const [index, fork] of forks.entries()) {
+    writeUsageConversation(DatabaseSync, conversationsDir, fork, {
+      when, refs: [[parent, index === 0 ? 0 : undefined]], events: [{}, { inputTokens: 20 }]
+    });
+  }
+  const dashboard = () => analytics.getDashboardData({ range: 'today', heatmapDays: 30 });
+  assert.equal(dashboard().summary.totalTokens, 60);
+  const parentFile = writeUsageConversation(DatabaseSync, conversationsDir, parent, { when, events: [{}] });
+  assert.deepEqual(dashboard().recentRequests.map(({ cid, genIdx, totalTokens }) => [cid, genIdx, totalTokens]).sort(), [
+    [forks[0], 1, 20], [forks[1], 1, 20], [parent, 0, 10]
+  ]);
+  fs.unlinkSync(parentFile);
+  assert.equal(dashboard().summary.totalTokens, 60);
+  assert.deepEqual(dbOpens, [...forks, parent].map((cid) => `${cid}.db`));
+});
+
+test('keeps a distinct request in a fork prefix when the parent has another request at that step', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { conversationsDir, analytics, nowMs } = createUsageFixture(t, DatabaseSync);
+  const parent = usageCid(1);
+  const fork = usageCid(2);
+  const when = nowMs - 60_000;
+  writeUsageConversation(DatabaseSync, conversationsDir, parent, {
+    when, events: [{ attributes: [['request_id', 'parent-request']] }]
+  });
+  writeUsageConversation(DatabaseSync, conversationsDir, fork, {
+    when, refs: [[parent, 0]], events: [
+      { inputTokens: 30, attributes: [['request_id', 'distinct-request']] },
+      { stepIdx: 0, inputTokens: 50, errCode: 503 },
+      { stepIdx: 0, attributes: [['cascade_id', fork]] }
+    ]
+  });
+  const { summary } = analytics.getDashboardData({ range: 'today', heatmapDays: 30 });
+  assert.equal(summary.requests, 4);
+  assert.equal(summary.totalTokens, 100);
+  assert.equal(summary.errorCount, 1);
+});
+
+test('uses authoritative request IDs and preserves unique /btw and child request attribution', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { root, conversationsDir, analytics, nowMs } = createUsageFixture(t, DatabaseSync);
+  const parent = usageCid(9);
+  const sideQuestion = usageCid(1);
+  const worker = usageCid(2);
+  const unrelated = usageCid(3);
+  const missing = usageCid(4);
+  const when = nowMs - 60_000;
+  const request = (cid, id) => [['cascade_id', cid], ['request_id', id]];
+  fs.writeFileSync(path.join(root, 'account-timeline.json'), JSON.stringify([
+    { email: 'first@test.com', sinceMs: when - 1000 }, { email: 'second@test.com', sinceMs: when + 1000 }
+  ]));
+  writeUsageConversation(DatabaseSync, conversationsDir, sideQuestion, {
+    when: when + 2000, trajectoryType: 22, refs: [[parent, 0]], events: [
+      { stepIdx: 5, attributes: request(parent, 'main'), errCode: 503, modelName: 'openrouter/side-copy' },
+      { stepIdx: 7, genIdx: 1, attributes: request(sideQuestion, 'side'), inputTokens: 20 }
+    ]
+  });
+  writeUsageConversation(DatabaseSync, conversationsDir, worker, {
+    when: when + 3000, events: [{
+      attributes: [...request(worker, 'worker'), ['parent_cascade_id', sideQuestion]],
+      inputTokens: 0, errCode: 429, errMsg: 'Rate limited', modelName: 'openrouter/worker'
+    }]
+  });
+  writeUsageConversation(DatabaseSync, conversationsDir, unrelated, {
+    when, events: [{}, { genIdx: 2, attributes: request(missing, 'orphan') }]
+  });
+  writeUsageConversation(DatabaseSync, conversationsDir, parent, {
+    when, events: [{ attributes: request(parent, 'main') }, { genIdx: 7, attributes: request(parent, 'main') }]
+  });
+  const { summary, recentRequests } = analytics.getDashboardData({ range: 'today', heatmapDays: 30 });
+  assert.equal(summary.requests, 5);
+  assert.equal(summary.totalTokens, 50);
+  assert.equal(summary.errorCount, 1);
+  const main = recentRequests.find((r) => r.cid === parent);
+  assert.equal(main.accountEmail, 'first@test.com');
+  assert.equal(main.source, 'official');
+  assert.equal(main.status, 'success');
+  const side = recentRequests.find((r) => r.cid === sideQuestion);
+  assert.equal(side.ownerCid, parent);
+  assert.equal(side.accountEmail, 'second@test.com');
+  assert.equal(side.totalTokens, 20);
+  const error = recentRequests.find((r) => r.cid === worker);
+  assert.equal(error.ownerCid, parent);
+  assert.equal(error.accountEmail, 'second@test.com');
+  assert.equal(error.source, 'third-party');
+  assert.equal(error.errCode, 429);
+  assert.equal(error.errMsg, 'Rate limited');
+  assert.equal(recentRequests.filter((r) => r.cid === unrelated).length, 2);
+});
+
+test('manual refresh rereads active WAL with a pinned signature and reuses cold DBs', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbOpens = [];
+  class CountedDb extends DatabaseSync {
+    constructor(filename, options) {
+      super(filename, options);
+      dbOpens.push(path.basename(filename));
+      assert.equal(options.readOnly, true);
+    }
+  }
+  const { conversationsDir, analytics, nowMs } = createUsageFixture(t, DatabaseSync, { getDatabaseSync: () => CountedDb });
+  const active = usageCid(1);
+  const cold = usageCid(2);
+  const when = nowMs - 60_000;
+  const activePath = writeUsageConversation(DatabaseSync, conversationsDir, active, { when, events: [{}] });
+  const coldPath = writeUsageConversation(DatabaseSync, conversationsDir, cold, { when, events: [{}] });
+  const old = new Date(nowMs - 48 * 60 * 60 * 1000);
+  const writer = new DatabaseSync(activePath);
+  try {
+    writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+    const update = writer.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 0');
+    const setTokens = (inputTokens) => update.run(buildGenMetaBlob({
+      modelName: 'Gemini 4 Neon', inputTokens, cacheReadTokens: 0, outputTokens: 0
+    }));
+    setTokens(11);
+    writer.exec('PRAGMA wal_checkpoint(RESTART)');
+    const walPath = `${activePath}-wal`;
+    for (const file of [activePath, walPath, coldPath]) fs.utimesSync(file, old, old);
+    const walSize = fs.statSync(walPath).size;
+    const dashboard = (force = false) => analytics.getDashboardData({ range: 'today', force, heatmapDays: 30 });
+    assert.equal(dashboard().summary.totalTokens, 21);
+    setTokens(12);
+    fs.utimesSync(walPath, old, old);
+    assert.equal(fs.statSync(walPath).size, walSize);
+    assert.equal(dashboard().summary.totalTokens, 21);
+    assert.equal(dashboard(true).summary.totalTokens, 22);
+    assert.deepEqual(dbOpens, [active, cold, active].map((cid) => `${cid}.db`));
+  } finally {
+    writer.close();
+  }
+});
+
+test('request TPS uses valid streaming duration and bounded end-to-end fallback', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { conversationsDir, analytics, nowMs } = createUsageFixture(t, DatabaseSync);
+  writeUsageConversation(DatabaseSync, conversationsDir, usageCid(1), {
+    when: nowMs - 60_000, events: [
+      { outputTokens: 10, streamMs: 500, ttftMs: 500 },
+      { outputTokens: 100, streamMs: 499, ttftMs: 501, modelName: 'openrouter/fallback' },
+      { outputTokens: 500, streamMs: 500, ttftMs: 500 },
+      { outputTokens: 600, streamMs: 500, ttftMs: 500, modelName: 'openrouter/fallback' },
+      { outputTokens: 1500, streamMs: 500, ttftMs: 500, modelName: 'openrouter/fallback' },
+      { outputTokens: 10, streamMs: 0, ttftMs: 0 },
+      { outputTokens: 45, streamMs: 1500, ttftMs: 500 }
+    ]
+  });
+  const dashboard = (source) => analytics.getDashboardData({ range: 'today', heatmapDays: 30, source });
+  const all = dashboard('all');
+  assert.deepEqual(all.recentRequests.toSorted((a, b) => a.genIdx - b.genIdx).map((r) => r.tps), [20, 100, 1000, 600, 0, 0, 30]);
+  assert.equal(all.summary.avgTps, 222);
+  assert.equal(dashboard('third-party').summary.avgTps, 350);
+});
+
+test('model source classification gives gateway identifiers precedence over official model names', () => {
+  for (const model of ['Gemini 4 Neon', 'Claude Opus 5.5', 'GPT-OSS 120B']) {
+    assert.equal(classifyModelSource(model), 'official');
+  }
+  const gatewayModels = [
+    ['Gemini 4 Neon', 'wb2api/deepseek-v4.1-flash:max', 'wb2api'],
+    ['openrouter/gpt-oss-120b', '', 'openrouter'],
+    ['DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)', '', 'Command Code Plan'],
+    ['Claude Opus 5.5', 'ag-mp-xxx', 'Third-Party']
+  ];
+  for (const [name, id, provider] of gatewayModels) {
+    assert.equal(classifyModelSource(name, id), 'third-party');
+    assert.equal(extractThirdPartyProvider(name, id), provider);
+  }
+});
+
+test('source filters separate gateway usage from Google account quota and filter request details', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ana-source-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const convDir = path.join(root, 'conversations');
+  const userDir = path.join(root, 'user');
+  fs.mkdirSync(convDir);
+  fs.mkdirSync(userDir);
+
+  const nowMs = new Date(2026, 10, 26, 12).getTime();
+  const firstTs = nowMs - 3_600_000;
+  const email = 'alice@test.com';
+  const db = new DatabaseSync(path.join(convDir, '11111111-1111-1111-1111-111111111111.db'));
+  try {
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);');
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+    const addStep = db.prepare('INSERT INTO steps VALUES (?, 14, 3, ?)');
+    const addGen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    const entries = [
+      ['Gemini 4 Neon', 1_000_000, 0],
+      ['wb2api/deepseek-v4.1-flash:max', 200_000, 0],
+      ['wb2api/claude-opus-5-5', 300_000, 429],
+      ['openrouter/gpt-oss-120b', 100_000, 0]
+    ];
+    for (const [index, [modelName, inputTokens, errCode]] of entries.entries()) {
+      const stepIdx = index + 1;
+      addStep.run(stepIdx, buildStepMetaBlob(firstTs + index * 60_000));
+      addGen.run(index, buildGenMetaBlob({ modelName, inputTokens, cacheReadTokens: 0, outputTokens: 0, stepIdx, errCode }));
+    }
+  } finally {
+    db.close();
+  }
+  fs.writeFileSync(path.join(userDir, 'account-timeline.json'), JSON.stringify([{ email, sinceMs: firstTs - 1000 }]));
+  fs.writeFileSync(path.join(userDir, 'quota-samples.json'), JSON.stringify([
+    { ts: firstTs, email, key: 'gemini', fiveHourPct: 100, weeklyPct: 100 },
+    { ts: nowMs - 60_000, email, key: 'gemini', fiveHourPct: 75, weeklyPct: 90 }
+  ]));
+  const analytics = createUsageAnalytics({ getDatabaseSync: () => DatabaseSync, conversationsDir: convDir, userDir, nowFn: () => nowMs });
+  const getDashboard = (source) => analytics.getDashboardData({ source, account: email, heatmapDays: 31 });
+  const all = getDashboard('all');
+  const official = getDashboard('official');
+  const thirdParty = getDashboard('third-party');
+
+  assert.equal(all.hasThirdPartyUsage, true);
+  assert.equal(all.summary.requests, 4);
+  assert.equal(all.summary.totalTokens, 1_600_000);
+  assert.equal(all.summary.bySource.official.totalTokens, 1_000_000);
+  assert.equal(all.summary.bySource.thirdParty.totalTokens, 600_000);
+  assert.equal(all.summary.bySource.thirdParty.requests, 3);
+  assert.deepEqual(official.summary.bySource, all.summary.bySource);
+  assert.deepEqual(thirdParty.summary.bySource, all.summary.bySource);
+  assert.equal(all.summary.estCostUsd, Number((all.summary.bySource.official.estCostUsd + all.summary.bySource.thirdParty.estCostUsd).toFixed(4)));
+  const google = all.accountComparison.find((row) => row.email === email);
+  assert.equal(google.requests, 4);
+  assert.equal(google.totalTokens, 1_600_000);
+  assert.equal(google.estCostUsd, all.summary.estCostUsd);
+  assert.equal(google.officialTokens, 1_000_000);
+  assert.equal(google.thirdPartyTokens, 600_000);
+  assert.equal(google.mixedTokens, 1_600_000);
+  const officialGoogle = official.accountComparison.find((row) => row.email === email);
+  assert.equal(officialGoogle.requests, 1);
+  assert.equal(officialGoogle.totalTokens, 1_000_000);
+  assert.equal(officialGoogle.estCostUsd, official.summary.bySource.official.estCostUsd);
+  const thirdPartyGoogle = thirdParty.accountComparison.find((row) => row.email === email);
+  assert.equal(thirdPartyGoogle.requests, 3);
+  assert.equal(thirdPartyGoogle.totalTokens, 600_000);
+  assert.equal(thirdPartyGoogle.estCostUsd, thirdParty.summary.bySource.thirdParty.estCostUsd);
+  assert.equal(google.fiveHourRemainingPct, 75);
+  assert.equal(google.weeklyRemainingPct, 90);
+  assert.deepEqual(all.thirdPartyComparison.map(({ provider, totalTokens, requests }) => [provider, totalTokens, requests]), [
+    ['wb2api', 500_000, 2], ['openrouter', 100_000, 1]
+  ]);
+
+  const allDay = all.heatmap.at(-1);
+  assert.equal(allDay.officialTokens, 1_000_000);
+  assert.equal(allDay.thirdPartyTokens, 600_000);
+  assert.equal(official.summary.totalTokens, 1_000_000);
+  assert.equal(official.summary.errorCount, 0);
+  assert.equal(official.heatmap.at(-1).tokens, 1_000_000);
+  assert.equal(official.heatmap.at(-1).quotaDropPct, 25);
+  assert.equal(thirdParty.summary.totalTokens, 600_000);
+  assert.equal(thirdParty.summary.errorCount, 1);
+  assert.equal(thirdParty.summary.quota5hConsumedPct, 0);
+  assert.equal(thirdParty.summary.quotaWeeklyConsumedPct, 0);
+  assert.equal(thirdParty.heatmap.at(-1).tokens, 600_000);
+  assert.ok(thirdParty.heatmap.every((cell) => cell.quotaDropPct === 0));
+  assert.deepEqual(thirdParty.quotaByPool, []);
+  assert.equal(thirdParty.sparkline.reduce((requests, point) => requests + point.requests, 0), 3);
+  assert.equal(all.recentRequests.length, 4);
+  assert.equal(all.totalRequestsCount, 4);
+  assert.equal(official.recentRequests.length, 1);
+  assert.equal(official.totalRequestsCount, 1);
+  assert.ok(official.recentRequests.every((r) => r.source === 'official'));
+  assert.equal(thirdParty.recentRequests.length, 3);
+  assert.equal(thirdParty.totalRequestsCount, 3);
+  assert.ok(thirdParty.recentRequests.every((r) => r.source === 'third-party'));
+  assert.deepEqual(official.modelHealth.map((row) => row.total), [1]);
+  assert.equal(thirdParty.modelHealth.reduce((sum, row) => sum + row.total, 0), 3);
+});
 
 test('estimateRequestCostUsd and resolveAccountAtTimestamp compute accurate costs and attribution', () => {
   const { costUsd, savedUsd } = estimateRequestCostUsd('Gemini 4 Neon (High)', {
@@ -479,7 +829,7 @@ test('accountComparison includes weeklyRemainingPct, pre-timeline events do not 
           {
             id: 'acc_old',
             email: 'old@test.com',
-            lastQuota: { ok: true, groups: [{ key: 'gemini', fiveHour: { remainingPct: 100 }, weekly: { remainingPct: 12 } }] }
+            lastQuota: { ok: true, groups: [{ key: 'gemini', fiveHour: { remainingPct: 100, disabled: true, resetTime: '2026-11-28T20:50:00Z' }, weekly: { remainingPct: 12 } }] }
           },
           {
             id: 'acc_new',
@@ -536,7 +886,11 @@ test('accountComparison includes weeklyRemainingPct, pre-timeline events do not 
 
     const cmpOld = dash.accountComparison.find((a) => a.email === 'old@test.com');
     const cmpNew = dash.accountComparison.find((a) => a.email === 'new@test.com');
+    assert.equal(cmpOld.fiveHourRemainingPct, null);
     assert.equal(cmpOld.weeklyRemainingPct, 12);
+    const disabledPool = ua.getDashboardData({ range: 'month', account: 'old@test.com' }).quotaByPool.find((p) => p.key === 'gemini');
+    assert.equal(disabledPool.fiveHourRemainingPct, null);
+    assert.equal(disabledPool.fiveHourResetTime, '');
     assert.equal(cmpNew.weeklyRemainingPct, 97);
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 }); } catch {}

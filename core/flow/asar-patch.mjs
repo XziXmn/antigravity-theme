@@ -10,6 +10,59 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+
+export function parseLanguageServerEndpointFromCmd(cmd = '', expectedPort = 18100) {
+  const match = /(?:^|\s)--cloud_code_endpoint(?:\s*=\s*|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(cmd);
+  if (match) {
+    try {
+      const url = new URL(match[1] || match[2] || match[3]);
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+        return {
+          endpointOrigin: url.origin,
+          redirected: (url.hostname === '127.0.0.1' || url.hostname === 'localhost') && port === Number(expectedPort)
+        };
+      }
+    } catch {}
+  }
+  return { endpointOrigin: '', redirected: false };
+}
+
+let liveEndpointCache;
+
+export function detectLiveLanguageServerEndpoint({ expectedPort = 18100, force = false } = {}) {
+  if (!force && liveEndpointCache?.port === expectedPort && Date.now() - liveEndpointCache.at < 5000) {
+    return liveEndpointCache.result;
+  }
+
+  const result = { detected: false, pid: 0, endpointOrigin: '', redirected: false, stale: false };
+  try {
+    const windows = process.platform === 'win32';
+    const probe = windows
+      ? spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+          'Get-CimInstance Win32_Process -Filter "Name=\'language_server.exe\'" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress'],
+        { encoding: 'utf8', windowsHide: true, timeout: 3500 })
+      : spawnSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8', timeout: 2500 });
+    if (probe.status === 0 && probe.stdout.trim()) {
+      const processes = windows
+        ? [JSON.parse(probe.stdout)].flat().map((row) => [row.ProcessId, row.CommandLine])
+        : probe.stdout.split('\n').flatMap((line) => {
+            const m = line.match(/^\s*(\d+)\s+((?:\/?[^\s]*\/)?language_server(?:[_-][^\s/]*)?(?:\s.*)?)$/);
+            return m ? [[Number(m[1]), m[2]]] : [];
+          });
+      const endpoints = processes.map(([pid, cmd]) => ({ pid, ...parseLanguageServerEndpointFromCmd(cmd, expectedPort) }))
+        .filter((entry) => entry.endpointOrigin);
+      const first = endpoints[0];
+      // A process list alone cannot attribute conflicting endpoints to the selected window.
+      if (first && endpoints.every((entry) => entry.endpointOrigin === first.endpointOrigin)) {
+        Object.assign(result, first, { detected: true, stale: !first.redirected });
+      }
+    }
+  } catch {}
+  liveEndpointCache = { port: expectedPort, at: Date.now(), result };
+  return result;
+}
 
 export const DEFAULT_ENDPOINT_FIND = 'https://daily-cloudcode-pa.googleapis.com';
 

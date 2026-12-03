@@ -21,6 +21,21 @@ export const OUTPUT_CHANNEL_FRAME = [
   '写工具不可用、被拒绝或保存失败时，如实报告结果，保留已生成内容。不得伪称已落盘。'
 ].join('\n');
 
+export const DEFAULT_JUDGE_MODEL = 'gemini-4-hydrogen-low';
+export const DEFAULT_REMAP_MODEL = 'claude-sonnet-5-5-medium';
+export const UTILITY_FALLBACK_MODELS = Object.freeze([
+  'gemini-3-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen-low',
+  'gemini-4-carbon-low'
+]);
+
+const DEPRECATED_NATIVE_MODEL_RE = /^(?:gemini-3\.8-flash-|gpt-oss-120b-)/i;
+
+export function isDeprecatedNativeModel(model) {
+  return DEPRECATED_NATIVE_MODEL_RE.test(String(model || '').trim());
+}
+
 export const DEFAULT_FLOW_CONFIG = Object.freeze({
   port: 18100,
   upstream: 'https://daily-cloudcode-pa.googleapis.com',
@@ -31,11 +46,11 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   outputChannelHardening: false,
   continuationText: DEFAULT_CONTINUATION_TEXT,
   judgeEnabled: false,
-  judgeModel: 'gemini-3.8-flash-low',
+  judgeModel: DEFAULT_JUDGE_MODEL,
   judgeTimeoutMs: 20000,
   softenEnabled: true,
   remapEnabled: false,
-  remapTargetModel: 'gpt-oss-120b-medium',
+  remapTargetModel: DEFAULT_REMAP_MODEL,
   systemPromptStrategy: 'keep',
   defaultSeat: '',
   writingSeat: '',

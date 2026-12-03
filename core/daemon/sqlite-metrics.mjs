@@ -475,8 +475,8 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       if (nativeContextLimit > 0 || manualLim > 0) {
         setBoundedMap(sessionContextLimitMap, cascadeId, contextLimitTokens);
       }
-      const MIN_STREAM_DUR_SEC = 0.12;
-      const MAX_SANITY_STREAM_TPS = 3000;
+      const MIN_STREAM_DUR_SEC = 0.5;
+      const MAX_SANITY_STREAM_TPS = 1000;
       const streamTps = last.stream >= MIN_STREAM_DUR_SEC ? last.outTok / last.stream : 0;
       const e2eTps = last.totDur > 0 ? last.outTok / last.totDur : 0;
       const displayTps = streamTps > 0 && streamTps <= MAX_SANITY_STREAM_TPS ? streamTps : e2eTps;

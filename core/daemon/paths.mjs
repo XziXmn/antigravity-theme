@@ -44,11 +44,11 @@ let DEFAULT_FLOW_CONFIG = {
   outputChannelHardening: false,
   continuationText: '继续输出正文：从已生成内容的中断处精确续写，不要重复已有内容，不要总结，不要致歉。',
   judgeEnabled: false,
-  judgeModel: 'gemini-3.8-flash-low',
+  judgeModel: 'gemini-4-hydrogen-low',
   judgeTimeoutMs: 20000,
   softenEnabled: true,
   remapEnabled: false,
-  remapTargetModel: 'gpt-oss-120b-medium',
+  remapTargetModel: 'claude-sonnet-5-5-medium',
   systemPromptStrategy: 'keep',
   defaultSeat: '',
   writingSeat: '',
@@ -151,7 +151,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.2';
+  return '1.5.3';
 }
 
 export const BASE_VERSION = readBaseVersion();
@@ -342,6 +342,7 @@ export function resolveChannelPaths(singleChannel = 'stable', userCfg = {}, cliO
   return {
     channel: singleChannel,
     portFile,
+    userDataDir: path.dirname(defaultPortFile),
     lsLogFile,
     fallbackPort: Number(userCfg.fallbackPort) > 0 ? Number(userCfg.fallbackPort) : fallbackPort,
     channelInstalled,
@@ -502,7 +503,7 @@ export function createBundleController({
     contextLimit: 'auto',
     manualContextLimit: 0,
     fallbackContextLimit: 256000,
-    promptSuggestionModel: 'gemini-3.8-flash-low',
+    promptSuggestionModel: 'gemini-4-hydrogen-low',
     modules: {
       theme: true,
       i18n: true,
@@ -695,7 +696,7 @@ export function createBundleController({
     const promptSuggestionModel =
       rawPromptModel && !rawPromptModel.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(rawPromptModel)
         ? rawPromptModel
-        : 'gemini-3.8-flash-low';
+        : 'gemini-4-hydrogen-low';
 
     activeConfig = {
       enabled,

@@ -19,6 +19,33 @@ export const DEFAULT_ALLOWED_ORIGINS = [
 export const NON_HOST_CMD_RE =
   /--type=|--crashpad|--utility-sub-type=|--import=|sidecar_sdk|--ms-enable-electron-run-as-node/i;
 
+const SESSION_ENV_KEYS = new Set([
+  'NODE_OPTIONS',
+  'ANTIGRAVITY_AGENT',
+  'ANTIGRAVITY_AGENTAPI_EXE',
+  'ANTIGRAVITY_APP_DATA_DIR',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  'ANTIGRAVITY_CSRF_TOKEN',
+  'ANTIGRAVITY_LS_ADDRESS',
+  'ANTIGRAVITY_LS_VERSION',
+  'ANTIGRAVITY_PROJECT_ID',
+  'ANTIGRAVITY_SOURCE_METADATA',
+  'ANTIGRAVITY_TRAJECTORY_ID',
+  'ANTIGRAVITY_SERVER_CSRF_TOKEN',
+  'AGY_BROWSER_ACTIVE_PORT_FILE'
+]);
+
+export function buildCleanLaunchEnv(baseEnv = process.env) {
+  const clean = { ...baseEnv };
+  for (const key of Object.keys(clean)) {
+    const normalized = key.toUpperCase();
+    if (SESSION_ENV_KEYS.has(normalized) || normalized.startsWith('ELECTRON_')) {
+      delete clean[key];
+    }
+  }
+  return clean;
+}
+
 export function stripUtf8Bom(raw) {
   if (typeof raw !== 'string') return '';
   return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;

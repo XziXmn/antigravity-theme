@@ -958,11 +958,19 @@ export function createMagpieBridge({
     return out;
   }
 
+  function resetNativeState() {
+    nativeModels = [];
+    nativeMeta = extractNativeOrchestratorMeta(null);
+    cooldownMap.clear();
+    rebuildCatalogIndex();
+  }
+
   return {
     probe,
     ensureCatalog,
     setNativeAvailableModels,
     setNativeModels,
+    resetNativeState,
     getNativeModels: () => nativeModels,
     getNativeOrchestratorMeta: () => nativeMeta,
     getCachedModels: () => (Array.isArray(lastProbe?.models) ? lastProbe.models : []),

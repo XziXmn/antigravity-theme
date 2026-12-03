@@ -432,7 +432,7 @@ export function freshTrajectoryId(prev) {
   return randomBytes(16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
 }
 
-export function extractTrajectoryId(parsed, headers = {}) {
+export function extractTrajectoryId(parsed, headers = {}, { allowRequestId = true } = {}) {
   const req = parsed?.request || parsed || {};
   const labels = req?.labels && typeof req.labels === 'object' ? req.labels : {};
   const meta = req?.metadata && typeof req.metadata === 'object' ? req.metadata : {};
@@ -455,6 +455,7 @@ export function extractTrajectoryId(parsed, headers = {}) {
   for (const c of candidates) {
     if (typeof c === 'string' && c.trim()) return c.trim();
   }
+  if (!allowRequestId) return '';
   const fromReqId = typeof parsed?.requestId === 'string' ? parsed.requestId : '';
   const m = fromReqId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
   return m ? m[1] : '';
@@ -525,7 +526,9 @@ export function extractSseText(raw) {
 }
 
 export function buildGeminiSse(text, { finishReason = 'STOP', model = '', usageMetadata = null } = {}) {
-  const usage = usageMetadata || { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+  const usage = usageMetadata && typeof usageMetadata === 'object' && !Array.isArray(usageMetadata)
+    ? { usageMetadata }
+    : {};
   const responseId = 'ag-flow-' + Date.now().toString(36);
   const makeFrame = (parts, extra = {}) => ({
     response: {
@@ -539,7 +542,7 @@ export function buildGeminiSse(text, { finishReason = 'STOP', model = '', usageM
           ...extra
         }
       ],
-      usageMetadata: usage,
+      ...usage,
       modelVersion: model || 'ag-flow-local',
       responseId
     },

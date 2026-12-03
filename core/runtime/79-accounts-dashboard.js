@@ -22,11 +22,13 @@
 
   let lastPaneSig = '';
   let lastPopSig = '';
+  let lastRenderedPopMainTab = '';
   let lastResolvedCurrentAcct = '';
   let acctAutoRefreshTimer = null;
   let liveQuotaTickTimer = null;
   let popAutoRefreshTimer = null;
   let topbarMetricsCache = null;
+  let latestAnalyticsRefresh = 0;
   let topbarMetricsFetching = false;
 
   try {
@@ -35,6 +37,7 @@
   } catch {}
 
   const VALID_POP_RANGES = ['today', 'week', 'month', 'year', 'all'];
+  const VALID_POP_SOURCES = ['all', 'official'];
   const VALID_HEAT_MODES = ['daily', 'weekly', 'cumulative'];
   const VALID_HEAT_METRICS = ['tokens', 'cost', 'requests', 'quota'];
   const VALID_TOPBAR_MODES = ['quota', 'sessionTokens', 'todayTokens', 'monthTokens', 'monthCost', 'icon'];
@@ -70,6 +73,7 @@
     overview: null,
     analytics: null,
     range: VALID_POP_RANGES.includes(savedPopPrefs.range) ? savedPopPrefs.range : 'month',
+    sourceFilter: VALID_POP_SOURCES.includes(savedPopPrefs.sourceFilter) ? savedPopPrefs.sourceFilter : 'all',
     accountFilter: '__current__', // default: active account; user can switch to 'all' or specific email
     acctMenuOpen: false,
     heatDisplayMode: VALID_HEAT_MODES.includes(savedPopPrefs.heatDisplayMode) ? savedPopPrefs.heatDisplayMode : 'daily',
@@ -84,6 +88,7 @@
         'ag_usage_pop_prefs',
         JSON.stringify({
           range: ui.range,
+          sourceFilter: ui.sourceFilter,
           heatDisplayMode: ui.heatDisplayMode,
           heatMetric: ui.heatMetric
         })
@@ -111,6 +116,7 @@
         refreshAllBtn: 'Refresh All',
         privacyMask: 'Mask emails',
         privacyDesc: 'Hide middle characters of email addresses across cards and charts.',
+        quotaPaused: 'This quota window is paused',
         autoSwitch: 'Auto-switch on low quota',
         autoSwitchDesc: 'Switch to the highest-quota backup account automatically when the active pool drops below threshold.',
         pool: 'Pool',
@@ -133,6 +139,11 @@
         rangeMonth: 'Month',
         rangeYear: 'Year',
         rangeAll: 'All',
+        srcAll: 'All',
+        srcOfficial: 'Official',
+        srcThirdParty: '3rd-Party',
+        officialQuotaLabel: 'Official Quota',
+        sourceFilterLabel: 'Usage source',
         curAccountOpt: 'Current',
         allAccounts: 'All accounts',
         kpiTokens: 'Token Usage',
@@ -190,6 +201,7 @@
         refreshAllBtn: '刷新全部額度',
         privacyMask: '隱私遮罩',
         privacyDesc: '在帳號列表與統計圖表中隱藏信箱中間字元。',
+        quotaPaused: '此額度視窗暫不生效',
         autoSwitch: '低額度自動切換',
         autoSwitchDesc: '當活躍模型池剩餘額度低於閾值時，自動切換至餘量最高的備用帳號。',
         pool: '模型池',
@@ -212,6 +224,11 @@
         rangeMonth: '本月',
         rangeYear: '本年',
         rangeAll: '全部',
+        srcAll: '全部',
+        srcOfficial: '官方',
+        srcThirdParty: '第三方',
+        officialQuotaLabel: '官方額度',
+        sourceFilterLabel: '用量來源',
         curAccountOpt: '目前帳號',
         allAccounts: '全部帳號',
         kpiTokens: 'Token 消耗',
@@ -268,6 +285,7 @@
       refreshAllBtn: '刷新全部额度',
       privacyMask: '隐私打码',
       privacyDesc: '在账号卡片与统计表中隐藏邮箱中间字符。',
+      quotaPaused: '此额度窗口暂不生效',
       autoSwitch: '低额度自动切号',
       autoSwitchDesc: '当活跃模型池剩余额度低于阈值时，自动切换至余量最高的备用账号（含 120s 冷却防抖）。',
       pool: '模型池',
@@ -290,6 +308,11 @@
       rangeMonth: '本月',
       rangeYear: '本年',
       rangeAll: '全部',
+      srcAll: '全部',
+      srcOfficial: '官方',
+      srcThirdParty: '第三方',
+      officialQuotaLabel: '官方额度',
+      sourceFilterLabel: '用量来源',
       curAccountOpt: '当前账号',
       allAccounts: '全部账号',
       kpiTokens: 'Token 消耗',
@@ -412,6 +435,7 @@
   function resolveLiveQuotaWin(win, nowMs = Date.now(), fallbackUpdatedAt = 0) {
     if (!win || typeof win !== 'object') return null;
     let remainingPct = typeof win.remainingPct === 'number' ? Math.max(0, Math.min(100, win.remainingPct)) : null;
+    if (win.disabled) return { remainingPct, resetInSec: 0, disabled: true, disabledReason: win.disabledReason };
     let resetInSec = typeof win.resetInSec === 'number' && Number.isFinite(win.resetInSec) ? Math.max(0, win.resetInSec) : 0;
     let resetMs = win.resetTime ? Date.parse(win.resetTime) : NaN;
     if (!Number.isFinite(resetMs) && resetInSec > 0 && Number.isFinite(fallbackUpdatedAt) && fallbackUpdatedAt > 0) {
@@ -438,7 +462,7 @@
     const groups = Array.isArray(q?.groups) ? q.groups : [];
     const g = groups.find((x) => x.key === 'gemini') || groups[0];
     if (!g) return null;
-    const w5 = resolveLiveQuotaWin(g.fiveHour) || resolveLiveQuotaWin(g.weekly);
+    const w5 = [g.fiveHour, g.weekly].filter((win) => win && !win.disabled).map((win) => resolveLiveQuotaWin(win))[0];
     if (!w5) return null;
     return { label: g.label || 'Gemini', pct: w5.remainingPct, resetInSec: w5.resetInSec, planName: q?.planName || '' };
   }
@@ -446,7 +470,7 @@
   function getQuotaSig() {
     const q = window.__ag_quota_state;
     if (!q || !Array.isArray(q.groups)) return '';
-    return q.planName + '|' + q.groups.map((g) => `${g.key}:${g.fiveHour?.remainingPct ?? ''}:${g.weekly?.remainingPct ?? ''}`).join(',');
+    return JSON.stringify([q.planName, q.groups.map((g) => [g.key, g.fiveHour, g.weekly])]);
   }
 
   const pendingAccountsReqs = new Map();
@@ -552,20 +576,28 @@
     if (ui.popoverOpen) renderUsagePopover();
   }
 
+  function cacheTopbarMetrics(summary) {
+    const bySource = summary.bySource;
+    const totals = (key) => bySource
+      ? (bySource.official?.[key] || 0) + (bySource.thirdParty?.[key] || 0)
+      : (summary[key] || 0);
+    topbarMetricsCache = {
+      todayTokens: totals('todayTokens'),
+      todayCostUsd: totals('todayCostUsd'),
+      monthTokens: totals('monthTokens'),
+      monthCostUsd: totals('monthCostUsd'),
+      bySource,
+      at: Date.now()
+    };
+    refreshTopbarBadge();
+  }
+
   async function refreshAnalytics(force = false, { silent = false } = {}) {
+    const refreshId = ++latestAnalyticsRefresh;
     if (window.__ag_demo_mode?.analytics) {
       ui.loadingAnalytics = false;
       ui.analytics = window.__ag_demo_mode.analytics;
-      if (ui.analytics.summary) {
-        topbarMetricsCache = {
-          todayTokens: ui.analytics.summary.todayTokens || 0,
-          todayCostUsd: ui.analytics.summary.todayCostUsd || 0,
-          monthTokens: ui.analytics.summary.monthTokens || 0,
-          monthCostUsd: ui.analytics.summary.monthCostUsd || 0,
-          at: Date.now()
-        };
-        refreshTopbarBadge();
-      }
+      if (ui.analytics.summary) cacheTopbarMetrics(ui.analytics.summary);
       if (ui.popoverOpen) renderUsagePopover();
       return;
     }
@@ -580,22 +612,15 @@
     const res = await callAnalytics({
       range: ui.range,
       account: effectiveAccount,
+      source: ui.sourceFilter,
       heatmapDays: 365,
       force
     });
+    if (refreshId !== latestAnalyticsRefresh) return;
     ui.loadingAnalytics = false;
     if (res && res.ok) {
       ui.analytics = res;
-      if (res.summary) {
-        topbarMetricsCache = {
-          todayTokens: res.summary.todayTokens || 0,
-          todayCostUsd: res.summary.todayCostUsd || 0,
-          monthTokens: res.summary.monthTokens || 0,
-          monthCostUsd: res.summary.monthCostUsd || 0,
-          at: Date.now()
-        };
-        refreshTopbarBadge();
-      }
+      if (res.summary) cacheTopbarMetrics(res.summary);
       if (ui.banner?.error) ui.banner = null;
     } else if (res && res.error && !silent) {
       ui.banner = { error: true, text: res.error };
@@ -603,13 +628,19 @@
     if (ui.popoverOpen) renderUsagePopover();
   }
 
+  function quotaDisabledAttrs(win) {
+    if (!win?.disabled) return '';
+    const reason = win.disabledReason || getStr().quotaPaused;
+    return ' data-disabled="true" title="' + esc(reason) + '"';
+  }
+
   function renderQuotaRow(tag, win, { showReset = true } = {}) {
     if (!win) return '';
     const pct = typeof win.remainingPct === 'number' ? Math.max(0, Math.min(100, win.remainingPct)) : null;
     const tone = pct === null ? '' : pct <= 20 ? 'is-crit' : pct <= 50 ? 'is-warn' : '';
-    const resetStr = showReset && pct !== null && pct < 100 && win.resetInSec > 0 ? fmtReset(win.resetInSec) : '';
+    const resetStr = showReset && !win.disabled && pct !== null && pct < 100 && win.resetInSec > 0 ? fmtReset(win.resetInSec) : '';
     return (
-      '<div class="ag-acc-qrow">' +
+      '<div class="ag-acc-qrow"' + quotaDisabledAttrs(win) + '>' +
       '<span>' + esc(tag) + '</span>' +
       '<span class="ag-acc-qtrack"><span class="ag-acc-qfill ' + tone + '" style="width:' + (pct ?? 0) + '%"></span></span>' +
       '<span>' + (pct === null ? '—' : pct + '%') + '</span>' +
@@ -664,7 +695,13 @@
       weeks.push(colCells);
     }
     const weekCols = Math.max(1, weeks.length);
-    const metric = ui.heatMetric || 'tokens';
+    const showOfficialQuota = ui.sourceFilter !== 'third-party';
+    const metric = !showOfficialQuota && ui.heatMetric === 'quota' ? 'tokens' : ui.heatMetric || 'tokens';
+    const quotaSuffix = (pct) => showOfficialQuota ? ' · ' + s.officialQuotaLabel + ' −' + (pct || 0) + '%' : '';
+    const sourceSplit = (data) => ui.sourceFilter === 'all' && data.thirdPartyTokens > 0
+      ? '<span>' + esc(s.srcOfficial) + ' ' + esc(fmtTok(data.officialTokens)) + ' · ' +
+        esc(s.srcThirdParty) + ' ' + esc(fmtTok(data.thirdPartyTokens)) + '</span>'
+      : '';
     const mode = ui.heatDisplayMode || 'daily';
 
     // Build columns according to ZCode daily / weekly / cumulative model
@@ -682,7 +719,7 @@
             if (!c) return { empty: true, key: `pad-${wIdx}-${dIdx}` };
             const val = getCellMetricVal(c, metric);
             const lvl = c.levels ? c.levels[metric] || 0 : 0;
-            const tip = `${c.date}: ${fmtTok(c.tokens)} tok · $${(c.costUsd || 0).toFixed(2)} · ${c.requests} reqs · -${c.quotaDropPct || 0}%`;
+            const tip = `${c.date}: ${fmtTok(c.tokens)} tok · $${(c.costUsd || 0).toFixed(2)} · ${c.requests} reqs${quotaSuffix(c.quotaDropPct)}`;
             return {
               empty: false,
               key: c.date,
@@ -710,11 +747,17 @@
             }, []);
       const maxVal = Math.max(0, ...values);
 
+      let cumOfficialTokens = 0;
+      let cumThirdPartyTokens = 0;
       let cumTok = 0;
       let cumCost = 0;
       let cumReq = 0;
       let cumQuota = 0;
       columns = weeks.map((week, wIdx) => {
+        const weekOfficialTokens = week.reduce((sum, cell) => sum + (cell?.officialTokens || 0), 0);
+        const weekThirdPartyTokens = week.reduce((sum, cell) => sum + (cell?.thirdPartyTokens || 0), 0);
+        cumOfficialTokens += weekOfficialTokens;
+        cumThirdPartyTokens += weekThirdPartyTokens;
         cumTok += weekTokens[wIdx];
         cumCost += weekCosts[wIdx];
         cumReq += weekReqs[wIdx];
@@ -733,7 +776,7 @@
         const dispCost = mode === 'weekly' ? weekCosts[wIdx] : cumCost;
         const dispReq = mode === 'weekly' ? weekReqs[wIdx] : cumReq;
         const dispQuota = mode === 'weekly' ? weekQuotas[wIdx] : cumQuota;
-        const tip = `${rangeLabel}: ${fmtTok(dispTok)} tok · $${dispCost.toFixed(2)} · ${dispReq} reqs · -${dispQuota}%`;
+        const tip = `${rangeLabel}: ${fmtTok(dispTok)} tok · $${dispCost.toFixed(2)} · ${dispReq} reqs${quotaSuffix(dispQuota)}`;
 
         return {
           key: `${mode}-${wIdx}`,
@@ -744,6 +787,8 @@
           summaryObj: {
             title: `${mode === 'weekly' ? s.heatWeekly : s.heatCum} (${rangeLabel})`,
             tokens: dispTok,
+            officialTokens: mode === 'weekly' ? weekOfficialTokens : cumOfficialTokens,
+            thirdPartyTokens: mode === 'weekly' ? weekThirdPartyTokens : cumThirdPartyTokens,
             costUsd: dispCost,
             requests: dispReq,
             quotaDropPct: dispQuota,
@@ -848,7 +893,8 @@
         if (hit) {
           detailHtml =
             '<div class="ag-heat-summary-bar">' +
-            '<span><b>' + esc(s.dayDetail) + ' ' + esc(hit.date) + '</b>: ' + esc(fmtTok(hit.tokens)) + ' tok · $' + esc((hit.costUsd || 0).toFixed(2)) + ' · ' + esc(hit.requests) + ' reqs · -' + esc(hit.quotaDropPct || 0) + '%</span>' +
+            '<span><b>' + esc(s.dayDetail) + ' ' + esc(hit.date) + '</b>: ' + esc(fmtTok(hit.tokens)) + ' tok · $' + esc((hit.costUsd || 0).toFixed(2)) + ' · ' + esc(hit.requests) + ' reqs' + esc(quotaSuffix(hit.quotaDropPct)) + '</span>' +
+            sourceSplit(hit) +
             '<span style="opacity:0.78">' +
             Object.entries(hit.byModel || {}).slice(0, 3).map(([m, t]) => esc(m) + ': ' + esc(fmtTok(t))).join(' · ') +
             '</span></div>';
@@ -860,7 +906,8 @@
           detailHtml =
             '<div class="ag-heat-summary-bar">' +
             '<span><b>' + esc(so.title) + '</b></span>' +
-            '<span>' + esc(fmtTok(so.tokens)) + ' tok · $' + esc(so.costUsd.toFixed(2)) + ' · ' + esc(so.requests) + ' reqs · -' + esc(so.quotaDropPct) + '%</span>' +
+            '<span>' + esc(fmtTok(so.tokens)) + ' tok · $' + esc(so.costUsd.toFixed(2)) + ' · ' + esc(so.requests) + ' reqs' + esc(quotaSuffix(so.quotaDropPct)) + '</span>' +
+            sourceSplit(so) +
             '</div>';
         }
       }
@@ -868,7 +915,7 @@
 
     const spanSumVal = sliceHeat.reduce((acc, c) => acc + getCellMetricVal(c, metric), 0);
     const spanPeakVal = sliceHeat.reduce((mx, c) => Math.max(mx, getCellMetricVal(c, metric)), 0);
-    const metricLabelMap = { tokens: s.mTokens, cost: s.mCost, requests: s.mRequests, quota: s.mQuota };
+    const metricLabelMap = { tokens: s.mTokens, cost: s.mCost, requests: s.mRequests, quota: s.officialQuotaLabel };
     const metricReadoutHtml =
       '<span class="ag-heat-metric-pill">' +
       esc(metricLabelMap[metric] || s.mTokens) + ': <b>' + esc(fmtMetricVal(spanSumVal, metric)) + '</b>' +
@@ -886,7 +933,8 @@
       '<div class="ag-heat-footer">' +
       '<div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">' +
       '<div class="ag-s-seg">' +
-      [['tokens', s.mTokens], ['cost', s.mCost], ['requests', s.mRequests], ['quota', s.mQuota]]
+      [['tokens', s.mTokens], ['cost', s.mCost], ['requests', s.mRequests], ['quota', s.officialQuotaLabel]]
+         .filter(([key]) => showOfficialQuota || key !== 'quota')
         .map(([k, lbl]) => '<button type="button" class="ag-s-seg-btn" data-heat-metric="' + k + '" aria-pressed="' + (metric === k ? 'true' : 'false') + '">' + esc(lbl) + '</button>')
         .join('') +
       '</div>' +
@@ -1064,12 +1112,12 @@
 
     const topBarCard =
       '<div class="ag-s-card" style="overflow:visible"><div class="ag-s-row" style="padding:9px 12px">' +
-      '<div class="ag-s-row-main">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;width:100%">' +
       acctPickerHtml +
       rangeSegHtml +
       '</div></div></div>';
 
-    if (!ana || !ana.ok) {
+    if (!ana?.ok) {
       return (
         topBarCard +
         '<div class="ag-s-card"><div class="ag-s-row"><div class="ag-s-row-desc" style="text-align:center;padding:24px 0">' +
@@ -1103,6 +1151,14 @@
     const errCnt = Number(sum.errorCount || 0);
     const okCnt = Math.max(0, (sum.requests || 0) - errCnt);
     const avgCostPerReq = (sum.requests || 0) > 0 ? (sum.estCostUsd || 0) / sum.requests : 0;
+    const officialUsage = sum.bySource?.official || {};
+    const thirdPartyUsage = sum.bySource?.thirdParty || {};
+    const kpiSplit = (officialValue, thirdPartyValue) =>
+      ui.sourceFilter === 'all' && thirdPartyUsage.requests > 0
+        ? '<div class="ag-pt-kpi-split">' + esc(s.srcOfficial) + ' ' + esc(officialValue) +
+          ' · ' + esc(s.srcThirdParty) + ' ' + esc(thirdPartyValue) + '</div>'
+        : '';
+    const formatCost = (value) => '$' + (value || 0).toFixed(2);
     const iconReq = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 5H3.5l2.5-2.5M3.5 11h9l-2.5 2.5"/></svg>';
     const iconTok = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2L2.5 5 8 8l5.5-3L8 2zM2.5 8.2L8 11.2l5.5-3M2.5 11.4L8 14.4l5.5-3"/></svg>';
     const iconCost = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2" width="10" height="12" rx="1.8"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11.5h3"/></svg>';
@@ -1113,24 +1169,27 @@
       '<div class="ag-pt-kpi-top"><span class="ag-pt-kpi-lbl">' + esc(getLoc() === 'en' ? 'Requests' : '请求次数') + '</span><span class="ag-pt-kpi-ico">' + iconReq + '</span></div>' +
       '<div class="ag-pt-kpi-val">' + esc(sum.requests || 0) + '</div>' +
       '<div class="ag-pt-kpi-sub"><span style="color:var(--ag-s-ok)">● ' + okCnt + ' 成功</span>' + (errCnt > 0 ? ' · <span style="color:var(--ag-s-err)">● ' + errCnt + ' 错误</span>' : '') + '</div>' +
+      kpiSplit(officialUsage.requests || 0, thirdPartyUsage.requests || 0) +
       buildSparkSvg(spArr.map((x) => x.requests || 0), 'var(--ag-zc-chart-1)', 'ag-spk-req') +
       '</div>' +
       '<div class="ag-pt-kpi-card">' +
       '<div class="ag-pt-kpi-top"><span class="ag-pt-kpi-lbl">' + esc(s.kpiTokens) + '</span><span class="ag-pt-kpi-ico">' + iconTok + '</span></div>' +
       '<div class="ag-pt-kpi-val">' + esc(fmtTok(sum.totalTokens)) + '</div>' +
       '<div class="ag-pt-kpi-sub">命中 <b style="color:var(--ag-s-ok)">' + esc(sum.cacheHitPct || 0) + '%</b> · ' + esc(sum.avgTps || 0) + ' t/s</div>' +
+      kpiSplit(fmtTok(officialUsage.totalTokens), fmtTok(thirdPartyUsage.totalTokens)) +
       buildSparkSvg(spArr.map((x) => x.tokens || 0), 'var(--ag-zc-chart-2)', 'ag-spk-tok') +
       '</div>' +
       '<div class="ag-pt-kpi-card">' +
       '<div class="ag-pt-kpi-top"><span class="ag-pt-kpi-lbl">' + esc(s.kpiCost) + '</span><span class="ag-pt-kpi-ico">' + iconCost + '</span></div>' +
       '<div class="ag-pt-kpi-val">$' + esc((sum.estCostUsd || 0).toFixed(2)) + '</div>' +
       '<div class="ag-pt-kpi-sub">均价 $' + esc(avgCostPerReq.toFixed(2)) + ' · 省 $' + esc(Math.round(sum.cacheSavedUsd || 0)) + '</div>' +
+      kpiSplit(formatCost(officialUsage.estCostUsd), formatCost(thirdPartyUsage.estCostUsd)) +
       buildSparkSvg(spArr.map((x) => x.costUsd || 0), 'var(--ag-zc-chart-5)', 'ag-spk-cost') +
       '</div></div>';
 
     const stripCard = sparkCards;
 
-    const poolQuotaCard = renderModelQuotaProjectionSection(s, ana);
+    const poolQuotaCard = ui.sourceFilter === 'third-party' ? '' : renderModelQuotaProjectionSection(s, ana);
     const heatmapCard = renderZCodeHeatmapSection(s, ana, {
       spanDays: 182,
       showSpanTabs: false
@@ -1166,8 +1225,14 @@
       .map((a) => {
         const rem5h = typeof a.fiveHourRemainingPct === 'number' ? a.fiveHourRemainingPct + '%' : '—';
         const remWk = typeof a.weeklyRemainingPct === 'number' ? a.weeklyRemainingPct + '%' : '—';
+        const hint = ui.sourceFilter === 'all' && (a.thirdPartyTokens > 0 || a.thirdPartyCostUsd > 0)
+          ? ' title="' + esc(
+              s.srcOfficial + ' ' + fmtTok(a.officialTokens) + ' tok · ' + formatCost(a.officialCostUsd) + '\n' +
+              s.srcThirdParty + ' ' + fmtTok(a.thirdPartyTokens) + ' tok · ' + formatCost(a.thirdPartyCostUsd)
+            ) + '"'
+          : '';
         return (
-          '<tr><td><span class="ag-acc-dot' + (a.isCurrent ? ' is-active' : '') + '" style="margin-right:6px"></span>' +
+          '<tr' + hint + '><td><span class="ag-acc-dot' + (a.isCurrent ? ' is-active' : '') + '" style="margin-right:6px"></span>' +
           esc(maskEmail(a.email, masked)) + '</td>' +
           '<td>' + esc(fmtTok(a.totalTokens)) + '</td>' +
           '<td>$' + esc((a.estCostUsd || 0).toFixed(2)) + '</td>' +
@@ -1380,14 +1445,14 @@
       return 'free';
     };
 
-    const renderAccMeterRow = (lbl, win, updatedAt = 0) => {
+    const renderAccMeterRow = (lbl, win, updatedAt = 0, showUnknown = false) => {
       const liveWin = resolveLiveQuotaWin(win, Date.now(), updatedAt);
-      if (!liveWin) return '';
-      const pct = typeof liveWin.remainingPct === 'number' ? Math.max(0, Math.min(100, liveWin.remainingPct)) : null;
+      if (!liveWin && !showUnknown) return '';
+      const pct = typeof liveWin?.remainingPct === 'number' ? Math.max(0, Math.min(100, liveWin.remainingPct)) : null;
       const tone = pct === null ? '' : pct <= 20 ? 'crit' : pct <= 50 ? 'warn' : 'ok';
       const resetStr = pct !== null && pct < 100 && liveWin.resetInSec > 0 ? fmtReset(liveWin.resetInSec) : '';
       return (
-        '<div class="ag-acc-meter-row">' +
+        '<div class="ag-acc-meter-row"' + quotaDisabledAttrs(liveWin) + '>' +
         '<span class="ag-acc-meter-lbl">' + esc(lbl) + '</span>' +
         '<span class="ag-acc-meter-track"><i data-tone="' + tone + '" style="width:' + (pct ?? 0) + '%"></i></span>' +
         '<span class="ag-acc-meter-pct">' + (pct === null ? '—' : pct + '%') + '</span>' +
@@ -1461,17 +1526,16 @@
                 visibleGroups
                   .slice(0, 2)
                   .map((g) => {
-                    // One rule for every card: once a pool's weekly allowance is effectively gone, the
-                    // 5h row is dropped. Otherwise both rows show, so all cards share the same shape.
+                    // Keep an explicitly disabled 5h window so its paused state is visible.
                     const liveWk = resolveLiveQuotaWin(g.weekly, Date.now(), a.updatedAt);
                     const hideFiveHour = Boolean(
-                      liveWk && typeof liveWk.remainingPct === 'number' && liveWk.remainingPct <= 1
+                      !g.fiveHour?.disabled && !liveWk?.disabled && typeof liveWk?.remainingPct === 'number' && liveWk.remainingPct <= 1
                     );
                     return (
                       '<div class="ag-acc-qgroup">' +
                       '<div class="ag-acc-qgtitle">' + esc(g.label || g.key) + '</div>' +
                       (hideFiveHour ? '' : renderAccMeterRow(s.win5h, g.fiveHour, a.updatedAt)) +
-                      renderAccMeterRow(s.win7d, g.weekly, a.updatedAt) +
+                      renderAccMeterRow(s.win7d, g.weekly, a.updatedAt, Boolean(g.fiveHour)) +
                       '</div>'
                     );
                   })
@@ -1568,7 +1632,7 @@
             .map((g) => {
               const w5 = resolveLiveQuotaWin(g.fiveHour, nowMs, a.updatedAt);
               const w7 = resolveLiveQuotaWin(g.weekly, nowMs, a.updatedAt);
-              return `${w5?.remainingPct ?? ''}:${Math.floor((w5?.resetInSec || 0) / 60)}/${w7?.remainingPct ?? ''}:${Math.floor((w7?.resetInSec || 0) / 60)}`;
+              return [w5, w7].map((win) => [win?.remainingPct, Math.floor((win?.resetInSec || 0) / 60), win?.disabled, win?.disabledReason].join(':')).join('/');
             })
             .join('|');
           return `${a.id}:${a.credHash}:${a.updatedAt}:${a.lastQuota?.fetchedAt || 0}:${a.quotaError || ''}:${qSig}`;
@@ -1653,19 +1717,13 @@
     void callAnalytics({
       range: 'month',
       account: resolveEffectiveAccountFilter(),
+      source: 'all',
       heatmapDays: 30,
       force: false
     }).then((res) => {
       topbarMetricsFetching = false;
       if (res && res.ok && res.summary) {
-        topbarMetricsCache = {
-          todayTokens: res.summary.todayTokens || 0,
-          todayCostUsd: res.summary.todayCostUsd || 0,
-          monthTokens: res.summary.monthTokens || 0,
-          monthCostUsd: res.summary.monthCostUsd || 0,
-          at: Date.now()
-        };
-        refreshTopbarBadge();
+        cacheTopbarMetrics(res.summary);
       }
     });
   }
@@ -1743,6 +1801,17 @@
         nextTxt = '$' + v.toFixed(1);
         toneCls = pickLevelClass(v, [20, 60, 120, 220, 380, 600, 1000]);
         nextTitle = `本月 API 参考费用: $${v.toFixed(2)}`;
+      }
+      if (sum?.bySource) {
+        const key = mode === 'todayTokens' ? 'todayTokens' : mode === 'monthTokens' ? 'monthTokens' : 'monthCostUsd';
+        const thirdParty = sum.bySource.thirdParty || {};
+        const periodTokens = mode === 'todayTokens' ? thirdParty.todayTokens : thirdParty.monthTokens;
+        if (periodTokens > 0 || thirdParty[key] > 0) {
+          const s = getStr();
+          const format = mode === 'monthCost' ? (v) => '$' + (v || 0).toFixed(2) : fmtTok;
+          nextTitle += ' · ' + s.srcOfficial + ' ' + format(sum.bySource.official?.[key]) +
+            ' · ' + s.srcThirdParty + ' ' + format(thirdParty[key]);
+        }
       }
     } else {
       nextTxt = pq && typeof pq.pct === 'number' ? pq.pct + '%' : '用量';
@@ -1854,6 +1923,8 @@
       ui.acctPlanFilter,
       ui.acctQuotaWin,
       ui.range,
+      ui.sourceFilter,
+      ana?.source || 'all',
       ui.accountFilter,
       ui.acctMenuOpen,
       resolveEffectiveAccountFilter(),
@@ -1923,6 +1994,14 @@
         .join('') +
       '</div>';
 
+    const sourceSegHtml =
+      '<div class="ag-s-seg ag-pop-source-seg" role="group" aria-label="' + esc(s.sourceFilterLabel) + '">' +
+      [['all', s.srcAll], ['official', s.srcOfficial]]
+        .map(([key, label]) => '<button type="button" class="ag-s-seg-btn" data-ana-source="' + key +
+          '" aria-pressed="' + (ui.sourceFilter === key ? 'true' : 'false') + '">' + esc(label) + '</button>')
+        .join('') +
+      '</div>';
+
     // Close button intentionally removed per user preference (click outside / Esc / topbar toggle closes popover)
     const hdrHtml =
       '<div class="ag-up-hdr">' +
@@ -1931,19 +2010,30 @@
       mainNavHtml +
       '</div>' +
       '<div class="ag-up-actions">' +
+      sourceSegHtml +
       '<button type="button" class="ag-up-icon-btn" data-pop-refresh="1" title="' + esc(s.refreshBtn) + '">' + iconRefresh + '</button>' +
       '<button type="button" class="ag-up-icon-btn" data-pop-accounts="1" title="' + esc(s.manageAccounts) + '">' + iconAccounts + '</button>' +
       '</div></div>';
 
-    const prevBodyScrollTop = pop.querySelector('.ag-up-body')?.scrollTop || 0;
+    const existingHdr = pop.querySelector('.ag-up-hdr');
+    const existingBody = pop.querySelector('.ag-up-body');
+    const existingInner = existingBody?.querySelector('.ag-up-inner');
+    const prevScrollTop = existingBody?.scrollTop || 0;
+    const tabChanged = lastRenderedPopMainTab !== '' && lastRenderedPopMainTab !== ui.popMainTab;
     const innerHtml =
       ui.popMainTab === 'requests'
         ? renderRequestsTabBody(s, ui.analytics)
         : renderUnifiedDashboardBody(s, ui.analytics);
-    pop.innerHTML = hdrHtml + '<div class="ag-up-body"><div class="ag-up-inner">' + innerHtml + '</div></div>';
+    if (existingHdr && existingBody && existingInner) {
+      existingHdr.outerHTML = hdrHtml;
+      existingInner.innerHTML = innerHtml;
+      existingBody.scrollTop = tabChanged ? 0 : prevScrollTop;
+    } else {
+      pop.innerHTML = hdrHtml + '<div class="ag-up-body"><div class="ag-up-inner">' + innerHtml + '</div></div>';
+    }
+    lastRenderedPopMainTab = ui.popMainTab;
     const nextBody = pop.querySelector('.ag-up-body');
     if (nextBody) {
-      if (prevBodyScrollTop > 0) nextBody.scrollTop = prevBodyScrollTop;
       if (nextBody.dataset.reqScrollBound !== '1') {
         nextBody.dataset.reqScrollBound = '1';
         nextBody.addEventListener('scroll', () => {
@@ -1976,39 +2066,45 @@
 
     pop.setAttribute('data-visible', '1');
     positionPopover(document.getElementById('ag-topbar-usage-btn'), pop);
-    fitSingleLineNodes(pop, '.ag-pt-kpi-sub', 8.5);
+    fitSingleLineNodes(pop, '.ag-pt-kpi-sub, .ag-pt-kpi-split', 8.5);
+  }
+
+  function stopPopoverPolling() {
+    if (popAutoRefreshTimer === null) return;
+    clearInterval(popAutoRefreshTimer);
+    popAutoRefreshTimer = null;
+  }
+
+  function syncPopoverPolling() {
+    if (disposed || !ui.popoverOpen || document.hidden) {
+      stopPopoverPolling();
+      return;
+    }
+    if (popAutoRefreshTimer !== null) return;
+    void refreshAnalytics(false, { silent: Boolean(ui.analytics) });
+    popAutoRefreshTimer = setInterval(() => {
+      if (!disposed && ui.popoverOpen && !document.hidden) void refreshAnalytics(false, { silent: true });
+    }, 5000);
   }
 
   function setPopoverOpen(forceOpen) {
     const next = typeof forceOpen === 'boolean' ? forceOpen : !ui.popoverOpen;
     ui.popoverOpen = next;
     if (!next) ui.acctMenuOpen = false;
-    if (popAutoRefreshTimer) {
-      clearInterval(popAutoRefreshTimer);
-      popAutoRefreshTimer = null;
-    }
     const btn = document.getElementById('ag-topbar-usage-btn');
     if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
     renderUsagePopover(true);
     if (next) {
       if (!ui.overview) {
         void callAccounts('get_overview').then((res) => {
-          if (res?.ok) {
+          if (res?.ok && !disposed && ui.popoverOpen) {
             ui.overview = res;
-            void refreshAnalytics(false, { silent: Boolean(ui.analytics) });
+            if (!document.hidden) void refreshAnalytics(false, { silent: Boolean(ui.analytics) });
           }
         });
       }
-      void refreshAnalytics(false, { silent: Boolean(ui.analytics) });
-      popAutoRefreshTimer = setInterval(() => {
-        if (!ui.popoverOpen || disposed) {
-          clearInterval(popAutoRefreshTimer);
-          popAutoRefreshTimer = null;
-          return;
-        }
-        void refreshAnalytics(false, { silent: true });
-      }, 5000);
     }
+    syncPopoverPolling();
   }
   window.__ag_toggle_usage_popover = setPopoverOpen;
 
@@ -2107,6 +2203,20 @@
           ui.acctMenuOpen = false;
           setPopoverOpen(false);
           openAccountsInSettings();
+          return;
+        }
+        const sourceBtn = ev.target?.closest?.('[data-ana-source]');
+        if (sourceBtn) {
+          const source = sourceBtn.getAttribute('data-ana-source');
+          if (VALID_POP_SOURCES.includes(source) && source !== ui.sourceFilter) {
+            ui.sourceFilter = source;
+            ui.selectedHeatKey = '';
+            for (const button of pop.querySelectorAll('[data-ana-source]')) {
+              button.setAttribute('aria-pressed', String(button.getAttribute('data-ana-source') === source));
+            }
+            saveUsagePopPrefs();
+            void refreshAnalytics(false);
+          }
           return;
         }
         const rangeBtn = ev.target?.closest?.('[data-ana-range]');
@@ -2441,8 +2551,8 @@
       const wk = resolveLiveQuotaWin(g.weekly, nowMs);
       // A pool may only report one window (a depleted weekly pool omits its 5h bucket). Missing
       // windows must not be coerced to 100%, otherwise an exhausted pool would look untouched.
-      const fhPct = typeof fh?.remainingPct === 'number' ? fh.remainingPct : null;
-      const wkPct = typeof wk?.remainingPct === 'number' ? wk.remainingPct : null;
+      const fhPct = !fh?.disabled && typeof fh?.remainingPct === 'number' ? fh.remainingPct : null;
+      const wkPct = !wk?.disabled && typeof wk?.remainingPct === 'number' ? wk.remainingPct : null;
       const present = [fhPct, wkPct].filter((v) => typeof v === 'number');
       const minPct = present.length ? Math.min(...present) : 100;
       const resetSec =
@@ -2458,7 +2568,7 @@
     const sig = JSON.stringify([
       ui.overviewQuotaCollapsed,
       isShowClaudeQuotaEnabled(),
-      liveGroups.map((g) => [g.key, g.fhPct, g.wkPct, g.resetTxt])
+      liveGroups.map((g) => [g.key, g.fh, g.wk, g.resetTxt])
     ]);
     if (box.getAttribute('data-sig') === sig) return;
     box.setAttribute('data-sig', sig);
@@ -2470,14 +2580,14 @@
       const qBadge = ui.overviewQuotaCollapsed ? `${minPct}%` : '';
       const renderOvLine = (lbl, win) => {
         // Omit a window the pool does not report rather than drawing a false 100% bar.
-        if (!win || typeof win.remainingPct !== 'number') return '';
-        const pct = Math.max(0, Math.min(100, win.remainingPct));
+        if (!win || (!win.disabled && typeof win.remainingPct !== 'number')) return '';
+        const pct = typeof win.remainingPct === 'number' ? Math.max(0, Math.min(100, win.remainingPct)) : null;
         const tone = pct <= 20 ? 'critical' : pct <= 50 ? 'warning' : 'ok';
         return (
-          '<div class="ag-ov-qline" data-tone="' + tone + '">' +
+          '<div class="ag-ov-qline" data-tone="' + tone + '"' + quotaDisabledAttrs(win) + '>' +
           '<span class="ag-ov-qlbl">' + esc(lbl) + '</span>' +
-          '<span class="ag-ov-qtrack"><i style="width:' + pct + '%"></i></span>' +
-          '<span class="ag-ov-qpct">' + pct + '%</span>' +
+          '<span class="ag-ov-qtrack"><i style="width:' + (pct ?? 0) + '%"></i></span>' +
+          '<span class="ag-ov-qpct">' + (pct === null ? '—' : pct + '%') + '</span>' +
           '</div>'
         );
       };
@@ -2495,7 +2605,7 @@
               .map((g) => {
                 const labelShort = /claude|gpt/i.test(g.label || g.key) ? 'Claude / GPT' : /gemini/i.test(g.label || g.key) ? 'Gemini' : (g.label || g.key);
                 // Mirror the account-card rule so both views hide/show the 5h row identically.
-                const hideFiveHour = typeof g.wkPct === 'number' && g.wkPct <= 1;
+                const hideFiveHour = !g.fh?.disabled && typeof g.wkPct === 'number' && g.wkPct <= 1;
                 return (
                   '<button type="button" class="ag-ov-pool" data-ag-ov-open-accounts="1">' +
                   '<div class="ag-ov-pool-hd">' +
@@ -2547,6 +2657,7 @@
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('click', onGlobalClick, false);
     document.addEventListener('keydown', onGlobalKeyDown, true);
+    document.addEventListener('visibilitychange', syncPopoverPolling);
   }
 
   function isOwnUiNode(target) {
@@ -2602,10 +2713,7 @@
       clearInterval(acctAutoRefreshTimer);
       acctAutoRefreshTimer = null;
     }
-    if (popAutoRefreshTimer) {
-      clearInterval(popAutoRefreshTimer);
-      popAutoRefreshTimer = null;
-    }
+    stopPopoverPolling();
     if (liveQuotaTickTimer) {
       clearInterval(liveQuotaTickTimer);
       liveQuotaTickTimer = null;
@@ -2615,6 +2723,7 @@
     if (typeof document.removeEventListener === 'function') {
       document.removeEventListener('click', onGlobalClick, false);
       document.removeEventListener('keydown', onGlobalKeyDown, true);
+      document.removeEventListener('visibilitychange', syncPopoverPolling);
     }
     document.getElementById('ag-accounts-nav-wrap')?.remove();
     try {

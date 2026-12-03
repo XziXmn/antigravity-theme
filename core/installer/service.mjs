@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execSync, spawn, spawnSync } from 'node:child_process';
 import {
+  buildCleanLaunchEnv,
   findRunningDaemonPids,
   getDaemonPidCandidateDirs,
   inspectDaemonPidStatus,
@@ -571,6 +572,7 @@ WantedBy=default.target
     if (!scheduledTaskStarted) {
       try {
         const child = spawn(nodeExecPath, ['--disable-warning=ExperimentalWarning', wrapperDaemon], {
+          env: buildCleanLaunchEnv(process.env),
           detached: true,
           stdio: 'ignore',
           windowsHide: true
@@ -636,7 +638,7 @@ export function restartSystemService(targetDir, realDaemon, wrapperDaemon) {
         const child = spawn(
           process.execPath,
           ['--disable-warning=ExperimentalWarning', fs.existsSync(wrapperDaemon) ? wrapperDaemon : realDaemon],
-          { detached: true, stdio: 'ignore', windowsHide: true }
+          { env: buildCleanLaunchEnv(process.env), detached: true, stdio: 'ignore', windowsHide: true }
         );
         child.unref();
       } catch {}

@@ -17,8 +17,11 @@ const MAX_TURNS_PER_WORKER = 40;
 const WARMUP_TIMEOUT_MS = 75000;
 const TURN_TIMEOUT_MS = 30000;
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
-const MODELS_FETCH_TIMEOUT_MS = 12000;
+const MODELS_FETCH_TIMEOUT_MS = 25000;
 const CACHE_LIMIT = 100;
+
+export const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-hydrogen-low';
+const DEPRECATED_UTILITY_MODEL_RE = /^(?:gemini-3\.8-flash-|gpt-oss-120b-)/i;
 
 const EFFORT_RANK = Object.freeze({
   minimal: 1,
@@ -40,14 +43,26 @@ const EFFORT_DISPLAY = Object.freeze({
 
 export const DEFAULT_MODEL_FAMILIES = Object.freeze([
   {
-    key: 'gemini-3.8-flash',
-    name: 'Gemini 3.8 Flash',
+    key: 'gemini-4-hydrogen',
+    name: 'Gemini 4 Hydrogen',
     recommended: true,
     defaultEffort: 'Low',
     efforts: [
-      { label: 'Low', id: 'gemini-3.8-flash-low' },
-      { label: 'Medium', id: 'gemini-3.8-flash-medium' },
-      { label: 'High', id: 'gemini-3.8-flash-high' }
+      { label: 'Low', id: 'gemini-4-hydrogen-low' },
+      { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
+      { label: 'High', id: 'gemini-4-hydrogen-high' },
+      { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
+    ]
+  },
+  {
+    key: 'gemini-4-carbon',
+    name: 'Gemini 4 Carbon',
+    recommended: false,
+    defaultEffort: 'Medium',
+    efforts: [
+      { label: 'Low', id: 'gemini-4-carbon-low' },
+      { label: 'Medium', id: 'gemini-4-carbon-medium' },
+      { label: 'High', id: 'gemini-4-carbon-high' }
     ]
   },
   {
@@ -63,37 +78,14 @@ export const DEFAULT_MODEL_FAMILIES = Object.freeze([
     ]
   },
   {
-    key: 'gemini-4-carbon',
-    name: 'Gemini 4 Carbon',
+    key: 'claude-sonnet-5-5',
+    name: 'Claude Sonnet 5.5',
     recommended: false,
     defaultEffort: 'Medium',
     efforts: [
-      { label: 'Low', id: 'gemini-4-carbon-low' },
-      { label: 'Medium', id: 'gemini-4-carbon-medium' },
-      { label: 'High', id: 'gemini-4-carbon-high' }
-    ]
-  },
-  {
-    key: 'gemini-4-argon',
-    name: 'Gemini 4 Argon',
-    recommended: false,
-    defaultEffort: 'Medium',
-    efforts: [
-      { label: 'Low', id: 'gemini-4-argon-low' },
-      { label: 'Medium', id: 'gemini-4-argon-medium' },
-      { label: 'High', id: 'gemini-4-argon-high' }
-    ]
-  },
-  {
-    key: 'gemini-4-hydrogen',
-    name: 'Gemini 4 Hydrogen',
-    recommended: false,
-    defaultEffort: 'Medium',
-    efforts: [
-      { label: 'Low', id: 'gemini-4-hydrogen-low' },
-      { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
-      { label: 'High', id: 'gemini-4-hydrogen-high' },
-      { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
+      { label: 'Low', id: 'claude-sonnet-5-5-low' },
+      { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
+      { label: 'High', id: 'claude-sonnet-5-5-high' }
     ]
   },
   {
@@ -106,26 +98,24 @@ export const DEFAULT_MODEL_FAMILIES = Object.freeze([
       { label: 'Medium', id: 'claude-opus-5-5-medium' },
       { label: 'High', id: 'claude-opus-5-5-high' }
     ]
-  },
-  {
-    key: 'claude-sonnet-5-5',
-    name: 'Claude Sonnet 5.5',
-    recommended: false,
-    defaultEffort: 'Medium',
-    efforts: [
-      { label: 'Low', id: 'claude-sonnet-5-5-low' },
-      { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
-      { label: 'High', id: 'claude-sonnet-5-5-high' }
-    ]
-  },
-  {
-    key: 'gpt-oss-120b',
-    name: 'GPT-OSS 120B (Medium)',
-    recommended: false,
-    singleId: 'gpt-oss-120b-medium',
-    efforts: []
   }
 ]);
+
+export function pickLightweightModelFromFamilies(families, fallback = DEFAULT_PROMPT_SUGGESTION_MODEL) {
+  const list = Array.isArray(families) ? families : [];
+  const preferredFam =
+    list.find((f) => f && f.recommended) ||
+    list.find((f) => f && /gemini.*flash/i.test(String(f.name || f.key || ''))) ||
+    list.find((f) => f && /gemini.*hydrogen/i.test(String(f.name || f.key || ''))) ||
+    list.find((f) => f && /gemini/i.test(String(f.name || f.key || ''))) ||
+    list[0];
+  if (!preferredFam) return fallback;
+  if (preferredFam.singleId) return String(preferredFam.singleId);
+  const efforts = Array.isArray(preferredFam.efforts) ? preferredFam.efforts : [];
+  if (efforts.length === 0) return fallback;
+  const low = efforts.find((e) => e && /low/i.test(String(e.label || e.id || '')));
+  return String((low || efforts[0]).id || fallback);
+}
 
 export function deriveEffortFromModelId(modelId) {
   const m = String(modelId || '').trim().toLowerCase().match(/-(low|medium|high|xhigh|max)$/);
@@ -179,7 +169,7 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
         key: familyKey,
         name: baseName,
         rawSingleName: displayName,
-        recommended: /gemini\s*3\.8\s*flash/i.test(baseName),
+        recommended: /gemini\s*3\.8\s*flash|gemini.*flash|gemini\s*4\s*hydrogen/i.test(baseName),
         entries: []
       };
       familyMap.set(familyKey, fam);
@@ -345,6 +335,7 @@ export function createPromptSuggestionEngine({
   getConfig,
   runOnce = false,
   resolveBin = resolveAgyCliBinary,
+  listLiveModels = null,
   spawnImpl = spawn,
   execFileImpl = execFileAsync,
   stopKillTimeoutMs = STOP_KILL_TIMEOUT_MS,
@@ -389,7 +380,7 @@ export function createPromptSuggestionEngine({
   function getTargetModel() {
     const cfg = typeof getConfig === 'function' ? getConfig() : null;
     const m = cfg && typeof cfg.promptSuggestionModel === 'string' ? cfg.promptSuggestionModel.trim() : '';
-    return m && !m.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(m) ? m : 'gemini-3.8-flash-low';
+    return m && !m.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(m) ? m : DEFAULT_PROMPT_SUGGESTION_MODEL;
   }
 
   function destroyChildStreams(child) {
@@ -909,16 +900,9 @@ export function createPromptSuggestionEngine({
   async function listModels({ force = false } = {}) {
     const now = Date.now();
     const bin = getAgyBin({ refresh: force });
-    if (!bin) {
-      return {
-        available: false,
-        fetched: false,
-        families: DEFAULT_MODEL_FAMILIES
-      };
-    }
     if (!force && modelsCache && now - modelsCacheAt < MODELS_CACHE_TTL_MS) {
       return {
-        available: true,
+        available: Boolean(bin),
         fetched: true,
         cached: true,
         families: modelsCache
@@ -927,37 +911,61 @@ export function createPromptSuggestionEngine({
     if (modelsInFlight) return modelsInFlight;
 
     modelsInFlight = (async () => {
-      try {
-        const isWin = process.platform === 'win32';
-        const extraPath = isWin
-          ? ''
-          : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
-        const useShell = isWin && /\.(cmd|bat)$/i.test(bin);
-        const { stdout } = await execFileImpl(bin, ['models'], {
-          cwd: os.tmpdir(),
-          timeout: MODELS_FETCH_TIMEOUT_MS,
-          maxBuffer: 512 * 1024,
-          shell: useShell,
-          windowsHide: true,
-          env: {
-            ...process.env,
-            PATH: extraPath ? `${extraPath}${process.env.PATH || ''}` : process.env.PATH
+      // 1. Prefer live Language Server catalog (millisecond local RPC, works even without agy CLI)
+      if (typeof listLiveModels === 'function') {
+        try {
+          const live = await listLiveModels({ force });
+          const liveFamilies = Array.isArray(live) ? live : Array.isArray(live?.families) ? live.families : [];
+          if (liveFamilies.length > 0) {
+            modelsCache = liveFamilies;
+            modelsCacheAt = Date.now();
+            return {
+              available: Boolean(bin),
+              fetched: true,
+              cached: false,
+              source: 'ls',
+              families: liveFamilies
+            };
           }
-        });
-        const parsed = parseAgyModelsOutput(stdout);
-        if (parsed.length > 0) {
-          modelsCache = parsed;
-          modelsCacheAt = Date.now();
-          return {
-            available: true,
-            fetched: true,
-            cached: false,
-            families: parsed
-          };
-        }
-      } catch {}
+        } catch {}
+      }
+
+      // 2. Fallback to `agy models` CLI
+      if (bin) {
+        try {
+          const isWin = process.platform === 'win32';
+          const extraPath = isWin
+            ? ''
+            : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
+          const useShell = isWin && /\.(cmd|bat)$/i.test(bin);
+          const { stdout } = await execFileImpl(bin, ['models'], {
+            cwd: os.tmpdir(),
+            timeout: MODELS_FETCH_TIMEOUT_MS,
+            maxBuffer: 512 * 1024,
+            shell: useShell,
+            windowsHide: true,
+            env: {
+              ...process.env,
+              PATH: extraPath ? `${extraPath}${process.env.PATH || ''}` : process.env.PATH
+            }
+          });
+          const parsed = parseAgyModelsOutput(stdout);
+          if (parsed.length > 0) {
+            modelsCache = parsed;
+            modelsCacheAt = Date.now();
+            return {
+              available: true,
+              fetched: true,
+              cached: false,
+              source: 'agy',
+              families: parsed
+            };
+          }
+        } catch {}
+      }
+
       return {
-        available: true,
+        available: Boolean(bin),
         fetched: false,
         families: modelsCache || DEFAULT_MODEL_FAMILIES
       };
@@ -970,13 +978,9 @@ export function createPromptSuggestionEngine({
     }
   }
 
-  async function runUtilityPrompt(promptText) {
-    const cleanPrompt = String(promptText || '').trim();
-    if (!cleanPrompt || runOnce) return '';
-    // Never reuse the persistent promptSuggestions worker (it carries PROMPT_SUGGEST_SYSTEM_INSTRUCTION).
+  async function runUtilityPromptWithModel(cleanPrompt, model) {
     const bin = getAgyBin();
     if (!bin) return '';
-    const model = getTargetModel();
     const effortFlag = deriveEffortFromModelId(model);
     const isWin = process.platform === 'win32';
     const extraPath = isWin ? '' : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
@@ -1062,6 +1066,26 @@ export function createPromptSuggestionEngine({
       child.on('error', () => done(''));
       child.on('exit', () => done(chunks.join('')));
     });
+  }
+
+  async function runUtilityPrompt(promptText, { model = '' } = {}) {
+    const cleanPrompt = String(promptText || '').trim();
+    if (!cleanPrompt || runOnce) return '';
+    // Never reuse the persistent promptSuggestions worker (it carries PROMPT_SUGGEST_SYSTEM_INSTRUCTION).
+    const bin = getAgyBin();
+    if (!bin) return '';
+    const explicit = String(model || '').trim();
+    const target =
+      explicit && !explicit.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(explicit) ? explicit : getTargetModel();
+    const first = await runUtilityPromptWithModel(cleanPrompt, target);
+    if (first) return first;
+    if (DEPRECATED_UTILITY_MODEL_RE.test(target)) {
+      const fallbackModel = pickLightweightModelFromFamilies(modelsCache || DEFAULT_MODEL_FAMILIES);
+      if (fallbackModel && fallbackModel !== target) {
+        return await runUtilityPromptWithModel(cleanPrompt, fallbackModel);
+      }
+    }
+    return '';
   }
 
   return {

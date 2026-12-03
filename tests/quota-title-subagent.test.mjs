@@ -10,6 +10,7 @@ import {
   discoverLiveHub,
   parseUserStatusQuota,
   parseQuotaSummary,
+  parseLsAvailableModelFamilies,
   createLanguageServerClient
 } from '../core/daemon/ls-client.mjs';
 import {
@@ -90,6 +91,19 @@ test('parseUserStatusQuota aggregates model quota pools without retaining PII', 
   assert.equal(parsed.buckets[1].key, 'claude-gpt');
   assert.equal(parsed.buckets[1].remainingPct, 100);
   assert.equal(JSON.stringify(parsed).includes('secret@example.com'), false, 'must never retain user PII');
+});
+
+test('parseQuotaSummary preserves disabled quota windows and prefers available windows', () => {
+  const nowMs = Date.parse('2026-11-26T00:00:00.000Z');
+  const disabled = { window: '5h', disabled: true, description: ' Weekly limit reached ', resetTime: '2026-11-25T22:00:00.000Z' };
+  const weekly = { window: 'weekly', remainingFraction: 0, resetTime: '2026-11-29T00:00:00.000Z' };
+  const parse = (buckets) => parseQuotaSummary({ groups: [{ displayName: 'Gemini Models', buckets }] }, nowMs);
+  const result = parse([disabled, weekly]);
+  assert.equal(result.groups[0].fiveHour.disabled, true);
+  assert.equal(result.groups[0].fiveHour.remainingPct, null);
+  assert.equal(result.groups[0].fiveHour.disabledReason, 'Weekly limit reached');
+  assert.equal(result.buckets[0].remainingPct, 0);
+  assert.equal(parse([disabled, { window: '5h', remainingFraction: 0.5 }, disabled]).groups[0].fiveHour.remainingPct, 50);
 });
 
 test('parseQuotaSummary extracts both 5-hour and weekly quota windows per model group', () => {
@@ -236,7 +250,8 @@ test('auto-title updater cleans generated titles, enforces turn interval & coold
   assert.deepEqual(normalizeAutoTitleConfig({ enabled: true, turnInterval: 1, minIntervalMin: 99 }), {
     enabled: true,
     turnInterval: 2,
-    minIntervalMin: 60
+    minIntervalMin: 60,
+    model: ''
   });
   assert.match(buildTitlePrompt(['添加额度弹窗'], { locale: 'en' }), /Generate a short/);
 
@@ -362,4 +377,42 @@ test('ls-client recovers immediately after empty hub candidates without deadlock
   const qOk = await client.getQuotaStatus({ force: true });
   assert.equal(qOk.ok, true);
   assert.equal(qOk.groups[0].fiveHour.remainingPct, 91);
+});
+
+test('parseLsAvailableModelFamilies filters Magpie/orchestrator/disabled entries and sorts efforts cleanly', () => {
+  const parsed = parseLsAvailableModelFamilies({
+    userStatus: {
+      cascadeModelConfigData: {
+        groupedModels: {
+          'gemini-4-hydrogen': { displayName: 'Gemini 4 Hydrogen' },
+          'claude-sonnet-5-5': { displayName: 'Claude Sonnet 5.5' }
+        },
+        clientModelConfigs: [
+          { modelId: 'ag-mp-dbb9899470-max', label: 'DeepSeek V4.1 (Max)', tagTitle: 'Magpie' },
+          { modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+          { modelId: 'gemini-4-old-off', label: 'Old Model', disabled: true },
+          { modelId: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+          { modelId: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+          { modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+          { modelId: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' }
+        ]
+      }
+    }
+  });
+  assert.equal(parsed.families.length, 2);
+  assert.equal(parsed.families[0].key, 'gemini-4-hydrogen');
+  assert.equal(parsed.families[0].recommended, true);
+  assert.deepEqual(
+    parsed.families[0].efforts.map((e) => e.id),
+    ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-high']
+  );
+  assert.equal(parsed.families[1].key, 'claude-sonnet-5-5');
+  assert.equal(parsed.families[1].recommended, false);
+  assert.equal(parsed.models.some((m) => m.id.startsWith('ag-mp-')), false);
+});
+
+test('normalizeAutoTitleConfig validates optional model field safely', () => {
+  assert.equal(normalizeAutoTitleConfig(null).model, '');
+  assert.equal(normalizeAutoTitleConfig({ model: 'gemini-4-hydrogen-low' }).model, 'gemini-4-hydrogen-low');
+  assert.equal(normalizeAutoTitleConfig({ model: '--bad-flag' }).model, '');
 });

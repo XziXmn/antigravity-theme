@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseGenMetadataRow, extractStepStartMs } from './protobuf.mjs';
+import { parseGenMetadataRow, extractStepStartMs, parseProto } from './protobuf.mjs';
 import { normalizeCredEmail } from './credential-vault.mjs';
 
 const DAY_MS = 86_400_000;
@@ -140,13 +140,104 @@ export function classifyModelQuotaPool(modelName = '', actualModelId = '') {
   return 'other';
 }
 
-function extractDbEvents(dbPath, DatabaseSync, fallbackMs = 0, cid = '') {
+export function classifyModelSource(modelName = '', actualModelId = '') {
+  const pool = classifyModelQuotaPool(modelName, actualModelId);
+  return pool === 'gemini' || pool === 'claude-gpt' ? 'official' : 'third-party';
+}
+
+export function extractThirdPartyProvider(modelName = '', actualModelId = '') {
+  for (const value of [actualModelId, modelName]) {
+    const text = String(value || '');
+    const slash = text.indexOf('/');
+    const prefix = slash > 0 ? text.slice(0, slash).trim() : '';
+    if (prefix) return prefix;
+  }
+  const label = String(modelName || '').split(' · ')[1] || '';
+  return label.replace(/\s*\([^()]*\)\s*$/, '').trim() || 'Third-Party';
+}
+
+function emptySourceUsage() {
+  return { requests: 0, totalTokens: 0, estCostUsd: 0, todayTokens: 0, todayCostUsd: 0, monthTokens: 0, monthCostUsd: 0 };
+}
+
+function emptyAccountComparison(email, account) {
+  return {
+    email, planName: account?.planName || '', lastQuota: account?.lastQuota || null,
+    requests: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, totalTokens: 0, estCostUsd: 0,
+    thirdPartyRequests: 0, thirdPartyTokens: 0, thirdPartyCostUsd: 0
+  };
+}
+
+function addUsage(target, event, tokens, cost) {
+  target.requests += 1;
+  target.inputTokens += event.inputTokens;
+  target.cacheReadTokens += event.cacheReadTokens;
+  target.outputTokens += event.outputTokens;
+  target.totalTokens += tokens;
+  target.estCostUsd += cost;
+}
+
+function availableQuotaPct(window, fallback = null) {
+  if (window?.disabled) return null;
+  return typeof window?.remainingPct === 'number' ? window.remainingPct : fallback;
+}
+
+function roundUsageCost(cost) {
+  return Number(cost.toFixed(4));
+}
+
+const CONVERSATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SIDE_QUESTION_TYPE = 22;
+
+function readProtoConversationId(value) {
+  if (!(value instanceof Uint8Array)) return '';
+  const cid = Buffer.from(value).toString('utf8').trim();
+  return CONVERSATION_UUID.test(cid) ? cid.toLowerCase() : '';
+}
+
+function readConversationLineage(db, id) {
+  const tables = new Set(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'
+    AND name IN ('trajectory_meta', 'trajectory_metadata_blob', 'parent_references')`).all().map(({ name }) => name));
+  const type = tables.has('trajectory_meta')
+    ? db.prepare('SELECT trajectory_type FROM trajectory_meta LIMIT 1').get()?.trajectory_type : null;
+  const data = tables.has('trajectory_metadata_blob')
+    ? db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get()?.data : null;
+  const trajectory = parseProto(data || []);
+  const refs = [];
+  if (tables.has('parent_references')) {
+    for (const { data: refData } of db.prepare('SELECT data FROM parent_references ORDER BY rowid').iterate()) {
+      const ref = parseProto(refData || []);
+      const parentId = readProtoConversationId(ref.get(6));
+      // A protobuf scalar with value zero may be omitted on the wire.
+      const stepIdx = ref.get(2) ?? 0;
+      if (parentId && parentId !== id && Number.isSafeInteger(stepIdx) && stepIdx >= 0) refs.push({ parentId, stepIdx });
+    }
+  }
+  return {
+    type,
+    rootId: readProtoConversationId(trajectory.get(6)),
+    parentId: readProtoConversationId(trajectory.get(5)),
+    refs
+  };
+}
+
+function resolveRequestSpeed({ outTok, stream, totDur }) {
+  const streaming = stream >= 0.5 ? outTok / stream : 0;
+  if (streaming > 0 && streaming <= 1000) return { tps: streaming, speedDuration: stream, isStreaming: true };
+  const endToEnd = totDur > 0 ? outTok / totDur : 0;
+  return endToEnd > 0 && endToEnd <= 1000 ? { tps: endToEnd, speedDuration: totDur, isStreaming: false } : null;
+}
+
+function extractDbEvents(dbPath, DatabaseSync, fallbackMs = 0) {
   let db = null;
-  const resolvedCid = cid || path.basename(dbPath, '.db');
+  const cid = path.basename(dbPath, '.db');
+  const id = cid.toLowerCase();
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 200 });
+    db.exec('BEGIN');
+    const lineage = readConversationLineage(db, id);
     const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-    if (!rows || rows.length === 0) return [];
+    if (rows.length === 0) return { cid, id, lineage, events: [], generationsByStep: new Map() };
 
     const stepTimeMap = new Map();
     const stepRows = db.prepare('SELECT idx, metadata FROM steps').all();
@@ -161,18 +252,18 @@ function extractDbEvents(dbPath, DatabaseSync, fallbackMs = 0, cid = '') {
 
     const rawEvents = [];
     for (const row of rows) {
-      const meta = parseGenMetadataRow(row);
+      if (!(row.data instanceof Uint8Array)) continue;
+      const meta = parseGenMetadataRow(row, { includeUsageIdentity: true });
       if (!meta || !meta.modelName) continue;
       const directTs = meta.maxStepIdx >= 0 ? stepTimeMap.get(meta.maxStepIdx) || 0 : 0;
-      const tps =
-        meta.stream >= 0.5 && meta.outTok >= 20
-          ? meta.outTok / meta.stream
-          : meta.totDur > 0 && meta.outTok > 0
-          ? meta.outTok / meta.totDur
-          : null;
       rawEvents.push({
-        cid: resolvedCid,
+        cid,
         genIdx: meta.idx ?? 0,
+        stepIdx: meta.maxStepIdx,
+        cascadeId: meta.cascadeId?.toLowerCase() || '',
+        requestId: meta.requestId || '',
+        parentId: meta.parentCascadeId?.toLowerCase() || '',
+        rootId: meta.rootCascadeId?.toLowerCase() || '',
         ts: directTs,
         model: meta.modelName,
         actualModelId: meta.actualModelId || '',
@@ -188,7 +279,7 @@ function extractDbEvents(dbPath, DatabaseSync, fallbackMs = 0, cid = '') {
         maxCtx: meta.maxCtx || 0,
         errCode: meta.errCode || 0,
         errMsg: meta.errMsg || '',
-        tps: tps && Number.isFinite(tps) && tps > 0 && tps < 2000 ? tps : null
+        ...resolveRequestSpeed(meta)
       });
     }
 
@@ -209,14 +300,110 @@ function extractDbEvents(dbPath, DatabaseSync, fallbackMs = 0, cid = '') {
       rawEvents[i].ts = prevValidTs || nextValidTs || latestStepMs || fallbackMs;
     }
 
-    return rawEvents.filter((ev) => ev.ts > 0);
+    const events = rawEvents.filter((ev) => ev.ts > 0);
+    const generationsByStep = new Map();
+    for (const event of events) {
+      if (event.stepIdx < 0 || (event.cascadeId && event.cascadeId !== id)) continue;
+      if (!generationsByStep.has(event.stepIdx)) generationsByStep.set(event.stepIdx, []);
+      generationsByStep.get(event.stepIdx).push(event);
+    }
+    return { cid, id, lineage, events, generationsByStep };
   } catch {
-    return [];
+    return null;
   } finally {
     try {
       if (db) db.close();
     } catch {}
   }
+}
+
+function findConversationParent(conversation, conversations) {
+  const { id, lineage, events } = conversation;
+  const isKnown = (candidate) => candidate !== id && conversations.has(candidate);
+  if (isKnown(lineage.rootId)) return lineage.rootId;
+  if (lineage.type === SIDE_QUESTION_TYPE) {
+    if (isKnown(lineage.parentId)) return lineage.parentId;
+    const ref = lineage.refs.findLast(({ parentId }) => isKnown(parentId));
+    if (ref) return ref.parentId;
+  }
+  for (const event of events) {
+    if (event.cascadeId && event.cascadeId !== id) continue;
+    if (isKnown(event.rootId)) return event.rootId;
+    if (isKnown(event.parentId)) return event.parentId;
+  }
+  // A regular fork owns its new requests. Its copied prefix is handled independently.
+  if (lineage.rootId !== id && isKnown(lineage.parentId) && !lineage.refs.some((ref) => ref.parentId === lineage.parentId)) {
+    return lineage.parentId;
+  }
+  return '';
+}
+
+function resolveConversationOwner(id, parentIds) {
+  const visited = new Set();
+  let owner = id;
+  while (parentIds.get(owner)) {
+    if (visited.has(owner)) return '';
+    visited.add(owner);
+    owner = parentIds.get(owner);
+  }
+  return owner !== id ? owner : '';
+}
+
+function hasMatchingParentGeneration(event, parent) {
+  const generations = parent.generationsByStep.get(event.stepIdx);
+  return generations?.some((candidate) => {
+    if (event.requestId && candidate.requestId) return event.requestId === candidate.requestId;
+    return event.model === candidate.model && event.actualModelId === candidate.actualModelId &&
+      event.inputTokens === candidate.inputTokens && event.outputTokens === candidate.outputTokens &&
+      event.cacheReadTokens === candidate.cacheReadTokens && event.cacheWriteTokens === candidate.cacheWriteTokens &&
+      event.thinkingTokens === candidate.thinkingTokens && event.ttft === candidate.ttft && event.stream === candidate.stream &&
+      event.errCode === candidate.errCode && event.errMsg === candidate.errMsg;
+  });
+}
+
+function collectUsageEvents(databases) {
+  const conversations = new Map();
+  for (const db of databases) {
+    if (!conversations.has(db.id)) conversations.set(db.id, db);
+  }
+  const parentIds = new Map([...conversations].map(([id, conversation]) => [id, findConversationParent(conversation, conversations)]));
+  const allEvents = [];
+  const legacyKeys = new Set();
+  const requestPositions = new Map();
+
+  for (const { id, lineage, events } of databases) {
+    const owner = resolveConversationOwner(id, parentIds);
+    const ownerCid = conversations.get(owner)?.cid;
+    const conversationPriority = lineage.type === SIDE_QUESTION_TYPE ? 2 : ownerCid ? 1 : 0;
+    const presentRefs = lineage.refs.filter(({ parentId }) => conversations.has(parentId));
+    for (const event of events) {
+      const copiedPrefix = event.stepIdx >= 0 && event.cascadeId !== id && presentRefs.some(({ parentId, stepIdx }) =>
+        event.stepIdx <= stepIdx && (!event.cascadeId || event.cascadeId === parentId) &&
+        hasMatchingParentGeneration(event, conversations.get(parentId))
+      );
+      if (copiedPrefix) continue;
+
+      const withOwner = ownerCid ? { ...event, ownerCid } : event;
+      if (event.requestId) {
+        // A row claiming a different origin cannot win over the row kept by that origin.
+        const priority = conversationPriority + (event.cascadeId && event.cascadeId !== id ? 3 : 0);
+        const existing = requestPositions.get(event.requestId);
+        if (!existing) {
+          requestPositions.set(event.requestId, { priority, index: allEvents.length });
+          allEvents.push(withOwner);
+        } else if (priority < existing.priority) {
+          existing.priority = priority;
+          allEvents[existing.index] = withOwner;
+        }
+      } else {
+        const key = `${event.cid}:${event.genIdx}:${event.ts}`;
+        if (legacyKeys.has(key)) continue;
+        legacyKeys.add(key);
+        allEvents.push(withOwner);
+      }
+    }
+  }
+  return allEvents;
 }
 
 export function sanitizePoolSeries(sortedList) {
@@ -916,15 +1103,14 @@ export function projectPoolMonthlyQuota({
 }
 
 export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDir, nowFn = () => Date.now() } = {}) {
-  const fileCache = new Map(); // dbPath -> { sig, events }
+  const fileCache = new Map(); // dbPath -> { sig, conversation }
 
-  function scanAllEvents({ force = false } = {}) {
+  function scanAllEvents({ force, nowMs }) {
     const DatabaseSync = typeof getDatabaseSync === 'function' ? getDatabaseSync() : null;
     if (!DatabaseSync) return [];
-    if (force) fileCache.clear();
 
     const seenPaths = new Set();
-    const allEvents = [];
+    const databases = [];
 
     const convDirs = [];
     if (conversationsDir && fs.existsSync(conversationsDir)) {
@@ -937,40 +1123,38 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       }
     }
 
-    const seenEventKeys = new Set();
     for (const dir of convDirs) {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
       for (const ent of entries) {
         if (!ent.isFile() || !ent.name.endsWith('.db')) continue;
         const dbPath = path.join(dir, ent.name);
-        seenPaths.add(dbPath);
-
         const st = fs.statSync(dbPath, { throwIfNoEntry: false });
         if (!st) continue;
+        seenPaths.add(dbPath);
+
         const wst = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
         const sig = `${st.mtimeMs}:${st.size}|${wst ? `${wst.mtimeMs}:${wst.size}` : '0:0'}`;
-
+        // On Windows a live WAL can change without a new size or mtime.
+        const refreshActive = force && (wst || st.mtimeMs >= nowMs - DAY_MS);
         let cached = fileCache.get(dbPath);
-        if (!cached || cached.sig !== sig) {
-          const cid = path.basename(dbPath, '.db');
-          const events = extractDbEvents(dbPath, DatabaseSync, st.mtimeMs, cid);
-          cached = { sig, events };
-          fileCache.set(dbPath, cached);
-        }
-        for (const ev of cached.events) {
-          const dedupeKey = `${ev.cid}:${ev.genIdx}:${ev.ts}`;
-          if (!seenEventKeys.has(dedupeKey)) {
-            seenEventKeys.add(dedupeKey);
-            allEvents.push(ev);
+        if (refreshActive || cached?.sig !== sig) {
+          const conversation = extractDbEvents(dbPath, DatabaseSync, st.mtimeMs);
+          if (conversation) {
+            cached = { sig, conversation };
+            fileCache.set(dbPath, cached);
+          } else if (cached?.sig !== sig) {
+            continue;
           }
         }
+        databases.push(cached.conversation);
       }
     }
 
     for (const k of fileCache.keys()) {
       if (!seenPaths.has(k)) fileCache.delete(k);
     }
-    return allEvents;
+    // Evaluate lineage against this scan so a cached child's copies respond to parent arrival or removal.
+    return collectUsageEvents(databases);
   }
 
   function computeStreaks(heatmap, nowMs) {
@@ -1006,13 +1190,15 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     return { currentStreakDays, longestStreakDays, peakDayTokens, peakDayDate };
   }
 
-  function getDashboardData({ range = 'month', account = 'all', heatmapDays = 365, reqLimit = 2000, force = false } = {}) {
+  function getDashboardData({ range = 'month', account = 'all', source = 'all', heatmapDays = 365, reqLimit = 2000, force = false } = {}) {
     const nowMs = nowFn();
     const startMs = getRangeStartMs(range, nowMs);
     const todayStartMs = getRangeStartMs('today', nowMs);
     const weekStartMs = getRangeStartMs('week', nowMs);
     const monthStartMs = getRangeStartMs('month', nowMs);
     const accountFilter = account === 'all' || !account ? 'all' : normalizeCredEmail(account) || account;
+    const sourceFilter = source === 'official' || source === 'third-party' ? source : 'all';
+    const showOfficialQuota = sourceFilter !== 'third-party';
 
     const accountsStore = readJsonSafe(path.join(userDir, 'accounts.json'), {});
     const savedAccounts = Array.isArray(accountsStore.accounts) ? accountsStore.accounts : [];
@@ -1027,9 +1213,10 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     const rawSamples = readJsonSafe(path.join(userDir, 'quota-samples.json'), []);
     const samples = Array.isArray(rawSamples) ? rawSamples : [];
 
-    const events = scanAllEvents({ force });
+    const events = scanAllEvents({ force, nowMs });
 
     const summary = {
+      bySource: { official: emptySourceUsage(), thirdParty: emptySourceUsage() },
       totalTokens: 0,
       inputTokens: 0,
       cacheReadTokens: 0,
@@ -1056,6 +1243,8 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
 
     const acctMap = new Map();
     const allAcctMap = new Map();
+    const thirdPartyProviderMap = new Map();
+    let hasThirdPartyUsage = false;
     const modelMap = new Map();
     const dailyMap = new Map();
     const weeklyMap = new Map();
@@ -1076,8 +1265,8 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       new Date(nowMs).getDate() - (heatSpanDays - 1)
     ).getTime();
 
-    let tpsSum = 0;
-    let tpsCount = 0;
+    const streamingSpeed = { outputTokens: 0, duration: 0 };
+    const endToEndSpeed = { outputTokens: 0, duration: 0 };
     const foundEmails = new Set();
     if (fallbackEmail && fallbackEmail !== 'default') foundEmails.add(normalizeCredEmail(fallbackEmail));
     for (const a of savedAccounts) if (a?.email) foundEmails.add(normalizeCredEmail(a.email));
@@ -1089,14 +1278,32 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
 
       const { costUsd, savedUsd } = estimateRequestCostUsd(ev.model, ev);
       const ymd = formatLocalYmd(ev.ts);
+      const evSource = classifyModelSource(ev.model, ev.actualModelId);
+      const isThirdParty = evSource === 'third-party';
+      const sourceKey = isThirdParty ? 'thirdParty' : 'official';
+      const sourceUsage = summary.bySource[sourceKey];
+      const matchesSource = sourceFilter === 'all' || sourceFilter === evSource;
+      const matchesAccount = accountFilter === 'all' || evEmail === accountFilter;
+      if (isThirdParty && ev.ts >= Math.min(startMs || heatStartMs, heatStartMs)) hasThirdPartyUsage = true;
 
-      if (timelineFirstMs > 0 && ev.ts >= startMs && ev.ts < timelineFirstMs && (accountFilter === 'all' || evEmail === accountFilter)) {
+      if (matchesAccount && ev.ts >= heatStartMs) {
+        if (ev.ts >= todayStartMs) {
+          sourceUsage.todayTokens += totalTok;
+          sourceUsage.todayCostUsd += costUsd;
+        }
+        if (ev.ts >= monthStartMs) {
+          sourceUsage.monthTokens += totalTok;
+          sourceUsage.monthCostUsd += costUsd;
+        }
+      }
+
+      if (timelineFirstMs > 0 && ev.ts >= startMs && ev.ts < timelineFirstMs && matchesAccount && matchesSource) {
         const prePool = classifyModelQuotaPool(ev.model, ev.actualModelId);
         if (!preTimelinePoolEventTs.has(prePool)) preTimelinePoolEventTs.set(prePool, []);
         preTimelinePoolEventTs.get(prePool).push(ev.ts);
       }
 
-      if (ev.ts >= heatStartMs && (accountFilter === 'all' || evEmail === accountFilter)) {
+      if (ev.ts >= heatStartMs && matchesAccount && matchesSource) {
         const evPool = classifyModelQuotaPool(ev.model, ev.actualModelId);
         if (ev.ts >= weekStartMs) {
           const wt = poolWeekTotals.get(evPool) || { tokens: 0, costUsd: 0 };
@@ -1127,6 +1334,9 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
             requests: 0,
             costUsd: 0,
             quotaDropPct: 0,
+            officialTokens: 0, thirdPartyTokens: 0,
+            officialCostUsd: 0, thirdPartyCostUsd: 0,
+            officialRequests: 0, thirdPartyRequests: 0,
             byModel: {},
             byAccount: {}
           });
@@ -1136,6 +1346,9 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
         hDay.outputTokens += ev.outputTokens;
         hDay.requests += 1;
         hDay.costUsd += costUsd;
+        hDay[sourceKey + "Tokens"] += totalTok;
+        hDay[sourceKey + "CostUsd"] += costUsd;
+        hDay[sourceKey + "Requests"] += 1;
         hDay.byModel[ev.model] = (hDay.byModel[ev.model] || 0) + totalTok;
         hDay.byAccount[evEmail] = (hDay.byAccount[evEmail] || 0) + totalTok;
 
@@ -1160,7 +1373,7 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
         mAgg.estCostUsd += costUsd;
       }
 
-      if (ev.ts >= startMs && (accountFilter === 'all' || evEmail === accountFilter)) {
+      if (ev.ts >= startMs && matchesAccount && matchesSource) {
         const evPool = classifyModelQuotaPool(ev.model, ev.actualModelId);
         if (!poolEventTs.has(evPool)) poolEventTs.set(evPool, []);
         poolEventTs.get(evPool).push(ev.ts);
@@ -1170,27 +1383,59 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
 
       if (!allAcctMap.has(evEmail)) {
         const meta = savedAccounts.find((a) => normalizeCredEmail(a.email) === evEmail);
-        allAcctMap.set(evEmail, {
-          email: evEmail,
-          planName: meta?.planName || '',
-          lastQuota: meta?.lastQuota || null,
-          requests: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estCostUsd: 0
-        });
+        allAcctMap.set(evEmail, emptyAccountComparison(evEmail, meta));
       }
       const allAccAgg = allAcctMap.get(evEmail);
-      allAccAgg.requests += 1;
-      allAccAgg.inputTokens += ev.inputTokens;
-      allAccAgg.cacheReadTokens += ev.cacheReadTokens;
-      allAccAgg.outputTokens += ev.outputTokens;
-      allAccAgg.totalTokens += totalTok;
-      allAccAgg.estCostUsd += costUsd;
+      if (isThirdParty) {
+        allAccAgg.thirdPartyRequests += 1;
+        allAccAgg.thirdPartyTokens += totalTok;
+        allAccAgg.thirdPartyCostUsd += costUsd;
+        const provider = extractThirdPartyProvider(ev.model, ev.actualModelId);
+        const providerKey = provider.toLowerCase();
+        if (!thirdPartyProviderMap.has(providerKey)) {
+          thirdPartyProviderMap.set(providerKey, {
+            provider, requests: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, totalTokens: 0, estCostUsd: 0
+          });
+        }
+        addUsage(thirdPartyProviderMap.get(providerKey), ev, totalTok, costUsd);
+      } else {
+        addUsage(allAccAgg, ev, totalTok, costUsd);
+      }
 
-      if (accountFilter !== 'all' && evEmail !== accountFilter) continue;
+      if (!matchesAccount) continue;
+      sourceUsage.requests += 1;
+      sourceUsage.totalTokens += totalTok;
+      sourceUsage.estCostUsd += costUsd;
+
+      filteredForExtras.push({
+        id: `${ev.cid}:${ev.genIdx}:${ev.ts}`,
+        cid: ev.cid,
+        ownerCid: ev.ownerCid,
+        genIdx: ev.genIdx,
+        ts: ev.ts,
+        model: ev.model,
+        source: evSource,
+        role: ev.role || '',
+        accountEmail: evEmail,
+        inputTokens: ev.inputTokens,
+        cacheWriteTokens: ev.cacheWriteTokens || 0,
+        cacheReadTokens: ev.cacheReadTokens,
+        outputTokens: ev.outputTokens,
+        thinkingTokens: ev.thinkingTokens || 0,
+        totalTokens: totalTok,
+        costUsd,
+        savedUsd,
+        tps: ev.tps || 0,
+        ttft: ev.ttft || 0,
+        stream: ev.stream || 0,
+        totDur: ev.totDur || 0,
+        maxCtx: ev.maxCtx || 0,
+        errCode: ev.errCode || 0,
+        errMsg: ev.errMsg || '',
+        isError: Boolean(ev.errCode && ev.errCode !== 0)
+      });
+
+      if (!matchesSource) continue;
 
       summary.requests += 1;
       summary.inputTokens += ev.inputTokens;
@@ -1200,9 +1445,10 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       summary.totalTokens += totalTok;
       summary.estCostUsd += costUsd;
       summary.cacheSavedUsd += savedUsd;
-      if (ev.tps) {
-        tpsSum += ev.tps;
-        tpsCount += 1;
+      if (ev.speedDuration) {
+        const speed = ev.isStreaming ? streamingSpeed : endToEndSpeed;
+        speed.outputTokens += ev.outputTokens;
+        speed.duration += ev.speedDuration;
       }
 
       if (!acctMap.has(evEmail)) {
@@ -1227,37 +1473,12 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       accAgg.totalTokens += totalTok;
       accAgg.estCostUsd += costUsd;
 
-      filteredForExtras.push({
-        id: `${ev.cid}:${ev.genIdx}:${ev.ts}`,
-        cid: ev.cid,
-        genIdx: ev.genIdx,
-        ts: ev.ts,
-        model: ev.model,
-        role: ev.role || '',
-        accountEmail: evEmail,
-        inputTokens: ev.inputTokens,
-        cacheWriteTokens: ev.cacheWriteTokens || 0,
-        cacheReadTokens: ev.cacheReadTokens,
-        outputTokens: ev.outputTokens,
-        thinkingTokens: ev.thinkingTokens || 0,
-        totalTokens: totalTok,
-        costUsd,
-        savedUsd,
-        tps: ev.tps || 0,
-        ttft: ev.ttft || 0,
-        stream: ev.stream || 0,
-        totDur: ev.totDur || 0,
-        maxCtx: ev.maxCtx || 0,
-        errCode: ev.errCode || 0,
-        errMsg: ev.errMsg || '',
-        isError: Boolean(ev.errCode && ev.errCode !== 0)
-      });
-
-      const modKey = ev.model;
+      const quotaPool = classifyModelQuotaPool(ev.model, ev.actualModelId);
+      const modKey = `${quotaPool}:${ev.model}`;
       if (!modelMap.has(modKey)) {
         modelMap.set(modKey, {
           model: ev.model,
-          quotaPool: classifyModelQuotaPool(ev.model, ev.actualModelId),
+          quotaPool,
           requests: 0,
           inputTokens: 0,
           cacheReadTokens: 0,
@@ -1288,14 +1509,14 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     const monthQStats = computeQuotaStats(samples, { startMs: monthStartMs, accountFilter, nowMs });
     const heatQStats = computeQuotaStats(samples, { startMs: heatStartMs, accountFilter, nowMs });
 
-    summary.quota5hConsumedPct = Math.round(qStats.quota5hConsumedPct);
-    summary.quotaWeeklyConsumedPct = Math.round(qStats.quotaWeeklyConsumedPct);
-    summary.quotaResets = qStats.quotaResets;
+    summary.quota5hConsumedPct = showOfficialQuota ? Math.round(qStats.quota5hConsumedPct) : 0;
+    summary.quotaWeeklyConsumedPct = showOfficialQuota ? Math.round(qStats.quotaWeeklyConsumedPct) : 0;
+    summary.quotaResets = showOfficialQuota ? qStats.quotaResets : 0;
 
-    for (const [ymd, drop] of qStats.dailyQuotaDrop.entries()) {
+    for (const [ymd, drop] of (showOfficialQuota ? qStats.dailyQuotaDrop : [])) {
       if (dailyMap.has(ymd)) dailyMap.get(ymd).quotaDropPct += Math.round(drop);
     }
-    for (const [ymd, drop] of heatQStats.dailyQuotaDrop.entries()) {
+    for (const [ymd, drop] of (showOfficialQuota ? heatQStats.dailyQuotaDrop : [])) {
       if (heatmapMap.has(ymd)) heatmapMap.get(ymd).quotaDropPct += Math.round(drop);
       const dt = new Date(ymd + 'T12:00:00').getTime();
       const wk = getIsoWeekKey(dt);
@@ -1307,9 +1528,15 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     const totalPromptTok = summary.inputTokens + summary.cacheReadTokens;
     summary.cacheHitPct = totalPromptTok > 0 ? Number(((summary.cacheReadTokens / totalPromptTok) * 100).toFixed(1)) : 0;
     summary.activeDays = dailyMap.size;
-    summary.avgTps = tpsCount > 0 ? Number((tpsSum / tpsCount).toFixed(1)) : 0;
+    const speed = streamingSpeed.duration > 0 ? streamingSpeed : endToEndSpeed;
+    summary.avgTps = speed.duration > 0 ? Number((speed.outputTokens / speed.duration).toFixed(1)) : 0;
     summary.estCostUsd = Number(summary.estCostUsd.toFixed(4));
     summary.cacheSavedUsd = Number(summary.cacheSavedUsd.toFixed(4));
+    for (const usage of Object.values(summary.bySource)) {
+      usage.estCostUsd = roundUsageCost(usage.estCostUsd);
+      usage.todayCostUsd = roundUsageCost(usage.todayCostUsd);
+      usage.monthCostUsd = roundUsageCost(usage.monthCostUsd);
+    }
 
     const allAccountQStats = computeQuotaStats(samples, { startMs, accountFilter: 'all', nowMs });
     const activeAcctEmailNorm = activeAcct ? normalizeCredEmail(activeAcct.email) : '';
@@ -1317,46 +1544,60 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     for (const sa of savedAccounts) {
       const em = normalizeCredEmail(sa?.email);
       if (!em || allAcctMap.has(em)) continue;
-      allAcctMap.set(em, {
-        email: em,
-        planName: sa?.planName || '',
-        lastQuota: sa?.lastQuota || null,
-        requests: 0,
-        inputTokens: 0,
-        cacheReadTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estCostUsd: 0
-      });
+      allAcctMap.set(em, emptyAccountComparison(em, sa));
     }
 
     const extractPrimaryQuotaWindowPct = (accMeta, em, winKey) => {
       const groups = Array.isArray(accMeta?.lastQuota?.groups) ? accMeta.lastQuota.groups : [];
       const gem = groups.find((g) => g?.key === 'gemini') || groups[0];
-      if (typeof gem?.[winKey]?.remainingPct === 'number') return gem[winKey].remainingPct;
       const gemSnap = allAccountQStats.perPool.get('gemini')?.accountSnapshots?.get(em);
       const snapKey = winKey === 'weekly' ? 'weeklyPct' : 'fiveHourPct';
-      if (typeof gemSnap?.[snapKey] === 'number') return gemSnap[snapKey];
-      return null;
+      return availableQuotaPct(gem?.[winKey], gemSnap?.[snapKey]);
     };
 
+    const accountUsagePrefix = { all: 'mixed', official: 'official', 'third-party': 'thirdParty' }[sourceFilter];
     const accountComparison = [...allAcctMap.values()]
       .map((a) => {
         const pt = a.inputTokens + a.cacheReadTokens;
         const qs = allAccountQStats.perAccount.get(a.email) || { fiveHourDrop: 0, weeklyDrop: 0, resets: 0 };
+        const usage = {
+          officialRequests: a.requests,
+          officialTokens: a.totalTokens,
+          officialCostUsd: roundUsageCost(a.estCostUsd),
+          thirdPartyRequests: a.thirdPartyRequests,
+          thirdPartyTokens: a.thirdPartyTokens,
+          thirdPartyCostUsd: roundUsageCost(a.thirdPartyCostUsd),
+          mixedRequests: a.requests + a.thirdPartyRequests,
+          mixedTokens: a.totalTokens + a.thirdPartyTokens,
+          mixedCostUsd: roundUsageCost(a.estCostUsd + a.thirdPartyCostUsd)
+        };
         return {
           ...a,
+          ...usage,
+          requests: usage[`${accountUsagePrefix}Requests`],
+          totalTokens: usage[`${accountUsagePrefix}Tokens`],
+          estCostUsd: usage[`${accountUsagePrefix}CostUsd`],
           isCurrent: Boolean(activeAcctEmailNorm && a.email === activeAcctEmailNorm),
           fiveHourRemainingPct: extractPrimaryQuotaWindowPct(a, a.email, 'fiveHour'),
           weeklyRemainingPct: extractPrimaryQuotaWindowPct(a, a.email, 'weekly'),
           cacheHitPct: pt > 0 ? Number(((a.cacheReadTokens / pt) * 100).toFixed(1)) : 0,
-          estCostUsd: Number(a.estCostUsd.toFixed(4)),
           quota5hConsumedPct: Math.round(qs.fiveHourDrop),
           quotaWeeklyConsumedPct: Math.round(qs.weeklyDrop),
           quotaResets: qs.resets
         };
       })
       .sort((a, b) => (b.isCurrent ? 1 : 0) - (a.isCurrent ? 1 : 0) || b.totalTokens - a.totalTokens);
+
+    const thirdPartyComparison = [...thirdPartyProviderMap.values()]
+      .map((p) => {
+        const promptTokens = p.inputTokens + p.cacheReadTokens;
+        return {
+          ...p,
+          estCostUsd: roundUsageCost(p.estCostUsd),
+          cacheHitPct: promptTokens > 0 ? Number(((p.cacheReadTokens / promptTokens) * 100).toFixed(1)) : 0
+        };
+      })
+      .sort((a, b) => b.totalTokens - a.totalTokens || a.provider.localeCompare(b.provider));
 
     const accounts = [...acctMap.values()]
       .map((a) => {
@@ -1407,12 +1648,17 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
         requests: 0,
         costUsd: 0,
         quotaDropPct: 0,
+        officialTokens: 0, thirdPartyTokens: 0,
+        officialCostUsd: 0, thirdPartyCostUsd: 0,
+        officialRequests: 0, thirdPartyRequests: 0,
         byModel: {},
         byAccount: {}
       };
       heatmap.push({
         ...cell,
-        costUsd: Number(cell.costUsd.toFixed(4)),
+        costUsd: roundUsageCost(cell.costUsd),
+        officialCostUsd: roundUsageCost(cell.officialCostUsd),
+        thirdPartyCostUsd: roundUsageCost(cell.thirdPartyCostUsd),
         levels: {
           tokens: assignHeatmapLevel(cell.tokens, maxTok),
           cost: assignHeatmapLevel(cell.costUsd, maxCost),
@@ -1444,8 +1690,8 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
 
     const activeAccountCount = accountFilter === 'all' ? Math.max(1, savedAccounts.filter((a) => !a.disabled).length) : 1;
 
-    const quotaByPool = [...poolKeys]
-      .filter(Boolean)
+    const quotaByPool = (showOfficialQuota ? [...poolKeys] : [])
+      .filter((key) => key === 'gemini' || key === 'claude-gpt')
       .map((poolKey) => {
         const ps = qStats.perPool.get(poolKey) || {
           fiveHourDrop: 0,
@@ -1463,10 +1709,8 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
         const liveGroup = targetGroups.find((g) => (g.key === 'claude' ? 'claude-gpt' : g.key) === poolKey);
 
         // When accountFilter === 'all', compute average remaining across participating accounts or fallback to active
-        let fiveHourRemainingPct =
-          typeof liveGroup?.fiveHour?.remainingPct === 'number' ? liveGroup.fiveHour.remainingPct : ps.latestFiveHourPct;
-        let weeklyRemainingPct =
-          typeof liveGroup?.weekly?.remainingPct === 'number' ? liveGroup.weekly.remainingPct : ps.latestWeeklyPct;
+        let fiveHourRemainingPct = availableQuotaPct(liveGroup?.fiveHour, ps.latestFiveHourPct);
+        let weeklyRemainingPct = availableQuotaPct(liveGroup?.weekly, ps.latestWeeklyPct);
         if (accountFilter === 'all' && savedAccounts.length > 1) {
           const enabledAccts = savedAccounts.filter((a) => !a.disabled);
           const fhVals = [];
@@ -1475,8 +1719,8 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
             const accGroups = Array.isArray(acc.lastQuota?.groups) ? acc.lastQuota.groups : [];
             const g = accGroups.find((x) => (x.key === 'claude' ? 'claude-gpt' : x.key) === poolKey);
             const snap = mPs.accountSnapshots?.get(normalizeCredEmail(acc.email));
-            const fh = typeof g?.fiveHour?.remainingPct === 'number' ? g.fiveHour.remainingPct : snap?.fiveHourPct;
-            const wk = typeof g?.weekly?.remainingPct === 'number' ? g.weekly.remainingPct : snap?.weeklyPct;
+            const fh = availableQuotaPct(g?.fiveHour, snap?.fiveHourPct);
+            const wk = availableQuotaPct(g?.weekly, snap?.weeklyPct);
             if (typeof fh === 'number') fhVals.push(fh);
             if (typeof wk === 'number') wkVals.push(wk);
           }
@@ -1484,8 +1728,8 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
           if (wkVals.length > 0) weeklyRemainingPct = Math.round(wkVals.reduce((a, b) => a + b, 0) / wkVals.length);
         }
 
-        const fiveHourResetTime = liveGroup?.fiveHour?.resetTime || ps.latestFiveHourReset || '';
-        const weeklyResetTime = liveGroup?.weekly?.resetTime || ps.latestWeeklyReset || '';
+        const fiveHourResetTime = liveGroup?.fiveHour?.disabled ? '' : liveGroup?.fiveHour?.resetTime || ps.latestFiveHourReset || '';
+        const weeklyResetTime = liveGroup?.weekly?.disabled ? '' : liveGroup?.weekly?.resetTime || ps.latestWeeklyReset || '';
 
         const poolModels = models.filter((m) => m.quotaPool === poolKey);
         const requests = poolModels.reduce((s, m) => s + (m.requests || 0), 0);
@@ -1603,14 +1847,15 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     const lastByModel = new Map();
     const healthByModel = new Map();
     for (const r of orderedReqs) {
-      if (r.isError) errorCount++;
-      const idx = Math.min(spLen - 1, Math.max(0, Math.floor(((r.ts - spMinTs) / spWidth) * spLen)));
-      sparkline[idx].requests += 1;
-      sparkline[idx].tokens += r.totalTokens;
-      sparkline[idx].costUsd += r.costUsd;
-
-      if (!healthByModel.has(r.model)) healthByModel.set(r.model, []);
-      healthByModel.get(r.model).push(!r.isError);
+      if (sourceFilter === 'all' || r.source === sourceFilter) {
+        if (r.isError) errorCount++;
+        const idx = Math.min(spLen - 1, Math.max(0, Math.floor(((r.ts - spMinTs) / spWidth) * spLen)));
+        sparkline[idx].requests += 1;
+        sparkline[idx].tokens += r.totalTokens;
+        sparkline[idx].costUsd += r.costUsd;
+        if (!healthByModel.has(r.model)) healthByModel.set(r.model, []);
+        healthByModel.get(r.model).push(!r.isError);
+      }
 
       if (!r.isError && r.cid) {
         const key = `${r.cid}::${r.model}`;
@@ -1634,8 +1879,9 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
     }
 
     const effReqLimit = Math.max(100, Math.min(5000, Number(reqLimit) || 2000));
-    const totalRequestsCount = orderedReqs.length;
-    const recentRequests = orderedReqs
+    const scopedReqs = sourceFilter === 'all' ? orderedReqs : orderedReqs.filter((r) => r.source === sourceFilter);
+    const totalRequestsCount = scopedReqs.length;
+    const recentRequests = scopedReqs
       .slice(-effReqLimit)
       .reverse()
       .map((r) => {
@@ -1643,9 +1889,11 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
         return {
           id: r.id,
           cid: r.cid,
+          ...(r.ownerCid ? { ownerCid: r.ownerCid } : {}),
           genIdx: r.genIdx,
           ts: r.ts,
           model: r.model,
+          source: r.source,
           role: r.role || '',
           accountEmail: r.accountEmail,
           status: r.isError ? 'error' : 'success',
@@ -1697,6 +1945,9 @@ export function createUsageAnalytics({ getDatabaseSync, conversationsDir, userDi
       ok: true,
       range,
       account: accountFilter,
+      source: sourceFilter,
+      hasThirdPartyUsage,
+      thirdPartyComparison,
       activeAccountEmail: activeAcct ? normalizeCredEmail(activeAcct.email) : fallbackEmail !== 'default' ? fallbackEmail : '',
       quotaByPool,
       generatedAt: nowMs,

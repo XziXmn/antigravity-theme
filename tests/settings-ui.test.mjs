@@ -1316,7 +1316,7 @@ test('native Orchestrator preference writes both the native enum and the Magpie 
   // Late-mount safety net: the model picker may be opened long after boot, so a cheap throttled
   // pointerdown re-arm keeps the injected rows reachable instead of giving up after 5 seconds.
   assert.match(settingsSrc, /document\.addEventListener\('pointerdown', reArmOrchRoles, true\)/);
-  assert.match(settingsSrc, /for \(const delay of \[800, 2500, 5000, 10000, 20000\]\)/);
+  assert.match(settingsSrc, /for \(const delay of \[1500, 3500, 7000, 12000, 20000, 35000\]\)/);
   assert.match(settingsSrc, /hasMagpieInFrontendStore/);
 
   // Traffic redirect state and compaction count must read as two different facts; the old pill
@@ -1417,4 +1417,101 @@ test('Orchestrator preference mirrors both ways and execution-chain fallbacks re
   assert.match(pickerSrc, /ev\.type === 'magpie-fallback-applied'/);
   assert.match(settingsSrc, /mirrorFallbackIntoExecutorPref/);
   assert.match(settingsSrc, /setPrefValue\('orchestratorExecutorModel', enumVal\)/);
+});
+
+test('Native picker thinking efforts sort Low->Medium->High->Extra High and exclude Orchestrator rows', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const shuffledCatalogue = {
+    variants: [
+      { modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', enumVal: 525 },
+      { modelId: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)', enumVal: 528 },
+      { modelId: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', enumVal: 526 },
+      { modelId: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', enumVal: 527 },
+      { modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', enumVal: 537 },
+      { modelId: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', enumVal: 405 },
+      { modelId: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', enumVal: 403 },
+      { modelId: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', enumVal: 404 }
+    ],
+    grouped: {
+      'gemini-4-hydrogen': {
+        displayName: 'Gemini 4 Hydrogen',
+        defaultThinkingSuffix: 'low',
+        supportedThinkingLevels: [
+          { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+          { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
+          { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+          { thinkingSuffix: 'low', thinkingDisplayName: 'Low' }
+        ]
+      },
+      'claude-sonnet-5-5': {
+        displayName: 'Claude Sonnet 5.5',
+        defaultThinkingSuffix: ''
+      }
+    },
+    orchRoleSet: new Set(['gemini-4-hydrogen', 'claude-sonnet-5-5']),
+    execRoleSet: new Set(['gemini-4-hydrogen', 'claude-sonnet-5-5']),
+    orchRoleList: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+    execRoleList: ['gemini-4-hydrogen', 'claude-sonnet-5-5']
+  };
+
+  const sandbox = {
+    readNativeModelCatalogue: () => shuffledCatalogue,
+    magpieState: { config: { enabled: true, selectedModels: [], defaultEfforts: {} }, status: { models: [] } },
+    uiState: { families: [] },
+    AG_SETTINGS_FALLBACK_FAMILIES: [],
+    MP_EFFORT_LABEL: { low: 'Low', medium: 'Medium', high: 'High' },
+    buildMagpieDisplayGroups: () => []
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      'const NATIVE_ROLE_EFFORT_RANK = ["low", "medium", "high", "xhigh", "max"];',
+      'const NATIVE_ROLE_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;',
+      'const NATIVE_EFFORT_CANONICAL_RANK = { none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6, ultra: 7 };',
+      'const NATIVE_EFFORT_SUFFIX_ANY_RE = /-(none|minimal|low|medium|high|xhigh|max|ultra)$/i;',
+      extractFunctionBody(settingsSrc, 'normalizeNativeEffortKey'),
+      extractFunctionBody(settingsSrc, 'extractVariantEffortKey'),
+      extractFunctionBody(settingsSrc, 'sortNativeVariantList'),
+      extractFunctionBody(settingsSrc, 'isOrchestratorEntryModel'),
+      extractFunctionBody(settingsSrc, 'nativeFamilyKeyForModel'),
+      extractFunctionBody(settingsSrc, 'pickNativeFamilyDefaultEffort'),
+      extractFunctionBody(settingsSrc, 'buildNativeRolePickerFamilies'),
+      extractFunctionBody(settingsSrc, 'buildChainAddPickerFamilies'),
+      extractFunctionBody(settingsSrc, 'buildLiveNativePickerFamilies'),
+      'this.buildLive = buildLiveNativePickerFamilies;',
+      'this.buildChain = buildChainAddPickerFamilies;',
+      'this.buildRole = buildNativeRolePickerFamilies;'
+    ].join('\n'),
+    sandbox
+  );
+
+  const live = sandbox.buildLive();
+  assert.equal(live.some((f) => /orchestrator/i.test(f.name)), false, 'Live utility picker must exclude Orchestrator');
+  const liveHydrogen = live.find((f) => f.key === 'gemini-4-hydrogen');
+  assert.deepEqual(
+    Array.from(liveHydrogen.efforts, (e) => e.label),
+    ['Low', 'Medium', 'High', 'Extra High']
+  );
+  const liveClaude = live.find((f) => f.key === 'claude-sonnet-5-5');
+  assert.deepEqual(
+    Array.from(liveClaude.efforts, (e) => e.label),
+    ['Low', 'Medium', 'High']
+  );
+
+  const chain = sandbox.buildChain();
+  const chainHydrogen = chain.find((f) => f.key === 'native:gemini-4-hydrogen');
+  assert.deepEqual(
+    Array.from(chainHydrogen.efforts, (e) => e.label),
+    ['Low', 'Medium', 'High', 'Extra High']
+  );
+
+  const role = sandbox.buildRole('executor');
+  const roleHydrogen = role.find((f) => f.key === 'gemini-4-hydrogen');
+  assert.deepEqual(
+    Array.from(roleHydrogen.efforts, (e) => e.label),
+    ['Low', 'Medium', 'High', 'Extra High']
+  );
+
+  // Guard against cold-start empty userStatus overwriting populated store
+  assert.match(settingsSrc, /nextCmc\.length === 0 && prevCmc\.length > 0/);
 });

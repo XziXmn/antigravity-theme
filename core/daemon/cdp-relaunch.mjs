@@ -7,6 +7,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   NON_HOST_CMD_RE,
+  buildCleanLaunchEnv,
   isPidAlive,
   parsePosixEtimeSeconds,
   readPortFromFile,
@@ -23,6 +24,19 @@ function readJsonGuardSafe(filePath) {
   } catch {
     return {};
   }
+}
+
+const RELAUNCH_BUDGET_WINDOW_MS = 5 * 60 * 1000;
+const RELAUNCH_BUDGET_LIMIT = 3;
+
+function readChannelGuard(guard, channel) {
+  if (!channel) return guard;
+  return guard.channels?.[channel] || (!guard.lastChannel || guard.lastChannel === channel ? guard : {});
+}
+
+function recentRelaunches(guard, nowMs) {
+  const previous = Array.isArray(guard.recentRelaunchAtMs) ? guard.recentRelaunchAtMs : [guard.lastRelaunchAtMs];
+  return previous.filter((at) => Number.isFinite(at) && at > nowMs - RELAUNCH_BUDGET_WINDOW_MS && at <= nowMs);
 }
 
 export function evaluateColdStartDecision({
@@ -43,13 +57,22 @@ export function evaluateColdStartDecision({
   if (hasActiveWal) {
     return { action: 'exempt', reason: 'active-wal-write' };
   }
-  const handledPids = Array.isArray(guard.handledPids) ? guard.handledPids.map((n) => Number(n)).filter(Boolean) : [];
-  const lastAt = Number(guard.lastRelaunchAtMs) || 0;
-  const lastAttachedAt = Number(guard.lastAttachedAtMs) || 0;
+  const channelGuard = readChannelGuard(guard, proc.channel);
+  const handledPids = Array.isArray(channelGuard.handledPids) ? channelGuard.handledPids.map(Number) : [];
+  if (recentRelaunches(channelGuard, nowMs).length >= RELAUNCH_BUDGET_LIMIT) {
+    return { action: 'exempt', reason: 'rate-limit-exceeded' };
+  }
+  const lastAt = Number(channelGuard.lastRelaunchAtMs) || 0;
+  const lastAttachedAt = Number(channelGuard.lastAttachedAtMs) || 0;
   const prevRelaunchSucceeded = lastAt > 0 && lastAttachedAt >= lastAt;
   const cooldownMs = prevRelaunchSucceeded ? 3000 : 60000;
-  if (handledPids.includes(proc.pid) || (lastAt > 0 && nowMs - lastAt < cooldownMs)) {
-    return { action: 'exempt', reason: 'cooldown-active', deltaMs: nowMs - lastAt, cooldownMs };
+  const deltaMs = nowMs - lastAt;
+  if (handledPids.includes(proc.pid)) return { action: 'exempt', reason: 'cooldown-active', deltaMs, cooldownMs };
+  if (lastAt > 0 && deltaMs < cooldownMs) {
+    if (cooldownMs - deltaMs < (maxWindowSec - proc.elapsedSec) * 1000) {
+      return { action: 'defer', reason: 'cooldown-defer', deltaMs, cooldownMs };
+    }
+    return { action: 'exempt', reason: 'cooldown-active', deltaMs, cooldownMs };
   }
   return { action: 'relaunch', reason: proc.hasUpdatedFlag ? 'cold-start-post-update' : 'cold-start-unflagged' };
 }
@@ -79,16 +102,12 @@ export function isActiveWalForProcess(
 
 export function createCdpRelaunchController() {
   const ignoredUnflaggedHostPids = new Set();
-  const exemptedHostPidByChannel = new Map();
   const knownNonHostPids = new Set();
   let isCdpRelaunching = false;
 
   function pruneStalePids() {
     for (const pid of Array.from(ignoredUnflaggedHostPids)) {
       if (!isPidAlive(pid)) ignoredUnflaggedHostPids.delete(pid);
-    }
-    for (const [ch, pid] of Array.from(exemptedHostPidByChannel.entries())) {
-      if (!isPidAlive(pid)) exemptedHostPidByChannel.delete(ch);
     }
     for (const pid of Array.from(knownNonHostPids)) {
       if (!isPidAlive(pid)) knownNonHostPids.delete(pid);
@@ -141,17 +160,14 @@ export function createCdpRelaunchController() {
       const imageSpecs = [];
       const stableEp = endpoints.find((ep) => ep.channel === 'stable');
       const insidersEp = endpoints.find((ep) => ep.channel === 'insiders');
-      const stableExemptPid = exemptedHostPidByChannel.get('stable');
-      const insidersExemptPid = exemptedHostPidByChannel.get('insiders');
-      if (allowStable && !isChannelReachable('stable', stableEp) && !(stableExemptPid && isPidAlive(stableExemptPid))) {
+      if (allowStable && !isChannelReachable('stable', stableEp)) {
         imageSpecs.push({ channel: 'stable', img: 'Antigravity.exe' });
       }
       if (
         allowInsiders &&
         insidersEp &&
         insidersEp.channelInstalled &&
-        !isChannelReachable('insiders', insidersEp) &&
-        !(insidersExemptPid && isPidAlive(insidersExemptPid))
+        !isChannelReachable('insiders', insidersEp)
       ) {
         imageSpecs.push({ channel: 'insiders', img: 'Antigravity - Insiders.exe' });
       }
@@ -283,13 +299,21 @@ export function createCdpRelaunchController() {
   function markCdpAttached(channel = 'stable') {
     try {
       const guard = readJsonGuardSafe(CDP_RELAUNCH_GUARD_FILE);
-      const lastRelaunchAtMs = Number(guard.lastRelaunchAtMs) || 0;
-      const lastAttachedAtMs = Number(guard.lastAttachedAtMs) || 0;
+      const channelGuard = readChannelGuard(guard, channel);
+      const lastRelaunchAtMs = Number(channelGuard.lastRelaunchAtMs) || 0;
+      const lastAttachedAtMs = Number(channelGuard.lastAttachedAtMs) || 0;
       if (lastRelaunchAtMs > 0 && lastAttachedAtMs < lastRelaunchAtMs) {
-        const nextGuard = Object.assign({}, guard, {
-          lastAttachedAtMs: Date.now(),
-          lastAttachedChannel: channel
-        });
+        const nowMs = Date.now();
+        const nextGuard = {
+          ...guard,
+          ...(guard.lastChannel === channel ? { lastAttachedAtMs: nowMs, lastAttachedChannel: channel } : {}),
+          channels: { ...guard.channels, [channel]: {
+            lastRelaunchAtMs,
+            lastAttachedAtMs: nowMs,
+            handledPids: channelGuard.handledPids,
+            recentRelaunchAtMs: recentRelaunches(channelGuard, nowMs)
+          } }
+        };
         fs.writeFileSync(CDP_RELAUNCH_GUARD_FILE, `${JSON.stringify(nextGuard, null, 2)}\n`, 'utf8');
       }
     } catch {}
@@ -337,10 +361,9 @@ export function createCdpRelaunchController() {
         isIgnored: ignoredUnflaggedHostPids.has(proc.pid)
       });
 
-      if (decision.action === 'skip') continue;
+      if (decision.action === 'skip' || decision.action === 'defer') continue;
       if (decision.action === 'exempt') {
         ignoredUnflaggedHostPids.add(proc.pid);
-        exemptedHostPidByChannel.set(proc.channel, proc.pid);
         if (decision.reason === 'uptime-exceeded') {
           const cliHint = rootDir ? path.join(rootDir, 'install.mjs') : 'install.mjs';
           console.log(
@@ -359,13 +382,27 @@ export function createCdpRelaunchController() {
       isCdpRelaunching = true;
       try {
         ignoredUnflaggedHostPids.add(proc.pid);
-        const handledPids = Array.isArray(guard.handledPids) ? guard.handledPids.map((n) => Number(n)).filter(Boolean) : [];
+        const channelGuard = readChannelGuard(guard, proc.channel);
+        const handledPids = Array.isArray(channelGuard.handledPids) ? channelGuard.handledPids.map(Number).filter(Boolean) : [];
+        const nowMs = Date.now();
+        const attempt = {
+          lastRelaunchAtMs: nowMs,
+          handledPids: Array.from(new Set([...handledPids.slice(-15), proc.pid])),
+          recentRelaunchAtMs: [...recentRelaunches(channelGuard, nowMs), nowMs]
+        };
+        const channels = { ...guard.channels };
+        if (guard.lastChannel && !channels[guard.lastChannel]) {
+          const { lastRelaunchAtMs, lastAttachedAtMs, handledPids } = guard;
+          channels[guard.lastChannel] = { lastRelaunchAtMs, lastAttachedAtMs, handledPids };
+        }
+        channels[proc.channel] = attempt;
         const nextGuard = {
-          lastRelaunchAtMs: Date.now(),
+          lastRelaunchAtMs: nowMs,
           lastChannel: proc.channel,
           lastOldPid: proc.pid,
           reason: decision.reason,
-          handledPids: Array.from(new Set([...handledPids.slice(-15), proc.pid]))
+          handledPids: attempt.handledPids,
+          channels
         };
         try {
           fs.writeFileSync(CDP_RELAUNCH_GUARD_FILE, `${JSON.stringify(nextGuard, null, 2)}\n`, 'utf8');
@@ -408,6 +445,7 @@ export function createCdpRelaunchController() {
           });
         } else if (proc.exePath) {
           const child = spawn(proc.exePath, ['--remote-debugging-port=0'], {
+            env: buildCleanLaunchEnv(process.env),
             detached: true,
             stdio: 'ignore',
             windowsHide: false

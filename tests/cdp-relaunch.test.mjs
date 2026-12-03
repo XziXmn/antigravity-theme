@@ -13,6 +13,7 @@ import {
 } from '../core/shared.mjs';
 import { evaluateColdStartDecision, isActiveWalForProcess } from '../core/daemon/cdp-relaunch.mjs';
 import { resolveCdpStatus } from '../core/installer/env.mjs';
+import { buildCleanLaunchEnv, cleanupStaleHubFiles, isRunInBackgroundEnabled } from '../core/installer/relaunch-worker.mjs';
 
 test('parsePosixEtimeSeconds parses SS, MM:SS, HH:MM:SS, and D-HH:MM:SS accurately', () => {
   assert.equal(parsePosixEtimeSeconds('09'), 9);
@@ -54,6 +55,19 @@ test('stripUtf8Bom removes leading UTF-8 BOM without altering normal JSON string
   assert.equal(parsed.enabled, true);
   assert.equal(parsed.preset, 'codex-pure-white');
   assert.equal(stripUtf8Bom('{"ok":1}'), '{"ok":1}');
+});
+
+test('cold-start cooldown defers eligible processes and limits retries per channel', () => {
+  const now = 1_700_000_100_000;
+  const proc = { pid: 240, channel: 'stable', elapsedSec: 3 };
+  const channelGuard = { lastRelaunchAtMs: now - 1000, lastAttachedAtMs: now - 500 };
+  const guard = { channels: { stable: channelGuard } };
+  assert.equal(evaluateColdStartDecision({ proc, guard, nowMs: now }).reason, 'cooldown-defer');
+  assert.equal(evaluateColdStartDecision({ proc, guard, nowMs: now + 2000 }).action, 'relaunch');
+  channelGuard.recentRelaunchAtMs = [now - 240000, now - 110000, now - 1000];
+  assert.equal(evaluateColdStartDecision({ proc, guard, nowMs: now }).reason, 'rate-limit-exceeded');
+  assert.equal(evaluateColdStartDecision({ proc: { ...proc, channel: 'insiders' }, guard, nowMs: now }).action, 'relaunch');
+  assert.equal(evaluateColdStartDecision({ proc, guard, nowMs: now + 60001 }).action, 'relaunch');
 });
 
 test('evaluateColdStartDecision protects long-running sessions, active WAL writes, and cooldown windows', () => {
@@ -143,8 +157,8 @@ test('evaluateColdStartDecision protects long-running sessions, active WAL write
       proc: { pid: 108, elapsedSec: 1, hasCdpFlag: false, hasUpdatedFlag: false },
       guard: { lastRelaunchAtMs: now - 1500, lastAttachedAtMs: now - 500, handledPids: [] },
       nowMs: now
-    }).reason,
-    'cooldown-active'
+    }).cooldownMs,
+    3000
   );
 });
 
@@ -216,4 +230,90 @@ test('resolveCdpStatus distinguishes ready, missing_opt_in_flag, stale_port_file
     }),
     'app_not_running'
   );
+});
+
+test('buildCleanLaunchEnv removes inherited session variables and preserves authenticated bootstrap', () => {
+  const dirty = {
+    APPDATA: 'C:\\Users\\demo\\AppData\\Roaming',
+    PATH: 'C:\\Windows\\System32',
+    HTTPS_PROXY: 'http://127.0.0.1:7890',
+    ELECTRON_RUN_AS_NODE: '1',
+    electron_enable_logging: '1',
+    NODE_OPTIONS: '--max-old-space-size=4096',
+    ANTIGRAVITY_AGENT: '1',
+    ANTIGRAVITY_CONVERSATION_ID: 'conv-123',
+    antigravity_project_id: 'proj-456',
+    ANTIGRAVITY_SERVER_CSRF_TOKEN: 'test-token',
+    AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP: '1',
+    AGY_BROWSER_ACTIVE_PORT_FILE: 'C:\\tmp\\DevToolsActivePort'
+  };
+  const clean = buildCleanLaunchEnv(dirty);
+  assert.equal(clean.APPDATA, dirty.APPDATA);
+  assert.equal(clean.PATH, dirty.PATH);
+  assert.equal(clean.HTTPS_PROXY, dirty.HTTPS_PROXY);
+  assert.equal(clean.AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP, '1');
+  for (const k of [
+    'ELECTRON_RUN_AS_NODE',
+    'electron_enable_logging',
+    'NODE_OPTIONS',
+    'ANTIGRAVITY_AGENT',
+    'ANTIGRAVITY_CONVERSATION_ID',
+    'antigravity_project_id',
+    'ANTIGRAVITY_SERVER_CSRF_TOKEN',
+    'AGY_BROWSER_ACTIVE_PORT_FILE'
+  ]) {
+    assert.equal(Object.hasOwn(clean, k), false, `Expected ${k} to be stripped`);
+  }
+});
+
+test('cleanupStaleHubFiles preserves live hubs and isolates channels', () => {
+  const customHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hub-cleanup-'));
+  const appDataDir = path.join(customHome, 'app-data');
+  try {
+    const channels = [
+      ['antigravity', 'Antigravity'],
+      ['antigravity-insiders', 'Antigravity - Insiders']
+    ];
+    const [stable, insiders] = channels.map(([userFolder, appFolder]) => {
+      const daemonDir = path.join(customHome, '.gemini', userFolder, 'daemon');
+      const appDir = path.join(appDataDir, appFolder);
+      fs.mkdirSync(daemonDir, { recursive: true });
+      fs.mkdirSync(appDir, { recursive: true });
+      const deadHub = path.join(daemonDir, 'hub_999999.json');
+      const liveHub = path.join(daemonDir, `hub_${process.pid}.json`);
+      const portFile = path.join(appDir, 'DevToolsActivePort');
+      fs.writeFileSync(deadHub, JSON.stringify({ pid: 999999 }));
+      fs.writeFileSync(liveHub, JSON.stringify({ pid: process.pid }));
+      fs.writeFileSync(portFile, '9222');
+      return { deadHub, liveHub, portFile };
+    });
+    assert.deepEqual(cleanupStaleHubFiles({ channel: 'stable', customHome, appDataDir }), {
+      removedHubs: 1,
+      removedActivePort: true
+    });
+    assert.equal(fs.existsSync(stable.deadHub), false);
+    assert.equal(fs.existsSync(stable.liveHub), true);
+    assert.equal(fs.existsSync(stable.portFile), false);
+    for (const file of Object.values(insiders)) {
+      assert.equal(fs.existsSync(file), true);
+    }
+  } finally {
+    fs.rmSync(customHome, { recursive: true, force: true });
+  }
+});
+
+test('isRunInBackgroundEnabled parses boolean and string values from app_storage.json', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-app-storage-'));
+  try {
+    const p = path.join(tmpDir, 'app_storage.json');
+    assert.equal(isRunInBackgroundEnabled(p), false);
+    fs.writeFileSync(p, JSON.stringify({ runInBackground: true }), 'utf8');
+    assert.equal(isRunInBackgroundEnabled(p), true);
+    fs.writeFileSync(p, JSON.stringify({ runInBackground: 'true' }), 'utf8');
+    assert.equal(isRunInBackgroundEnabled(p), true);
+    fs.writeFileSync(p, JSON.stringify({ runInBackground: false }), 'utf8');
+    assert.equal(isRunInBackgroundEnabled(p), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

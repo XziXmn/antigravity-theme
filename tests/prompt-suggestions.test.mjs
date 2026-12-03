@@ -288,3 +288,25 @@ test('runUtilityPrompt executes isolated one-shot call and never reuses promptSu
   engine.stop();
   spawned[0].finishExit(0, 'SIGTERM');
 });
+
+test('listModels prefers live LS catalog even when agy CLI binary is absent', async () => {
+  const liveFamilies = [
+    {
+      key: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      recommended: true,
+      defaultEffort: 'Low',
+      efforts: [{ label: 'Low', id: 'gemini-4-hydrogen-low' }]
+    }
+  ];
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => '',
+    listLiveModels: async () => liveFamilies
+  });
+
+  const res = await engine.listModels({ force: true });
+  assert.equal(res.fetched, true);
+  assert.equal(res.source, 'ls');
+  assert.deepEqual(res.families, liveFamilies);
+});

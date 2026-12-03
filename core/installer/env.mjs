@@ -7,6 +7,7 @@ import os from 'node:os';
 import {
   isAllowedOrigin,
   fetchTargetsFromPort,
+  readPortFromFile,
   inspectJsoncRootObject
 } from '../shared.mjs';
 import { readHostVersionAndProcesses } from './cdp-launch.mjs';
@@ -65,6 +66,7 @@ export async function detectEnvironment(channel = 'auto') {
       channel: ch,
       appExists,
       portFile,
+      fallbackPort: isInsiders ? 9223 : 9222,
       portFileExists
     };
   };
@@ -179,8 +181,8 @@ export async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
     if (portFileOrEnv.portFile) candidateFiles.push(portFileOrEnv.portFile);
     if (portFileOrEnv.channels.stable?.portFile) candidateFiles.push(portFileOrEnv.channels.stable.portFile);
     if (portFileOrEnv.channels.insiders?.portFile) candidateFiles.push(portFileOrEnv.channels.insiders.portFile);
-    if (portFileOrEnv.channels.stable?.appExists !== false) candidatePorts.push(9222);
-    if (portFileOrEnv.channels.insiders?.appExists) candidatePorts.push(9223);
+    if (portFileOrEnv.channels.stable?.appExists !== false) candidatePorts.push(Number(portFileOrEnv.channels.stable?.fallbackPort) || 9222);
+    if (portFileOrEnv.channels.insiders?.appExists) candidatePorts.push(Number(portFileOrEnv.channels.insiders?.fallbackPort) || 9223);
   } else if (typeof portFileOrEnv === 'string' && portFileOrEnv) {
     candidateFiles.push(portFileOrEnv);
     if (fallbackPort > 0) candidatePorts.push(fallbackPort);
@@ -188,57 +190,10 @@ export async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
     candidatePorts.push(fallbackPort);
   }
 
-  let port = null;
-  let targets = [];
-  const triedPorts = new Set();
-
-  for (const pf of candidateFiles) {
-    if (pf && fs.existsSync(pf)) {
-      const raw = fs.readFileSync(pf, 'utf8').trim();
-      const parsed = parseInt(raw.split(/\r?\n/)[0], 10);
-      if (parsed > 0 && !triedPorts.has(parsed)) {
-        triedPorts.add(parsed);
-        const res = await fetchTargetsFromPort(parsed);
-        if (res.length > 0) {
-          port = parsed;
-          targets = res;
-          break;
-        }
-      }
-    }
-  }
-  if (targets.length === 0) {
-    for (const fb of candidatePorts) {
-      if (fb > 0 && !triedPorts.has(fb)) {
-        triedPorts.add(fb);
-        const fbTargets = await fetchTargetsFromPort(fb);
-        if (fbTargets.length > 0) {
-          port = fb;
-          targets = fbTargets;
-          break;
-        }
-      }
-    }
-  }
-  if (!port || targets.length === 0) {
-    return {
-      reachable: false,
-      reason: 'No active CDP port responded (Antigravity 2.33.0+ requires --remote-debugging-port=0 opt-in launch)'
-    };
-  }
-
-  const pages = targets.filter(
-    (t) =>
-      t.type === 'page' &&
-      t.webSocketDebuggerUrl &&
-      !String(t.url || '').startsWith('devtools://') &&
-      isAllowedOrigin(t.url) &&
-      !String(t.title || '').includes('Launchpad')
-  );
-
-  if (pages.length === 0) {
-    return { reachable: true, port, pages: 0, reason: 'No active workbench page target' };
-  }
+  const ports = [...new Set([
+    ...candidateFiles.map(readPortFromFile),
+    ...candidatePorts
+  ])].filter((port) => Number.isInteger(port) && port > 0 && port <= 65535);
 
   const evaluatePageState = (candidate) =>
     new Promise((resolve) => {
@@ -300,38 +255,37 @@ export async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
       });
     });
 
-  let selected = null;
-  let firstHostCandidate = null;
-  let firstNullCandidate = null;
-
-  for (const candidate of pages) {
-    const rawState = await evaluatePageState(candidate);
-    if (rawState === null) {
-      if (!firstNullCandidate) firstNullCandidate = { page: candidate, state: null };
-      continue;
-    }
-    const isHost = rawState.__isHost === true;
-    const cleanState = { ...rawState };
-    delete cleanState.__isHost;
-    if (isHost) {
-      if (cleanState.hasStyle === true) {
-        selected = { page: candidate, state: cleanState };
-        break;
+  let firstRespondingPort = null;
+  let firstHost = null;
+  let firstUnknown = null;
+  for (const port of ports) {
+    const targets = await fetchTargetsFromPort(port);
+    if (!Array.isArray(targets) || targets.length === 0) continue;
+    firstRespondingPort ??= port;
+    const pages = targets.filter((target) =>
+      target?.type === 'page' && target.webSocketDebuggerUrl &&
+      isAllowedOrigin(target.url) && !String(target.title || '').includes('Launchpad')
+    );
+    for (const page of pages) {
+      const rawState = await evaluatePageState(page);
+      if (rawState === null) {
+        firstUnknown ??= { reachable: true, port, targetId: page.id, title: page.title, state: null };
+        continue;
       }
-      if (!firstHostCandidate) firstHostCandidate = { page: candidate, state: cleanState };
+      const { __isHost, ...state } = rawState;
+      if (__isHost !== true) continue;
+      const host = { reachable: true, port, targetId: page.id, title: page.title, state };
+      if (state.hasStyle === true) return host;
+      firstHost ??= host;
     }
+    if (firstHost) return firstHost;
   }
-
-  if (!selected) selected = firstHostCandidate || firstNullCandidate;
-  if (!selected) {
-    return { reachable: true, port, pages: 0, reason: 'No active workbench page target' };
+  if (firstUnknown) return firstUnknown;
+  if (firstRespondingPort) {
+    return { reachable: true, port: firstRespondingPort, pages: 0, reason: 'No active workbench page target' };
   }
-
   return {
-    reachable: true,
-    port,
-    targetId: selected.page.id,
-    title: selected.page.title,
-    state: selected.state
+    reachable: false,
+    reason: 'No active CDP port responded (Antigravity 2.33.0+ requires --remote-debugging-port=0 opt-in launch)'
   };
 }

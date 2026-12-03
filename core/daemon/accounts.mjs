@@ -10,6 +10,7 @@ import {
   startLoopbackOAuthFlow,
   fetchAccountCloudCodeQuota
 } from './account-oauth.mjs';
+import { preserveUnexpiredQuotaWindows } from './ls-client.mjs';
 import { syncOnboardingStorageFile } from '../installer/relaunch-worker.mjs';
 
 const MAX_TIMELINE_ENTRIES = 512;
@@ -98,9 +99,10 @@ function pickGroupQuotaPct(quota, poolKey = 'gemini', windowKey = 'fiveHour') {
   if (!quota || !Array.isArray(quota.groups)) return null;
   const g = quota.groups.find((x) => x.key === poolKey || (poolKey === 'claude-gpt' && x.key === 'claude'));
   if (!g) return null;
-  const w = windowKey === 'weekly' ? g.weekly : g.fiveHour;
-  if (!w || typeof w.remainingPct !== 'number') return null;
-  return w.remainingPct;
+  const isWeekly = windowKey === 'weekly';
+  let window = isWeekly ? g.weekly : g.fiveHour;
+  if (window?.disabled) window = isWeekly ? g.fiveHour : g.weekly;
+  return !window?.disabled && typeof window?.remainingPct === 'number' ? window.remainingPct : null;
 }
 
 export function createAccountsManager({
@@ -179,8 +181,8 @@ export function createAccountsManager({
     let changed = false;
     for (const g of quota.groups) {
       if (!g || !g.key) continue;
-      const fhPct = typeof g.fiveHour?.remainingPct === 'number' ? g.fiveHour.remainingPct : null;
-      const wkPct = typeof g.weekly?.remainingPct === 'number' ? g.weekly.remainingPct : null;
+      const fhPct = !g.fiveHour?.disabled && typeof g.fiveHour?.remainingPct === 'number' ? g.fiveHour.remainingPct : null;
+      const wkPct = !g.weekly?.disabled && typeof g.weekly?.remainingPct === 'number' ? g.weekly.remainingPct : null;
       if (fhPct === null && wkPct === null) continue;
 
       let prev = null;
@@ -238,7 +240,7 @@ export function createAccountsManager({
       if (planName) acct.planName = String(planName).trim();
       if (credHash) acct.credHash = String(credHash);
       if (hasCredential) acct.hasCredential = true;
-      if (quota) acct.lastQuota = quota;
+      if (quota) acct.lastQuota = preserveUnexpiredQuotaWindows(quota, acct.lastQuota, nowFn());
       if (quotaSource) acct.quotaSource = quotaSource;
       acct.updatedAt = ts;
     }
@@ -247,6 +249,7 @@ export function createAccountsManager({
 
   function reconcileQuotaWindow(win, nowMs, updatedAt = 0) {
     if (!win || typeof win !== 'object') return null;
+    if (win.disabled) return win;
     const resetTime = typeof win.resetTime === 'string' ? win.resetTime.trim() : '';
     let resetMs = resetTime ? Date.parse(resetTime) : NaN;
     if (!Number.isFinite(resetMs) && typeof win.resetInSec === 'number' && win.resetInSec > 0 && Number.isFinite(updatedAt) && updatedAt > 0) {
@@ -312,7 +315,7 @@ export function createAccountsManager({
           const q = await lsClient.getQuotaStatus({ force: true }).catch(() => null);
           const qEmail = normalizeCredEmail(q?.accountEmail || '');
           if (q && q.ok && (!qEmail || qEmail === liveEmail)) {
-            acct.lastQuota = q;
+            acct.lastQuota = preserveUnexpiredQuotaWindows(q, acct.lastQuota, nowFn());
             acct.quotaSource = 'local-ls';
             acct.quotaError = '';
             acct.onboardingAccepted = true;
@@ -464,7 +467,7 @@ export function createAccountsManager({
       const q = await lsClient.getQuotaStatus({ force: true }).catch(() => null);
       const qEmail = normalizeCredEmail(q?.accountEmail || '');
       if (q && q.ok && (!qEmail || !norm || qEmail === norm)) {
-        acct.lastQuota = q;
+        acct.lastQuota = preserveUnexpiredQuotaWindows(q, acct.lastQuota, nowFn());
         if (q.planName) acct.planName = q.planName;
         acct.quotaSource = 'local-ls';
         acct.quotaError = '';
@@ -523,7 +526,7 @@ export function createAccountsManager({
           }).catch((err) => ({ ok: false, error: err?.message || 'CloudCode quota failed' }));
 
           if (remoteRes?.ok && remoteRes.quota) {
-            acct.lastQuota = remoteRes.quota;
+            acct.lastQuota = preserveUnexpiredQuotaWindows(remoteRes.quota, acct.lastQuota, nowFn());
             if (remoteRes.planName) acct.planName = remoteRes.planName;
             acct.quotaSource = 'cloudcode';
             acct.quotaError = '';
@@ -702,12 +705,20 @@ export function createAccountsManager({
         }
       : null;
 
+    const vaultVerify = target.hasCredential
+      ? {
+          accountId: target.id,
+          expectedEmail: normalizeCredEmail(target.email),
+          userDir
+        }
+      : null;
+
     let relaunched = false;
     let manualRestartRequired = false;
     let relaunchError = '';
     if (relaunch && typeof relaunchHost === 'function') {
       try {
-        const rRes = await relaunchHost({ force: true, onboardingSync });
+        const rRes = await relaunchHost({ force: true, onboardingSync, vaultVerify });
         if (rRes && rRes.ok === false) {
           manualRestartRequired = true;
           relaunchError = rRes.reason || rRes.error || 'Relaunch skipped';
@@ -845,6 +856,8 @@ export function createAccountsManager({
     return { ok: true, pendingNativeLogin: true, relaunched, relaunchError, overview: getOverview() };
   }
 
+  let autoSwitchCheckInFlight = false;
+
   async function observeLiveStatus({ identity = null, quota = null } = {}) {
     const store = loadStore();
     const now = nowFn();
@@ -899,7 +912,7 @@ export function createAccountsManager({
         }
       }
       if (quota && quota.ok) {
-        acct.lastQuota = quota;
+        acct.lastQuota = preserveUnexpiredQuotaWindows(quota, acct.lastQuota, now);
         acct.quotaSource = 'local-ls';
         acct.quotaError = '';
         acct.onboardingAccepted = true;
@@ -923,7 +936,7 @@ export function createAccountsManager({
 
     // Check auto-switch threshold
     const as = store.autoSwitch;
-    if (as.enabled && quota && quota.ok && nowFn() - store.lastAutoSwitchAtMs >= AUTO_SWITCH_COOLDOWN_MS) {
+    if (!autoSwitchCheckInFlight && as.enabled && quota?.ok && nowFn() - store.lastAutoSwitchAtMs >= AUTO_SWITCH_COOLDOWN_MS) {
       const curPct = pickGroupQuotaPct(quota, as.pool, as.window);
       if (curPct !== null && curPct <= as.thresholdPct) {
         const candidates = store.accounts
@@ -934,19 +947,52 @@ export function createAccountsManager({
 
         if (candidates.length > 0) {
           const best = candidates[0].account;
+          autoSwitchCheckInFlight = true;
           try {
+            let confirmedPct = curPct;
+            if (typeof lsClient?.getQuotaStatus === 'function') {
+              const checkStartedAt = nowFn();
+              const fresh = await lsClient.getQuotaStatus({ force: true });
+              const latest = loadStore();
+              const active = latest.accounts.find((account) => account.id === latest.activeId);
+              const activeEmail = normalizeCredEmail(vault?.readActiveInfo?.()?.email);
+              const freshEmail = normalizeCredEmail(fresh?.accountEmail);
+              const asChanged = Object.keys(as).some((key) => as[key] !== latest.autoSwitch[key]);
+              const target = latest.accounts.find((account) => account.id === best.id);
+              const targetPct = pickGroupQuotaPct(target?.lastQuota, as.pool, as.window);
+              if (!fresh?.ok || (Number.isFinite(fresh.fetchedAt) && fresh.fetchedAt < checkStartedAt) ||
+                  (freshEmail && freshEmail !== email) || (activeEmail && activeEmail !== email) ||
+                  latest.activeId !== store.activeId || latest.pendingSwitch || asChanged ||
+                  !target?.hasCredential || target.disabled || targetPct === null || targetPct <= as.thresholdPct) {
+                return { ok: true, autoSwitched: false, changed, overview: changed ? getOverview() : null };
+              }
+              confirmedPct = pickGroupQuotaPct(fresh, as.pool, as.window);
+              if (active && normalizeCredEmail(active.email) === email) {
+                active.lastQuota = preserveUnexpiredQuotaWindows(fresh, active.lastQuota, nowFn());
+                active.quotaSource = 'local-ls';
+                active.updatedAt = nowFn();
+                if (fresh.planName) active.planName = fresh.planName;
+                saveStore(latest);
+                changed = true;
+              }
+              if (confirmedPct === null || confirmedPct > as.thresholdPct) {
+                return { ok: true, autoSwitched: false, changed, overview: changed ? getOverview({ liveEmail: email }) : null };
+              }
+            }
             const switched = await switchAccount(best.id, { auto: true, relaunch: as.autoRelaunch });
             lastAutoSwitchNotice = {
               id: `sw_${nowFn()}`,
               fromEmail: email,
               toEmail: best.email,
-              reasonPct: curPct,
+              reasonPct: confirmedPct,
               atMs: nowFn()
             };
-            log(`[Accounts] Auto-switched ${email} (${curPct}%) -> ${best.email}`);
+            log(`[Accounts] Auto-switched ${email} (${confirmedPct}%) -> ${best.email}`);
             return { ok: true, autoSwitched: true, changed: true, notice: lastAutoSwitchNotice, ...switched };
           } catch (err) {
             log(`[Accounts] Auto-switch failed: ${err?.message || err}`);
+          } finally {
+            autoSwitchCheckInFlight = false;
           }
         }
       }

@@ -6,10 +6,13 @@
  * when enough turns and cooldown time have elapsed. Never writes user content to disk.
  */
 
+const VALID_TITLE_MODEL_ID_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
+
 export const DEFAULT_AUTO_TITLE_CONFIG = Object.freeze({
   enabled: false,
   turnInterval: 4,
-  minIntervalMin: 5
+  minIntervalMin: 5,
+  model: ''
 });
 
 export function normalizeAutoTitleConfig(raw) {
@@ -22,10 +25,13 @@ export function normalizeAutoTitleConfig(raw) {
   const minIntervalMin = Number.isFinite(minNum)
     ? Math.max(1, Math.min(60, Math.round(minNum)))
     : DEFAULT_AUTO_TITLE_CONFIG.minIntervalMin;
+  const rawModel = typeof src.model === 'string' ? src.model.trim() : '';
+  const model = rawModel && !rawModel.startsWith('-') && VALID_TITLE_MODEL_ID_RE.test(rawModel) ? rawModel : '';
   return {
     enabled: Boolean(src.enabled),
     turnInterval,
-    minIntervalMin
+    minIntervalMin,
+    model
   };
 }
 

@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   NON_HOST_CMD_RE,
+  buildCleanLaunchEnv,
   isPidAlive,
   parsePosixEtimeSeconds,
   sleepSync,
@@ -31,7 +32,7 @@ function readPackageVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.2';
+  return '1.5.3';
 }
 
 export function readHostVersionAndProcesses(channel = 'auto') {
@@ -127,7 +128,7 @@ export function readHostVersionAndProcesses(channel = 'auto') {
       `$lnkOk = $false`,
       `$wsh = New-Object -ComObject WScript.Shell`,
       `$lnkDirs = if ($env:AG_WIN32_LNK_DIRS) { $env:AG_WIN32_LNK_DIRS -split ';' } else { @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'), (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'), (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'), (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar')) }`,
-      `foreach ($d in $lnkDirs) { if ($d -and (Test-Path -LiteralPath $d)) { Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { try { $s = $wsh.CreateShortcut($_.FullName); $leaf = [IO.Path]::GetFileName([string]$s.TargetPath); $matchTarget = (($leaf -ieq 'Antigravity.exe' -and $allowStable) -or ($leaf -ieq 'Antigravity - Insiders.exe' -and $allowInsiders)); if ($matchTarget -and ($s.Arguments -match '--remote-debugging-port')) { $lnkOk = $true } } catch {} } } }`,
+      `foreach ($d in $lnkDirs) { if ($d -and (Test-Path -LiteralPath $d)) { Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { try { $s = $wsh.CreateShortcut($_.FullName); $leaf = [IO.Path]::GetFileName([string]$s.TargetPath); $matchTarget = ((($leaf -ieq 'Antigravity.exe' -or $leaf -ieq 'Antigravity IDE.exe') -and $allowStable) -or ($leaf -ieq 'Antigravity - Insiders.exe' -and $allowInsiders)); if ($matchTarget -and ($s.Arguments -match '--remote-debugging-port')) { $lnkOk = $true } } catch {} } } }`,
       `@{ appVersion = $ver; launcherInstalled = $lnkOk; procs = $procs } | ConvertTo-Json -Compress -Depth 4`
     ]
       .filter(Boolean)
@@ -348,7 +349,7 @@ export function ensureCdpLaunchers(channel = 'auto', options = {}) {
       `    try {`,
       `      $sc = $wsh.CreateShortcut($lnkPath)`,
       `      $leaf = [IO.Path]::GetFileName([string]$sc.TargetPath)`,
-      `      $isStable = ($leaf -ieq 'Antigravity.exe')`,
+      `      $isStable = ($leaf -ieq 'Antigravity.exe' -or $leaf -ieq 'Antigravity IDE.exe')`,
       `      $isIns = ($leaf -ieq 'Antigravity - Insiders.exe')`,
       `      if ((-not $isStable -or -not $allowStable) -and (-not $isIns -or -not $allowInsiders)) { return }`,
       `      $argsStr = [string]$sc.Arguments`,
@@ -460,7 +461,7 @@ export function removeCdpLaunchers() {
       `    try {`,
       `      $sc = $wsh.CreateShortcut($_.FullName)`,
       `      $leaf = [IO.Path]::GetFileName([string]$sc.TargetPath)`,
-      `      if (($leaf -ieq 'Antigravity.exe') -or ($leaf -ieq 'Antigravity - Insiders.exe')) {`,
+      `      if ($leaf -in @('Antigravity.exe', 'Antigravity IDE.exe', 'Antigravity - Insiders.exe')) {`,
       `        $orig = [string]$sc.Arguments`,
       `        $clean = ($orig -replace '(^|\\s)--remote-debugging-port(=\\d+)?(\\s|$)', ' ').Trim()`,
       `        if ($clean -ne $orig.Trim()) { $sc.Arguments = $clean; $sc.Save() }`,
@@ -530,6 +531,7 @@ export function hasRecentActiveConversationWal(channel = 'auto', windowSec = 15)
 export function scheduleWindowsDetachedRelaunch({
   targetExe,
   onboardingSync = null,
+  vaultVerify = null,
   dataDir = ''
 } = {}) {
   if (process.platform !== 'win32' || !targetExe) {
@@ -550,6 +552,15 @@ export function scheduleWindowsDetachedRelaunch({
     return { scheduled: false, error: 'Missing relaunch-worker.mjs' };
   }
 
+  const safeVaultVerify =
+    vaultVerify && typeof vaultVerify === 'object' && vaultVerify.accountId && vaultVerify.userDir
+      ? {
+          accountId: String(vaultVerify.accountId),
+          expectedEmail: typeof vaultVerify.expectedEmail === 'string' ? vaultVerify.expectedEmail : '',
+          userDir: String(vaultVerify.userDir)
+        }
+      : null;
+
   const jobPath = path.join(workDir, `relaunch-job-${Date.now()}-${process.pid}.json`);
   const logPath = path.join(workDir, 'relaunch-antigravity.log');
   const job = {
@@ -557,6 +568,7 @@ export function scheduleWindowsDetachedRelaunch({
     requestedAt: Date.now(),
     targetExe,
     onboardingSync: onboardingSync || null,
+    vaultVerify: safeVaultVerify,
     logPath
   };
 
@@ -588,6 +600,7 @@ export async function relaunchAntigravityWithCdp({
   force = false,
   targetDir,
   onboardingSync = null,
+  vaultVerify = null,
   detachedRelaunch = false,
   detectEnvironment,
   inspectLiveWindow
@@ -671,6 +684,7 @@ export async function relaunchAntigravityWithCdp({
     const sch = scheduleWindowsDetachedRelaunch({
       targetExe: launchTarget.exePath,
       onboardingSync,
+      vaultVerify,
       dataDir: path.join(os.tmpdir(), 'ag-codex-relaunch')
     });
     return {
@@ -719,6 +733,7 @@ export async function relaunchAntigravityWithCdp({
     });
   } else if (launchTarget.exePath) {
     const child = spawn(launchTarget.exePath, ['--remote-debugging-port=0'], {
+      env: buildCleanLaunchEnv(process.env),
       detached: true,
       stdio: 'ignore',
       windowsHide: false

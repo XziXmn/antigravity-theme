@@ -408,7 +408,8 @@ export function createCdpManager({
   pidLock = null,
   getPidLock = null,
   onSuperseded = null,
-  onFastWatch = null
+  onFastWatch = null,
+  cdpRelaunchCtrl: customRelaunchCtrl = null
 }) {
   const attachedTargets = new Map();
   const targetCascadeIds = new Map();
@@ -429,7 +430,7 @@ export function createCdpManager({
   const skippedNonHostTargets = new Map();
   const targetMetaMap = new Map();
   const targetThemeModes = new Map();
-  const cdpRelaunchCtrl = createCdpRelaunchController();
+  const cdpRelaunchCtrl = customRelaunchCtrl || createCdpRelaunchController();
   const sshRemoteCtrl = createSshRemoteController();
   let isSyncing = false;
 
@@ -1435,6 +1436,7 @@ export function createCdpManager({
                     out = usageAnalytics.getDashboardData({
                       range: req?.range || 'month',
                       account: req?.account || 'all',
+                      source: req?.source || 'all',
                       heatmapDays: req?.heatmapDays || 365,
                       force: Boolean(req?.force)
                     });
@@ -1898,6 +1900,7 @@ export function createCdpManager({
       const activeTargetIds = new Set();
       const seenRawTargetIds = new Set();
       const reachableChannels = new Set();
+      const fallbackProbedEndpoints = [];
       const pendingPages = [];
       const pendingIframes = [];
       const probedPorts = new Set();
@@ -1905,6 +1908,7 @@ export function createCdpManager({
       for (const endpoint of activeConfig.endpoints) {
         const port = readPortFromFile(endpoint.portFile);
         let targets = [];
+        let usedFallback = false;
         if (port && !probedPorts.has(port)) {
           probedPorts.add(port);
           targets = await fetchTargetsFromPort(port);
@@ -1917,15 +1921,16 @@ export function createCdpManager({
           (runOnce || nowMs >= (fallbackBackoffUntil.get(endpoint.fallbackPort) || 0))
         ) {
           probedPorts.add(endpoint.fallbackPort);
+          usedFallback = true;
           targets = await fetchTargetsFromPort(endpoint.fallbackPort);
           if (targets.length === 0) {
             fallbackBackoffUntil.set(endpoint.fallbackPort, nowMs + 10000);
           } else {
-            fallbackBackoffUntil.delete(endpoint.fallbackPort);
+            fallbackProbedEndpoints.push(endpoint);
           }
         }
         if (targets.length === 0) continue;
-        reachableChannels.add(endpoint.channel);
+        if (!usedFallback) reachableChannels.add(endpoint.channel);
 
         for (const t of targets) {
           if (!t?.id) continue;
@@ -1998,7 +2003,15 @@ export function createCdpManager({
         }
       }
 
-      if (pendingPages.length === 0 && attachedTargets.size === 0) {
+      for (const endpoint of fallbackProbedEndpoints) {
+        if (hasConfirmedHost(endpoint.channel)) {
+          reachableChannels.add(endpoint.channel);
+          fallbackBackoffUntil.delete(endpoint.fallbackPort);
+        } else {
+          fallbackBackoffUntil.set(endpoint.fallbackPort, nowMs + 10000);
+        }
+      }
+      if (!hasConfirmedHost()) {
         const relaunched = cdpRelaunchCtrl.maybeAutoRelaunchColdStartWithoutCdp({
           activeConfig,
           safeMode,
@@ -2060,5 +2073,12 @@ export function createCdpManager({
     return NORMAL_SYNC_INTERVAL_MS;
   }
 
-  return { sync, closeAll, getNextSyncDelayMs };
+  function hasConfirmedHost(channel) {
+    for (const entry of attachedTargets.values()) {
+      if (entry.hostConfirmed && !entry.isSwarmIframe && (!channel || entry.endpoint?.channel === channel)) return true;
+    }
+    return false;
+  }
+
+  return { sync, closeAll, getNextSyncDelayMs, hasConfirmedHost };
 }

@@ -41,7 +41,7 @@ import {
 import { checkForUpdates, applyPluginUpdate } from './core/daemon/updater.mjs';
 import { syncAgentLanguageRule } from './core/daemon/paths.mjs';
 import { syncSystemPromptAndHooks } from './core/daemon/hooks-sync.mjs';
-import { getAsarPatchStatus, rollbackAsarPatch } from './core/flow/asar-patch.mjs';
+import { detectLiveLanguageServerEndpoint, getAsarPatchStatus, rollbackAsarPatch } from './core/flow/asar-patch.mjs';
 import { probeTcpEndpoint, readConfiguredFlowPort, runFlowWatchdog } from './core/daemon/flow-watchdog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -106,6 +106,8 @@ async function runDoctor() {
       return null;
     }
   })();
+  const liveLs = detectLiveLanguageServerEndpoint({ expectedPort: flowPort, force: true });
+  const lsEndpointMismatch = Boolean(asarStatus?.patched && liveLs.stale);
   const relayDegraded = Boolean(asarStatus?.patched && !relayListening);
   const relayRemediation = relayDegraded
     ? `node ${JSON.stringify(path.join(targetDir, 'install.mjs'))} ensure`
@@ -157,8 +159,11 @@ async function runDoctor() {
       asarPatched: Boolean(asarStatus?.patched),
       asarPath: asarStatus?.asarPath || '',
       hasBackup: Boolean(asarStatus?.hasBackup),
-      degraded: relayDegraded,
-      remediation: relayRemediation
+      liveLsEndpointOrigin: liveLs.endpointOrigin,
+      liveLsRedirected: liveLs.redirected,
+      needsRestart: lsEndpointMismatch,
+      degraded: relayDegraded || lsEndpointMismatch,
+      remediation: relayRemediation || (lsEndpointMismatch ? '运行中的语言服务与磁盘配置不一致。' : null)
     },
     liveWindow: live
   };

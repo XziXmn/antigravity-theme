@@ -7,10 +7,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { sleepSync, stripUtf8Bom } from '../shared.mjs';
+import { buildCleanLaunchEnv, isPidAlive, sleepSync, stripUtf8Bom } from '../shared.mjs';
+import { createCredentialVault } from '../daemon/credential-vault.mjs';
+
+export { buildCleanLaunchEnv };
 
 const ALLOWED_EXE_RE = /^Antigravity(?:\s*-\s*Insiders)?\.exe$/i;
-const CLEAN_ENV_KEYS = ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN'];
 
 export function validateRelaunchJob(job, { existsSyncImpl = fs.existsSync } = {}) {
   if (!job || typeof job !== 'object') {
@@ -30,17 +32,95 @@ export function validateRelaunchJob(job, { existsSyncImpl = fs.existsSync } = {}
   return { valid: true, targetExe, baseName };
 }
 
-export function buildCleanLaunchEnv(baseEnv = process.env) {
-  const clean = { ...baseEnv };
-  for (const key of CLEAN_ENV_KEYS) {
-    delete clean[key];
+export function isRunInBackgroundEnabled(storagePath = getDefaultAppStoragePath()) {
+  try {
+    if (!fs.existsSync(storagePath)) return false;
+    const raw = stripUtf8Bom(fs.readFileSync(storagePath, 'utf8'));
+    const obj = JSON.parse(raw);
+    const v = obj && typeof obj === 'object' ? obj.runInBackground : false;
+    return v === true || String(v).toLowerCase() === 'true';
+  } catch {
+    return false;
   }
-  return clean;
 }
 
-export function getDefaultAppStoragePath() {
+export function listInstallDirLanguageServerPids(installDir, { spawnSyncImpl = spawnSync } = {}) {
+  if (!installDir) return [];
+  try {
+    const installDirEsc = String(installDir).replace(/'/g, "''");
+    const psList = `Get-CimInstance Win32_Process -Filter "Name='language_server.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${installDirEsc}', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { $_.ProcessId }`;
+    const res = spawnSyncImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psList], {
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 4000
+    });
+    return String(res?.stdout || '')
+      .split(/\r?\n/)
+      .map((s) => Number(s.trim()))
+      .filter((pid) => Number.isInteger(pid) && pid > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function waitForLanguageServerExit(installDir, timeoutMs = 4000, { spawnSyncImpl = spawnSync } = {}) {
+  if (!installDir) return true;
+  try {
+    const installDirEsc = String(installDir).replace(/'/g, "''");
+    const psCleanLs = `Get-CimInstance Win32_Process -Filter "Name='language_server.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${installDirEsc}', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+    spawnSyncImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCleanLs], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 4000
+    });
+  } catch {}
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+  while (Date.now() < deadline) {
+    if (listInstallDirLanguageServerPids(installDir, { spawnSyncImpl }).length === 0) {
+      return true;
+    }
+    sleepSync(200);
+  }
+  return listInstallDirLanguageServerPids(installDir, { spawnSyncImpl }).length === 0;
+}
+
+function getWindowsAppDataFolder(channel) {
+  return channel === 'insiders' ? 'Antigravity - Insiders' : 'Antigravity';
+}
+
+export function cleanupStaleHubFiles({ channel = 'stable', customHome = '', appDataDir = '' } = {}) {
+  const home = customHome || os.homedir();
+  const userFolder = channel === 'insiders' ? 'antigravity-insiders' : 'antigravity';
+  const daemonDir = path.join(home, '.gemini', userFolder, 'daemon');
+  let removedHubs = 0;
+  try {
+    for (const name of fs.readdirSync(daemonDir)) {
+      if (!/^hub_\d+\.json$/i.test(name)) continue;
+      const fullPath = path.join(daemonDir, name);
+      try {
+        const data = JSON.parse(stripUtf8Bom(fs.readFileSync(fullPath, 'utf8')));
+        const pid = Number(data?.pid);
+        if (Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          fs.rmSync(fullPath, { force: true });
+          removedHubs += 1;
+        }
+      } catch {}
+    }
+  } catch {}
+
+  let removedActivePort = false;
+  const baseAppData = appDataDir || process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const portFile = path.join(baseAppData, getWindowsAppDataFolder(channel), 'DevToolsActivePort');
+  try {
+    fs.rmSync(portFile);
+    removedActivePort = true;
+  } catch {}
+  return { removedHubs, removedActivePort };
+}
+
+export function getDefaultAppStoragePath(channel = 'stable') {
   const appDataDir = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-  return path.join(appDataDir, 'Antigravity', 'app_storage.json');
+  return path.join(appDataDir, getWindowsAppDataFolder(channel), 'app_storage.json');
 }
 
 export function syncOnboardingStorageFile(onboardingSync, storagePath = getDefaultAppStoragePath()) {
@@ -114,24 +194,27 @@ export function runWindowsRelaunchJob(job) {
   }
 
   const { targetExe, baseName } = check;
+  const channel = /insiders/i.test(baseName) ? 'insiders' : 'stable';
+  const appStoragePath = getDefaultAppStoragePath(channel);
   const logPath = typeof job.logPath === 'string' ? job.logPath : '';
   appendWorkerLog(logPath, `relaunch worker started pid=${process.pid} target=${targetExe}`);
 
   // Let IPC / CDP send response back to UI before closing Antigravity
   sleepSync(350);
 
-  // 1. Try graceful close via taskkill /IM
+  // A background-enabled host may hide in the tray instead of exiting on close.
+  const runInBg = isRunInBackgroundEnabled(appStoragePath);
   try {
     spawnSync('taskkill', ['/IM', baseName], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
   } catch {}
 
-  const gracefulDeadline = Date.now() + 3000;
+  const gracefulDeadline = Date.now() + (runInBg ? 600 : 3000);
   while (Date.now() < gracefulDeadline) {
     if (listMatchingWindowsPids(baseName).length === 0) break;
-    sleepSync(250);
+    sleepSync(200);
   }
 
-  // 2. Force-terminate remaining processes & wait for SingletonLock release
+  // Force-terminate remaining processes and wait for the host to exit.
   if (listMatchingWindowsPids(baseName).length > 0) {
     try {
       spawnSync('taskkill', ['/F', '/IM', baseName, '/T'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
@@ -142,24 +225,38 @@ export function runWindowsRelaunchJob(job) {
       sleepSync(250);
     }
   }
+  if (listMatchingWindowsPids(baseName).length > 0) {
+    appendWorkerLog(logPath, `aborting relaunch: ${baseName} still running after force terminate`);
+    return { ok: false, error: 'host_process_still_running' };
+  }
 
-  // 2b. Clean up orphaned language_server.exe processes from the same Antigravity install dir
-  // so stale processes cannot linger and overwrite OS credentials after account switch.
-  try {
-    const installDirEsc = path.dirname(targetExe).replace(/'/g, "''");
-    const psCleanLs = `Get-CimInstance Win32_Process -Filter "Name='language_server.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${installDirEsc}', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
-    spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCleanLs], {
-      windowsHide: true,
-      stdio: 'ignore',
-      timeout: 4000
-    });
-  } catch {}
+  // Wait for orphaned language servers from this installation to exit.
+  const lsExited = waitForLanguageServerExit(path.dirname(targetExe), 4000);
+  appendWorkerLog(logPath, `ls cleanup exited=${lsExited}`);
 
-  sleepSync(450);
+  sleepSync(500);
 
-  // 3. Sync onboarding state in app_storage.json atomically
+  const cleaned = cleanupStaleHubFiles({ channel });
+  appendWorkerLog(logPath, `stale cleanup: ${JSON.stringify(cleaned)}`);
+
+  if (job.vaultVerify && job.vaultVerify.accountId && job.vaultVerify.userDir) {
+    try {
+      const vault = createCredentialVault({ userDir: String(job.vaultVerify.userDir) });
+      const activeInfo = vault.readActiveInfo();
+      const expectedEmail = String(job.vaultVerify.expectedEmail || '').trim().toLowerCase();
+      if (activeInfo.exists && expectedEmail && activeInfo.email.trim().toLowerCase() === expectedEmail) {
+        appendWorkerLog(logPath, 'vault verify: active account already matched');
+      } else {
+        const restored = vault.restoreToActive(String(job.vaultVerify.accountId), { expectedEmail });
+        appendWorkerLog(logPath, `vault verify: ok=${Boolean(restored?.ok)}`);
+      }
+    } catch {
+      appendWorkerLog(logPath, 'vault verify: credential store check failed');
+    }
+  }
+
   if (job.onboardingSync) {
-    const obRes = syncOnboardingStorageFile(job.onboardingSync);
+    const obRes = syncOnboardingStorageFile(job.onboardingSync, appStoragePath);
     appendWorkerLog(logPath, `onboarding sync: ${JSON.stringify(obRes)}`);
   }
 

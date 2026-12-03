@@ -15,6 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractSseText } from './purify.mjs';
 import { analyzeRefusal, isPolicyBlockText } from './detect.mjs';
+import { isDeprecatedNativeModel } from './contract.mjs';
 
 export const CODEX_COMPACTION_MARKER = '[CODEX_VIRTUAL_COMPACTION_V1]';
 
@@ -35,6 +36,50 @@ const COMPACT_INSTRUCTION = [
 
 const NATIVE_COMPACT_RE =
   /\b(?:conversation checkpoint|compact the conversation|create a checkpoint|context summary|summarize the conversation|previous session summary|conversation summary|handoff summary)\b|<CONTEXT_SUMMARY>/i;
+
+/**
+ * Models the Google Code Assist upstream actually serves today. `gemini-3.8-flash-low` used to work
+ * but now answers `404 Requested entity was not found`, which surfaced to users as
+ * "摘要生成异常 · 已保留原上下文" on every compaction attempt.
+ */
+export const COMPACT_FALLBACK_MODELS = Object.freeze([
+  'gemini-4-hydrogen-low',
+  'gemini-4-carbon-low',
+  'gemini-3-flash',
+  'gemini-3.5-flash-lite'
+]);
+
+const DEFAULT_COMPACT_MODEL = COMPACT_FALLBACK_MODELS[0];
+
+/**
+ * Magpie gateway ids (`ag-mp-*`), external relay ids (`ag-ext-*`), numeric menu ids (`M1000`) and
+ * provider-scoped ids (`vendor/model`) are served by the local proxy, never by Google. Sending one
+ * straight to the native upstream is a guaranteed 404, so they must be filtered out of the
+ * compaction candidate list.
+ */
+export function isNonNativeCompactModel(model) {
+  const m = String(model || '').trim();
+  if (!m) return false;
+  return /^(?:ag-mp-|ag-ext-)/i.test(m) || /^m\d{3,4}$/i.test(m) || m.includes('/');
+}
+
+/**
+ * Build the ordered list of models to try when requesting a handoff summary. A user-pinned
+ * An explicit `compactModel` wins, then the known low-cost native models.
+ */
+export function resolveCompactModelCandidates({ compactModel = '', extraFallbacks = [] } = {}) {
+  const out = [];
+  const push = (m) => {
+    const model = String(m || '').trim();
+    if (!model || isNonNativeCompactModel(model) || isDeprecatedNativeModel(model)) return;
+    if (out.some((x) => x.toLowerCase() === model.toLowerCase())) return;
+    out.push(model);
+  };
+  push(compactModel);
+  for (const m of COMPACT_FALLBACK_MODELS) push(m);
+  for (const m of Array.isArray(extraFallbacks) ? extraFallbacks : []) push(m);
+  return out.length > 0 ? out : [DEFAULT_COMPACT_MODEL];
+}
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 
@@ -95,6 +140,11 @@ export function estimatePayloadTokens(payload) {
   const sys = reqObj.systemInstruction || reqObj.system_instruction;
   if (sys && Array.isArray(sys.parts)) {
     total += estimateContentTokens({ role: 'user', parts: sys.parts });
+  }
+  if (Array.isArray(reqObj.tools) && reqObj.tools.length > 0) {
+    try {
+      total += Math.ceil(JSON.stringify(reqObj.tools).length / 3.8);
+    } catch {}
   }
   const contents = Array.isArray(reqObj.contents) ? reqObj.contents : [];
   for (const c of contents) {
@@ -269,7 +319,10 @@ export function isNativeCompactionRequest(payload) {
   if (!NATIVE_COMPACT_RE.test(sysText) && !NATIVE_COMPACT_RE.test(tailText)) {
     return false;
   }
-  return contents.length >= 2 || /<CONTEXT_SUMMARY>/i.test(combined) || fullTailText.length >= 4000;
+  return contents.length >= 2 || /<CONTEXT_SUMMARY>/i.test(combined) ||
+    /\b(?:conversation checkpoint|create a checkpoint|compact the conversation)\b/i.test(combined) ||
+    (/\bcheckpoint\b/i.test(combined) && /\bsummary\b/i.test(combined)) ||
+    (fullTailText.length >= 4000 && /^\s*(?:please )?summarize the conversation below so we can continue cleanly:/i.test(tailText));
 }
 
 function slimPartsForSummary(parts) {
@@ -312,9 +365,43 @@ function slimPartsForSummary(parts) {
   return out.length > 0 ? out : [{ text: '[空轮次]' }];
 }
 
-export function rewriteNativeCompactionRequest(payload) {
+export function isValidNativeCompactionResponse(rawResponse) {
+  let summary = extractSseText(rawResponse);
+  if (!summary.frames && !summary.error && !summary.blockReason) {
+    try {
+      summary = extractSseText(`data: ${JSON.stringify(JSON.parse(rawResponse))}`);
+    } catch {
+      return false;
+    }
+  }
+  const { text, finish, blockReason, error, toolCalls } = summary;
+  return !error && !blockReason && toolCalls === 0 && (!finish || finish === 'STOP') &&
+    text.trim().length >= 40 && !isPolicyBlockText(text) &&
+    !analyzeRefusal(text, { scene: 'engineering' }).isRefusal;
+}
+
+export function extractLeadingContextSummaryFingerprint(contents) {
+  if (!Array.isArray(contents)) return '';
+  for (const turn of contents.slice(0, 2)) {
+    if (!Array.isArray(turn?.parts)) continue;
+    const text = turn.parts.map((p) => typeof p?.text === 'string' ? p.text : '').join('\n');
+    const match = text.match(/<CONTEXT_SUMMARY>([\s\S]+?)<\/CONTEXT_SUMMARY>/i);
+    const summary = match?.[1].trim();
+    if (summary) return crypto.createHash('sha256').update(summary).digest('hex');
+  }
+  return '';
+}
+
+export function rewriteNativeCompactionRequest(payload, { compactModel = '' } = {}) {
   const next = structuredClone(payload);
   const reqObj = next.request || next;
+  const targetModel = String(compactModel || '').trim();
+  if (targetModel) {
+    if (!next.request || typeof next.request.model !== 'string' || typeof next.model === 'string') {
+      next.model = targetModel;
+    }
+    if (next.request && typeof next.request.model === 'string') next.request.model = targetModel;
+  }
   delete reqObj.tools;
   delete reqObj.toolConfig;
   delete reqObj.tool_config;
@@ -351,8 +438,7 @@ function mergeConsecutiveRoles(turns) {
 }
 
 export function buildCompactionSummaryPayload(basePayload, headContents, { compactModel = '' } = {}) {
-  const srcReq = basePayload?.request || basePayload || {};
-  const model = compactModel || String(basePayload?.model || srcReq.model || 'gemini-3.8-flash-low');
+  const model = String(compactModel || '').trim() || DEFAULT_COMPACT_MODEL;
   const slimmedHistory = (Array.isArray(headContents) ? headContents : []).map((c) => ({
     role: c?.role === 'model' ? 'model' : 'user',
     parts: slimPartsForSummary(c?.parts)
@@ -387,7 +473,7 @@ export function buildCompactionSummaryPayload(basePayload, headContents, { compa
 export function buildCompactedContents(origContents, state) {
   const list = Array.isArray(origContents) ? origContents : [];
   if (!state || !state.summaryText || !Number.isInteger(state.splitIdx) || state.splitIdx <= 0) {
-    return { applied: false, contents: list, savedTokensEst: 0 };
+    return { applied: false, contents: list, savedTokensEst: 0, matchIdx: -1, bridgeLen: 0 };
   }
 
   let matchIdx = -1;
@@ -418,13 +504,13 @@ export function buildCompactedContents(origContents, state) {
   }
 
   if (matchIdx < 2 || matchIdx >= list.length) {
-    return { applied: false, contents: list, savedTokensEst: 0 };
+    return { applied: false, contents: list, savedTokensEst: 0, matchIdx: -1, bridgeLen: 0 };
   }
   const anchorTurn = list[matchIdx];
   const isPureUserAnchor = Boolean(anchorTurn && anchorTurn.role === 'user' && !isToolResponseTurn(anchorTurn));
   const isModelAnchor = Boolean(state.anchorMode === 'model' && anchorTurn && anchorTurn.role === 'model');
   if (!isPureUserAnchor && !isModelAnchor) {
-    return { applied: false, contents: list, savedTokensEst: 0 };
+    return { applied: false, contents: list, savedTokensEst: 0, matchIdx: -1, bridgeLen: 0 };
   }
 
   const droppedTokens = list.slice(0, matchIdx).reduce((acc, c) => acc + estimateContentTokens(c), 0);
@@ -441,7 +527,9 @@ export function buildCompactedContents(origContents, state) {
   return {
     applied: true,
     contents: [...bridge, ...list.slice(matchIdx)],
-    savedTokensEst
+    savedTokensEst,
+    matchIdx,
+    bridgeLen: bridge.length
   };
 }
 
@@ -455,6 +543,7 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
   const lastCheckByCid = new Map();
   const lastErrorByCid = new Map();
   const inFlightByCid = new Map();
+  const resetSeqByCid = new Map();
 
   function getSnapshotPath(cid) {
     const safe = sanitizeCid(cid);
@@ -470,7 +559,9 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     if (!filePath || !fs.existsSync(filePath)) return null;
     try {
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (raw && typeof raw === 'object' && typeof raw.summaryText === 'string' && raw.summaryText.trim()) {
+      if (raw && typeof raw === 'object' && (
+        (typeof raw.summaryText === 'string' && raw.summaryText.trim()) || Number(raw.hijackCount || 0) > 0
+      )) {
         compactionsByCid.set(safe, raw);
         return raw;
       }
@@ -517,9 +608,10 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     }
   }
 
-  function applyToPayload(cid, payload) {
+  function applyToPayload(cid, payload, { preserveLastTurn = false } = {}) {
     const safe = sanitizeCid(cid);
     if (!safe || !payload) return { applied: false, savedTokensEst: 0, count: 0 };
+    if (!preserveLastTurn) reconcileNativeCheckpoint(safe, payload);
     const state = loadState(safe);
     if (!state || !state.summaryText || !state.anchorFingerprint) {
       return { applied: false, savedTokensEst: 0, count: (state?.count || 0) + (state?.hijackCount || 0) };
@@ -528,34 +620,64 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     if (!Array.isArray(reqObj?.contents)) {
       return { applied: false, savedTokensEst: 0, count: (state.count || 0) + (state.hijackCount || 0) };
     }
-    const res = buildCompactedContents(reqObj.contents, state);
+    const contents = reqObj.contents;
+    const history = preserveLastTurn ? contents.slice(0, -1) : contents;
+    const res = buildCompactedContents(history, state);
     if (!res.applied) {
       return { applied: false, savedTokensEst: 0, count: (state.count || 0) + (state.hijackCount || 0) };
     }
-    reqObj.contents = res.contents;
+    reqObj.contents = preserveLastTurn ? [...res.contents, contents.at(-1)] : res.contents;
     return { applied: true, savedTokensEst: res.savedTokensEst, count: (state.count || 0) + (state.hijackCount || 0) };
   }
 
-  function recordNativeHijack(cid) {
+  function getLatestContextSummaryFingerprint(cid) {
+    const payload = latestTurnByCid.get(sanitizeCid(cid))?.payload;
+    return extractLeadingContextSummaryFingerprint((payload?.request || payload)?.contents);
+  }
+
+  function recordNativeHijack(cid, { markPendingReset = false, prevSummaryFp = '' } = {}) {
     const safe = sanitizeCid(cid);
     if (!safe) return { ok: false, count: 0 };
     const prev = loadState(safe);
-    const nextState = prev
-      ? {
-          ...prev,
-          hijackCount: Number(prev.hijackCount || 0) + 1,
-          lastHijackAt: Date.now()
-        }
-      : {
-          version: 1,
-          cascadeId: safe,
-          count: 0,
-          hijackCount: 1,
-          compactedAt: Date.now(),
-          reason: 'native-hijack'
-        };
+    const now = Date.now();
+    const nextState = {
+      ...(prev || { version: 1, cascadeId: safe, count: 0, compactedAt: markPendingReset ? 0 : now, reason: 'native-hijack' }),
+      hijackCount: Number(prev?.hijackCount || 0) + 1,
+      lastHijackAt: now
+    };
+    if (markPendingReset) {
+      nextState.pendingNativeResetAt = now;
+      nextState.pendingNativePrevSummaryFp = prevSummaryFp;
+    }
     persistState(safe, nextState);
-    return { ok: true, count: Number(nextState.count || 0) + Number(nextState.hijackCount || 0) };
+    return { ok: true, count: Number(nextState.count || 0) + nextState.hijackCount };
+  }
+
+  function reconcileNativeCheckpoint(cid, payload) {
+    const safe = sanitizeCid(cid);
+    const state = loadState(safe);
+    if (!state?.pendingNativeResetAt) return { reset: false };
+    const clearedPending = { pendingNativeResetAt: 0, pendingNativePrevSummaryFp: '' };
+    if (Date.now() - state.pendingNativeResetAt > 10 * 60 * 1000) {
+      persistState(safe, { ...state, ...clearedPending });
+      return { reset: false };
+    }
+    const nextFp = extractLeadingContextSummaryFingerprint((payload?.request || payload)?.contents);
+    if (!nextFp || nextFp === state.pendingNativePrevSummaryFp) return { reset: false };
+    persistState(safe, {
+      version: 1,
+      cascadeId: safe,
+      count: Number(state.count || 0),
+      hijackCount: Number(state.hijackCount || 0),
+      lastHijackAt: Number(state.lastHijackAt || 0),
+      reason: 'native-hijack',
+      compactedAt: 0,
+      ...clearedPending
+    });
+    latestTurnByCid.delete(safe);
+    lastErrorByCid.delete(safe);
+    if (inFlightByCid.has(safe)) resetSeqByCid.set(safe, (resetSeqByCid.get(safe) || 0) + 1);
+    return { reset: true };
   }
 
   function recordCheck(safe, info) {
@@ -597,14 +719,14 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     if (existing) {
       const sinceMs = Date.now() - Number(existing.compactedAt || 0);
       const addedTurns = Number(snap.turnsCount || 0) - Number(existing.totalTurnsAtCompact || 0);
-      if (sinceMs < 90_000 && addedTurns < 6) {
+      if (sinceMs < 90_000 && addedTurns < 6 && pct < Math.min(92, thresholdPct + 10)) {
         recordCheck(safe, { promptTokenCount, windowSize, pct: pctRounded, thresholdPct, decision: false, reason: 'cooldown' });
         return false;
       }
     }
-    const split = splitHistoryForCodexCompact(snap.payload?.request?.contents || snap.payload?.contents || [], {
-      keepTailTokens
-    });
+    const origContents = snap.payload?.request?.contents || snap.payload?.contents || [];
+    const effectiveInput = buildCompactedContents(origContents, existing).contents;
+    const split = splitHistoryForCodexCompact(effectiveInput, { keepTailTokens });
     recordCheck(safe, {
       promptTokenCount,
       windowSize,
@@ -618,7 +740,7 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
 
   async function runCompaction(
     cid,
-    { sendUpstream, upstream, authHeaders, compactModel = '', keepTailTokens = 20000, reason = 'manual' } = {}
+    { sendUpstream, upstream, authHeaders, compactModel = '', keepTailTokens = 20000, reason = 'manual', extraFallbacks = [] } = {}
   ) {
     const safe = sanitizeCid(cid);
     if (!safe) return { ok: false, error: 'missing_cascade_id' };
@@ -644,10 +766,8 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     const origContents = Array.isArray(reqObj.contents) ? reqObj.contents : [];
     const prevState = loadState(safe);
     // Incremental multi-round compaction: compact the already-compacted effective history when prevState exists
-    const effectiveInput =
-      prevState?.summaryText && prevState?.anchorFingerprint
-        ? buildCompactedContents(origContents, prevState).contents || origContents
-        : origContents;
+    const compactedPrev = buildCompactedContents(origContents, prevState);
+    const effectiveInput = compactedPrev.contents;
     const split = splitHistoryForCodexCompact(effectiveInput, {
       keepTailTokens,
       allowAdaptive: reason === 'manual'
@@ -662,9 +782,14 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
       const summaryPayload = buildCompactionSummaryPayload(snap.payload, split.head, {
         compactModel: targetModel
       });
+      // A turn may have been routed through `/v1beta/models/...` when Magpie handled it. The summary
+      // payload is a native Code Assist request, so it must use the native v1internal RPC path.
+      const summaryPath = /\/v1internal:/i.test(String(snap.reqPath || ''))
+        ? snap.reqPath
+        : '/v1internal:streamGenerateContent?alt=sse';
       const r = await sendUpstream({
         upstream,
-        reqPath: snap.reqPath,
+        reqPath: summaryPath,
         headers: authHeaders,
         payloadObj: summaryPayload,
         useHttp2: false,
@@ -688,21 +813,30 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
       return summaryText;
     };
 
+    const startResetSeq = resetSeqByCid.get(safe) || 0;
     let settled = false;
     const promise = (async () => {
       try {
-        const primaryModel = compactModel || snap.model || 'gemini-3.8-flash-low';
+        const candidates = resolveCompactModelCandidates({ compactModel, extraFallbacks });
         let summaryText = '';
-        try {
-          summaryText = await requestSummary(primaryModel);
-        } catch (primaryErr) {
-          if (!compactModel && !/gemini-3\.8-flash-low/i.test(primaryModel)) {
-            log(`[FlowCompactor] Primary summary failed (${primaryErr.message}), falling back to gemini-3.8-flash-low`);
-            summaryText = await requestSummary('gemini-3.8-flash-low');
-          } else {
-            throw primaryErr;
+        let lastErr = null;
+        for (let i = 0; i < candidates.length; i += 1) {
+          const target = candidates[i];
+          try {
+            summaryText = await requestSummary(target);
+            if (i > 0) log(`[FlowCompactor] Summary recovered with fallback model ${target}`);
+            break;
+          } catch (err) {
+            lastErr = err;
+            const next = candidates[i + 1];
+            if (!next) break;
+            log(`[FlowCompactor] Summary via ${target} failed (${err.message}), retrying with ${next}`);
           }
         }
+        if ((resetSeqByCid.get(safe) || 0) !== startResetSeq) {
+          return { ok: false, error: 'superseded_by_native_compaction', status: getStatus(safe) };
+        }
+        if (!summaryText) throw lastErr || new Error('COMPACT_INVALID_SUMMARY');
 
         const summaryTokens = estimateTextTokens(summaryText) + 40;
         const beforeTokensEst = split.headTokens + split.tailTokens;
@@ -710,20 +844,29 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
         const savedTokensEst = Math.max(0, beforeTokensEst - afterTokensEst);
 
         let realSplitIdx = split.splitIdx;
-        if (split.anchorFingerprint) {
-          for (let i = origContents.length - 1; i >= 2; i -= 1) {
-            if (contentFingerprint(origContents[i]) === split.anchorFingerprint) {
-              realSplitIdx = i;
-              break;
-            }
+        if (compactedPrev.applied) {
+          const mapped = compactedPrev.matchIdx + split.splitIdx - compactedPrev.bridgeLen;
+          if (
+            mapped >= 2 &&
+            mapped < origContents.length &&
+            (!split.anchorFingerprint || contentFingerprint(origContents[mapped]) === split.anchorFingerprint)
+          ) {
+            realSplitIdx = mapped;
+          } else {
+            realSplitIdx = split.anchorFingerprint
+              ? origContents.findLastIndex((content, idx) => idx >= 2 && contentFingerprint(content) === split.anchorFingerprint)
+              : -1;
+            if (realSplitIdx < 2) throw new Error('COMPACT_ANCHOR_NOT_FOUND');
           }
         }
 
+        const currentState = loadState(safe);
         const nextState = {
+          ...currentState,
           version: 1,
           cascadeId: safe,
           count: (prevState?.count || 0) + 1,
-          hijackCount: Number(prevState?.hijackCount || 0),
+          hijackCount: Number(currentState?.hijackCount || 0),
           compactedAt: Date.now(),
           reason,
           splitIdx: realSplitIdx,
@@ -742,8 +885,7 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
         );
         return { ok: true, status: getStatus(safe) };
       } catch (err) {
-        // Atomic rollback: keep prevState intact
-        if (prevState) compactionsByCid.set(safe, prevState);
+        // No state is written until a summary has passed validation.
         const msg = err?.message || String(err || 'compaction_failed');
         recordFailure(msg);
         log(`[FlowCompactor] Rollback for ${safe.slice(0, 8)}: ${msg}`);
@@ -752,6 +894,7 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
         settled = true;
         if (inFlightByCid.get(safe) === promise) {
           inFlightByCid.delete(safe);
+          resetSeqByCid.delete(safe);
         }
       }
     })();
@@ -803,6 +946,9 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     const snap = latestTurnByCid.get(safe) || null;
     return {
       active: Boolean((st?.summaryText && st?.anchorFingerprint) || Number(st?.hijackCount || 0) > 0),
+      virtualActive: Boolean(st?.summaryText && st?.anchorFingerprint),
+      pendingNativeReset: Boolean(st?.pendingNativeResetAt),
+      lastHijackAt: Number(st?.lastHijackAt || 0),
       count: totalCount,
       hijackCount: Number(st?.hijackCount || 0),
       compactedAt: st?.compactedAt || 0,
@@ -829,6 +975,8 @@ export function createFlowCompactor({ compactionDir = '', log = () => {} } = {})
     captureTurnPayload,
     applyToPayload,
     recordNativeHijack,
+    reconcileNativeCheckpoint,
+    getLatestContextSummaryFingerprint,
     shouldAutoCompact,
     runCompaction,
     awaitInFlight,

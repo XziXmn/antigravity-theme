@@ -6,14 +6,26 @@
  */
   const AG_SETTINGS_FALLBACK_FAMILIES = [
     {
-      key: 'gemini-3.8-flash',
-      name: 'Gemini 3.8 Flash',
+      key: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
       recommended: true,
       defaultEffort: 'Low',
       efforts: [
-        { label: 'Low', id: 'gemini-3.8-flash-low' },
-        { label: 'Medium', id: 'gemini-3.8-flash-medium' },
-        { label: 'High', id: 'gemini-3.8-flash-high' }
+        { label: 'Low', id: 'gemini-4-hydrogen-low' },
+        { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
+        { label: 'High', id: 'gemini-4-hydrogen-high' },
+        { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
+      ]
+    },
+    {
+      key: 'gemini-4-carbon',
+      name: 'Gemini 4 Carbon',
+      recommended: false,
+      defaultEffort: 'Medium',
+      efforts: [
+        { label: 'Low', id: 'gemini-4-carbon-low' },
+        { label: 'Medium', id: 'gemini-4-carbon-medium' },
+        { label: 'High', id: 'gemini-4-carbon-high' }
       ]
     },
     {
@@ -29,37 +41,14 @@
       ]
     },
     {
-      key: 'gemini-4-carbon',
-      name: 'Gemini 4 Carbon',
+      key: 'claude-sonnet-5-5',
+      name: 'Claude Sonnet 5.5',
       recommended: false,
       defaultEffort: 'Medium',
       efforts: [
-        { label: 'Low', id: 'gemini-4-carbon-low' },
-        { label: 'Medium', id: 'gemini-4-carbon-medium' },
-        { label: 'High', id: 'gemini-4-carbon-high' }
-      ]
-    },
-    {
-      key: 'gemini-4-argon',
-      name: 'Gemini 4 Argon',
-      recommended: false,
-      defaultEffort: 'Medium',
-      efforts: [
-        { label: 'Low', id: 'gemini-4-argon-low' },
-        { label: 'Medium', id: 'gemini-4-argon-medium' },
-        { label: 'High', id: 'gemini-4-argon-high' }
-      ]
-    },
-    {
-      key: 'gemini-4-hydrogen',
-      name: 'Gemini 4 Hydrogen',
-      recommended: false,
-      defaultEffort: 'Medium',
-      efforts: [
-        { label: 'Low', id: 'gemini-4-hydrogen-low' },
-        { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
-        { label: 'High', id: 'gemini-4-hydrogen-high' },
-        { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
+        { label: 'Low', id: 'claude-sonnet-5-5-low' },
+        { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
+        { label: 'High', id: 'claude-sonnet-5-5-high' }
       ]
     },
     {
@@ -72,24 +61,6 @@
         { label: 'Medium', id: 'claude-opus-5-5-medium' },
         { label: 'High', id: 'claude-opus-5-5-high' }
       ]
-    },
-    {
-      key: 'claude-sonnet-5-5',
-      name: 'Claude Sonnet 5.5',
-      recommended: false,
-      defaultEffort: 'Medium',
-      efforts: [
-        { label: 'Low', id: 'claude-sonnet-5-5-low' },
-        { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
-        { label: 'High', id: 'claude-sonnet-5-5-high' }
-      ]
-    },
-    {
-      key: 'gpt-oss-120b',
-      name: 'GPT-OSS 120B (Medium)',
-      recommended: false,
-      singleId: 'gpt-oss-120b-medium',
-      efforts: []
     }
   ];
 
@@ -272,10 +243,10 @@
         refusalRewrite: true,
         outputChannelHardening: false,
         judgeEnabled: false,
-        judgeModel: 'gemini-3.8-flash-low',
+        judgeModel: 'gemini-4-hydrogen-low',
         softenEnabled: true,
         remapEnabled: false,
-        remapTargetModel: 'gpt-oss-120b-medium',
+        remapTargetModel: 'claude-sonnet-5-5-medium',
         systemPromptStrategy: 'keep',
         defaultSeat: '',
         writingSeat: '',
@@ -286,7 +257,7 @@
         compactKeepTailTokens: 20000,
         compactModel: ''
       };
-      const DEFAULT_AUTO_TITLE_UI = { enabled: false, turnInterval: 4, minIntervalMin: 5 };
+      const DEFAULT_AUTO_TITLE_UI = { enabled: false, turnInterval: 4, minIntervalMin: 5, model: '' };
       const DEFAULT_SUBAGENT_ROUTING_UI = { enabled: false, allowedModels: [] };
       const bootAutoTitleCfg =
         bootUserCfg.autoTitle && typeof bootUserCfg.autoTitle === 'object'
@@ -362,7 +333,7 @@
           topbarUsageMetric: bootUserCfg.topbarUsageMetric || boot.topbarUsageMetric || readStoredTopbarMetric() || 'quota',
           overviewQuota: bootUserCfg.overviewQuota !== false && boot.overviewQuota !== false,
           showClaudeQuota: Boolean(bootUserCfg.showClaudeQuota ?? boot.showClaudeQuota),
-          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-3.8-flash-low',
+          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-hydrogen-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
           modules: Object.assign({}, MODULES, bootUserCfg.modules || {})
         },
@@ -409,6 +380,8 @@
         if (loc === 'zh-TW') {
           return {
             navTitle: '增強設定',
+            thinkingEffortLabel: '思考強度',
+            flowAsarEndpointMismatch: '執行中的語言服務與磁碟設定不一致',
             pageTitle: '增強設定',
             manualRefreshLabel: '重新整理設定',
             savedBadge: '已同步',
@@ -578,6 +551,8 @@
             autoTitleTurnsUnit: '輪',
             autoTitleCoolLbl: '冷卻間隔',
             autoTitleCoolUnit: '分',
+            autoTitleModelLbl: '標題模型',
+            autoModelLabel: '自動（推薦輕量）',
             autoTitleNowBtn: '立即更新標題',
             autoTitleUpdating: '更新中…',
             presets: {
@@ -604,8 +579,8 @@
             agyMissing: '未偵測到 agy',
             suggestModelLbl: '預測模型',
             suggestModelDescPre: '來源 ',
-            suggestModelDescPost: '，推薦 Gemini 3.8 Flash Low',
-            refreshModelsTitle: '重新取得 agy models',
+            suggestModelDescPost: '，推薦輕量原生模型',
+            refreshModelsTitle: '重新取得最新可用模型',
             menuModelsHdr: '模型',
             recommendedBadge: '推薦',
             modSsh: 'SSH 遠端統計',
@@ -659,6 +634,8 @@
         if (loc === 'zh-CN' || loc === 'zh-SG') {
           return {
             navTitle: '增强设置',
+            thinkingEffortLabel: '思考强度',
+            flowAsarEndpointMismatch: '运行中的语言服务与磁盘配置不一致',
             pageTitle: '增强设置',
             manualRefreshLabel: '刷新配置',
             savedBadge: '已同步',
@@ -828,6 +805,8 @@
             autoTitleTurnsUnit: '轮',
             autoTitleCoolLbl: '冷却间隔',
             autoTitleCoolUnit: '分',
+            autoTitleModelLbl: '标题模型',
+            autoModelLabel: '自动（推荐轻量）',
             autoTitleNowBtn: '立即更新标题',
             autoTitleUpdating: '更新中…',
             presets: {
@@ -854,8 +833,8 @@
             agyMissing: '未检测到 agy',
             suggestModelLbl: '预测模型',
             suggestModelDescPre: '来源 ',
-            suggestModelDescPost: '，推荐 Gemini 3.8 Flash Low',
-            refreshModelsTitle: '重新拉取 agy models',
+            suggestModelDescPost: '，推荐轻量原生模型',
+            refreshModelsTitle: '重新拉取最新可用模型',
             menuModelsHdr: '模型',
             recommendedBadge: '推荐',
             modSsh: 'SSH 远端统计',
@@ -970,6 +949,8 @@
           flowProxyOnline: 'Running',
           flowProxyOffline: 'Stopped',
           flowAsarPatched: 'Active',
+          thinkingEffortLabel: 'Thinking effort',
+          flowAsarEndpointMismatch: 'The running language server is using a different endpoint from the on-disk configuration',
           flowAsarOriginal: 'Off',
           flowAsarMissing: 'app.asar missing',
           secFlowCompact: 'Codex Compaction Hijack',
@@ -1077,6 +1058,8 @@
           autoTitleTurnsUnit: 'turns',
           autoTitleCoolLbl: 'Cooldown',
           autoTitleCoolUnit: 'min',
+          autoTitleModelLbl: 'Title Model',
+          autoModelLabel: 'Auto (Recommended Light)',
           autoTitleNowBtn: 'Refresh Now',
           autoTitleUpdating: 'Updating…',
           presets: {
@@ -1103,8 +1086,8 @@
           agyMissing: 'agy missing',
           suggestModelLbl: 'Model',
           suggestModelDescPre: 'From ',
-          suggestModelDescPost: '; Gemini 3.8 Flash Low recommended',
-          refreshModelsTitle: 'Refresh agy models',
+          suggestModelDescPost: '; lightweight native model recommended',
+          refreshModelsTitle: 'Refresh available models',
           menuModelsHdr: 'Models',
           recommendedBadge: 'Rec',
           modSsh: 'SSH Remote Stats',
@@ -1165,7 +1148,10 @@
       }
 
       function findSelectedModelInfo(modelId, familiesOverride) {
-        const families = familiesOverride || uiState.families || AG_SETTINGS_FALLBACK_FAMILIES;
+        const families =
+          Array.isArray(familiesOverride) && familiesOverride.length > 0
+            ? familiesOverride
+            : getLivePickerFamilies();
         for (let i = 0; i < families.length; i++) {
           const fam = families[i];
           if (fam.singleId === modelId) {
@@ -1180,7 +1166,7 @@
           }
         }
         return {
-          family: { key: '', name: modelId || 'Gemini 3.8 Flash', efforts: [] },
+          family: { key: '', name: modelId || 'Gemini 4 Hydrogen', efforts: [] },
           effortLabel: ''
         };
       }
@@ -1761,6 +1747,87 @@
       // Effort ordering mirrors the native `l9b` table in main.js.
       const NATIVE_ROLE_EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
       const NATIVE_ROLE_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;
+      const NATIVE_EFFORT_CANONICAL_RANK = {
+        none: 0,
+        minimal: 1,
+        low: 2,
+        medium: 3,
+        high: 4,
+        xhigh: 5,
+        max: 6,
+        ultra: 7
+      };
+      const NATIVE_EFFORT_SUFFIX_ANY_RE = /-(none|minimal|low|medium|high|xhigh|max|ultra)$/i;
+
+      function normalizeNativeEffortKey(raw) {
+        const key = String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+        if (!key) return '';
+        if (key === 'extrahigh') return 'xhigh';
+        return Object.prototype.hasOwnProperty.call(NATIVE_EFFORT_CANONICAL_RANK, key) ? key : '';
+      }
+
+      function extractVariantEffortKey(variant, famKey, grouped) {
+        const mid = String(variant && variant.modelId ? variant.modelId : '').trim();
+        const suffixMatch = NATIVE_EFFORT_SUFFIX_ANY_RE.exec(mid);
+        if (suffixMatch) {
+          const k = normalizeNativeEffortKey(suffixMatch[1]);
+          if (k) return k;
+        }
+        const grp = grouped && famKey ? grouped[famKey] : null;
+        const levels = Array.isArray(grp?.supportedThinkingLevels) ? grp.supportedThinkingLevels : [];
+        for (const l of levels) {
+          const sfx = String(l?.thinkingSuffix || '').trim();
+          if (sfx && (mid === famKey + '-' + sfx || mid.endsWith('-' + sfx))) {
+            const k = normalizeNativeEffortKey(sfx);
+            if (k) return k;
+            const dispK = normalizeNativeEffortKey(l?.thinkingDisplayName);
+            if (dispK) return dispK;
+          }
+        }
+        const labelMatch = String(variant && variant.label ? variant.label : '').match(/\(([^)]*)\)\s*$/);
+        if (labelMatch) {
+          return normalizeNativeEffortKey(labelMatch[1]);
+        }
+        return '';
+      }
+
+      function sortNativeVariantList(list, famKey, grouped) {
+        const arr = Array.isArray(list) ? list.slice() : [];
+        if (arr.length <= 1) return arr;
+        const grp = grouped && famKey ? grouped[famKey] : null;
+        const levels = Array.isArray(grp?.supportedThinkingLevels) ? grp.supportedThinkingLevels : [];
+        const declaredOrder = levels.map((l) => String(l?.thinkingSuffix || '').trim()).filter(Boolean);
+        return arr
+          .map((item, idx) => ({ item, idx }))
+          .sort((a, b) => {
+            const ka = extractVariantEffortKey(a.item, famKey, grouped);
+            const kb = extractVariantEffortKey(b.item, famKey, grouped);
+            const ra = ka ? NATIVE_EFFORT_CANONICAL_RANK[ka] : 99;
+            const rb = kb ? NATIVE_EFFORT_CANONICAL_RANK[kb] : 99;
+            if (ra !== rb) return ra - rb;
+            if (declaredOrder.length > 0) {
+              const ma = String(a.item?.modelId || '');
+              const mb = String(b.item?.modelId || '');
+              const ia = declaredOrder.findIndex((sfx) => ma === famKey + '-' + sfx || ma.endsWith('-' + sfx));
+              const ib = declaredOrder.findIndex((sfx) => mb === famKey + '-' + sfx || mb.endsWith('-' + sfx));
+              const da = ia < 0 ? 99 : ia;
+              const db = ib < 0 ? 99 : ib;
+              if (da !== db) return da - db;
+            }
+            return a.idx - b.idx;
+          })
+          .map((entry) => entry.item);
+      }
+
+      function isOrchestratorEntryModel(modelId, label) {
+        const mid = String(modelId || '').trim();
+        const lbl = String(label || '').trim();
+        return (
+          /^gemini-pro-orchestrator(?:-|$)/i.test(mid) ||
+          mid === 'gemini-pro-coordinator' ||
+          /^Orchestrator(?:\s*\(|$)/i.test(lbl)
+        );
+      }
 
       /**
        * Mirrors native `X8b`: an explicit `defaultThinkingSuffix` wins; when it is empty (which is
@@ -1849,12 +1916,7 @@
             if (!allowed) continue;
           }
           const grp = cat.grouped && cat.grouped[famKey];
-          const order = effortOrder(famKey);
-          const ranked = list.slice().sort((a, b) => {
-            const ia = order.findIndex((sfx) => a.modelId === famKey + '-' + sfx || a.modelId.endsWith('-' + sfx));
-            const ib = order.findIndex((sfx) => b.modelId === famKey + '-' + sfx || b.modelId.endsWith('-' + sfx));
-            return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-          });
+          const ranked = sortNativeVariantList(list, famKey, cat.grouped);
           const displayName = String(grp?.displayName || '').trim() ||
             String(ranked[0]?.label || famKey).replace(/\s*\([^)]*\)\s*$/, '');
           if (ranked.length === 1) {
@@ -2060,12 +2122,14 @@
         if (cat.variants.length > 0) {
           const byFamily = new Map();
           for (const v of cat.variants) {
-            if (String(v.modelId || '').startsWith('ag-mp-')) continue;
-            const famKey = nativeFamilyKeyForModel(v.modelId, cat.grouped);
+            const mid = String(v.modelId || '').trim();
+            if (!mid || mid.startsWith('ag-mp-') || mid.startsWith('ag-ext-') || isOrchestratorEntryModel(mid, v.label)) continue;
+            const famKey = nativeFamilyKeyForModel(mid, cat.grouped);
             if (!byFamily.has(famKey)) byFamily.set(famKey, []);
             byFamily.get(famKey).push(v);
           }
-          for (const [famKey, list] of byFamily.entries()) {
+          for (const [famKey, rawList] of byFamily.entries()) {
+            const list = sortNativeVariantList(rawList, famKey, cat.grouped);
             const grp = cat.grouped && cat.grouped[famKey];
             const displayName = String(grp?.displayName || '').trim() || stripEffort(list[0]?.label) || famKey;
             if (list.length >= 2) {
@@ -2130,11 +2194,105 @@
         return out;
       }
 
+      function buildLiveNativePickerFamilies() {
+        const out = [];
+        try {
+          const cat = readNativeModelCatalogue();
+          if (!cat || !Array.isArray(cat.variants) || cat.variants.length === 0) return out;
+          const stripEffort = (label) => String(label || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+          const byFamily = new Map();
+          for (const v of cat.variants) {
+            const mid = String(v && v.modelId ? v.modelId : '').trim();
+            if (!mid || mid.startsWith('ag-mp-') || mid.startsWith('ag-ext-') || isOrchestratorEntryModel(mid, v?.label)) continue;
+            const famKey = nativeFamilyKeyForModel(mid, cat.grouped);
+            if (!byFamily.has(famKey)) byFamily.set(famKey, []);
+            byFamily.get(famKey).push(v);
+          }
+          for (const [famKey, rawList] of byFamily.entries()) {
+            const list = sortNativeVariantList(rawList, famKey, cat.grouped);
+            const grp = cat.grouped && cat.grouped[famKey];
+            const displayName = String(grp?.displayName || '').trim() || stripEffort(list[0]?.label) || famKey;
+            const isFlash = /gemini.*flash/i.test(displayName) || /gemini.*flash/i.test(famKey);
+            const isHydrogen = /gemini.*hydrogen/i.test(displayName) || /gemini.*hydrogen/i.test(famKey);
+            if (list.length >= 2) {
+              const suffixLabel = new Map();
+              for (const l of Array.isArray(grp?.supportedThinkingLevels) ? grp.supportedThinkingLevels : []) {
+                const sfx = String(l?.thinkingSuffix || '');
+                if (sfx) suffixLabel.set(sfx, String(l?.thinkingDisplayName || sfx));
+              }
+              const efforts = list.map((v) => {
+                let label = '';
+                for (const [sfx, disp] of suffixLabel.entries()) {
+                  if (String(v.modelId).endsWith('-' + sfx)) {
+                    label = disp;
+                    break;
+                  }
+                }
+                if (!label) {
+                  const m = String(v.label || '').match(/\(([^)]*)\)\s*$/);
+                  label = m ? m[1] : String(v.label || v.modelId);
+                }
+                return { id: String(v.modelId), label };
+              });
+              const defSuffix = String(grp?.defaultThinkingSuffix || '');
+              const defEffort = pickNativeFamilyDefaultEffort(efforts, list.map((v) => String(v.modelId || '')), defSuffix);
+              out.push({
+                key: famKey,
+                name: displayName,
+                recommended: false,
+                _isFlash: isFlash,
+                _isHydrogen: isHydrogen,
+                defaultEffort: defEffort ? defEffort.label : efforts[0] ? efforts[0].label : '',
+                efforts
+              });
+            } else {
+              out.push({
+                key: famKey,
+                name: displayName,
+                recommended: false,
+                _isFlash: isFlash,
+                _isHydrogen: isHydrogen,
+                singleId: String(list[0].modelId),
+                efforts: []
+              });
+            }
+          }
+          const hasFlash = out.some((f) => f._isFlash);
+          for (const f of out) {
+            f.recommended = hasFlash ? f._isFlash : f._isHydrogen;
+            delete f._isFlash;
+            delete f._isHydrogen;
+          }
+          out.sort((a, b) => (a.recommended === b.recommended ? 0 : a.recommended ? -1 : 1));
+        } catch {}
+        return out;
+      }
+
+      function getLivePickerFamilies() {
+        const live = buildLiveNativePickerFamilies();
+        if (live.length > 0) return live;
+        if (Array.isArray(uiState.families) && uiState.families.length > 0) return uiState.families;
+        return AG_SETTINGS_FALLBACK_FAMILIES;
+      }
+
       function getPickerFamiliesForTarget(targetKey) {
         if (targetKey === 'magpie.primary') return buildNativeRolePickerFamilies('orchestrator');
         if (targetKey === 'magpie.executor') return buildNativeRolePickerFamilies('executor');
         if (targetKey === 'magpie.chainAdd') return buildChainAddPickerFamilies();
-        return uiState.families || AG_SETTINGS_FALLBACK_FAMILIES;
+        const base = getLivePickerFamilies();
+        if (targetKey === 'autoTitle.model') {
+          const s = getStrings();
+          return [
+            {
+              key: '__auto__',
+              name: s.autoModelLabel,
+              recommended: true,
+              singleId: '__auto__',
+              efforts: []
+            }
+          ].concat(base);
+        }
+        return base;
       }
 
       /** Resolves the native preference value back to the model it names. */
@@ -2216,6 +2374,11 @@
           syncFrontendOrchestratorRoles(store);
           const r = await agentService.getUserStatus();
           if (!r || !r.userStatus) return { ok: false, error: 'empty_user_status' };
+          const nextCmc = r.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+          const prevCmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+          if (nextCmc.length === 0 && prevCmc.length > 0) {
+            return { ok: false, skipped: true, error: 'stale_empty_user_status' };
+          }
           store.dispatch({ type: 'userStatus/setUserStatus', payload: r.userStatus });
           syncFrontendOrchestratorRoles(store);
           const cmc = r.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
@@ -3074,7 +3237,10 @@
         if (targetKey === 'flow.remapTargetModel') {
           return (uiState.config.flow && uiState.config.flow.remapTargetModel) || DEFAULT_FLOW_UI.remapTargetModel;
         }
-        return uiState.config.promptSuggestionModel || 'gemini-3.8-flash-low';
+        if (targetKey === 'autoTitle.model') {
+          return (uiState.config.autoTitle && uiState.config.autoTitle.model) || '__auto__';
+        }
+        return uiState.config.promptSuggestionModel || 'gemini-4-hydrogen-low';
       }
 
       function commitPickerModelId(targetKey, modelId) {
@@ -3118,6 +3284,10 @@
         }
         if (targetKey === 'flow.remapTargetModel') {
           commitPatch({ flow: { remapTargetModel: modelId } });
+          return;
+        }
+        if (targetKey === 'autoTitle.model') {
+          commitPatch({ autoTitle: { model: modelId === '__auto__' ? '' : modelId } });
           return;
         }
         commitPatch({ promptSuggestionModel: modelId });
@@ -3389,10 +3559,11 @@
         const subFg = document.createElement('div');
         subFg.setAttribute('focusgroup', 'menu nomemory');
         if (!SUPPORTS_FOCUSGROUP) subFg.setAttribute('role', 'menu');
-        subFg.setAttribute('aria-label', 'Thinking effort');
+        const thinkingEffortLabel = getStrings().thinkingEffortLabel;
+        subFg.setAttribute('aria-label', thinkingEffortLabel);
         subFg.innerHTML =
           '<div class="ag-s-menu-hdr">' +
-          '<span>Thinking effort</span>' +
+          '<span>' + escHtml(thinkingEffortLabel) + '</span>' +
           '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">' +
           '<circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 4.8h.01" stroke-linecap="round"/>' +
           '</svg>' +
@@ -3798,6 +3969,7 @@
           (flProxy.running ? s.flowProxyOnline + ' :' + flProxy.port : s.flowProxyOffline) +
           ' · ' +
           (flAsar.patched ? s.flowAsarPatched : flAsar.found ? s.flowAsarOriginal : s.flowAsarMissing) +
+          (flAsar.needsRestart ? ' · ' + s.flowAsarEndpointMismatch : '') +
           (flowAsarMsg ? ' · ' + flowAsarMsg : '');
         const asarToggleLabel = flAsar.patched ? s.flowAsarDisable : s.flowAsarEnable;
         const asarToggleAction = flAsar.patched ? 'rollback' : 'apply';
@@ -3832,6 +4004,10 @@
         const selInfo = findSelectedModelInfo(cfg.promptSuggestionModel);
         const judgeSelInfo = findSelectedModelInfo(fl.judgeModel);
         const remapSelInfo = findSelectedModelInfo(fl.remapTargetModel);
+        const titleSelInfo = findSelectedModelInfo(
+          at.model || '__auto__',
+          getPickerFamiliesForTarget('autoTitle.model')
+        );
         const savedActive = Boolean(window.__ag_settings_saved_until && Date.now() < window.__ag_settings_saved_until);
         const activeLoc = getActiveLocale();
 
@@ -4064,6 +4240,7 @@
           syncModelLabel('ag-s-model-name', 'ag-s-model-effort', selInfo);
           syncModelLabel('ag-s-flow-judge-name', 'ag-s-flow-judge-effort', judgeSelInfo);
           syncModelLabel('ag-s-flow-remap-name', 'ag-s-flow-remap-effort', remapSelInfo);
+          syncModelLabel('ag-s-auto-title-model-name', 'ag-s-auto-title-model-effort', titleSelInfo);
 
           const ta = document.getElementById('ag-s-prompt-textarea');
           if (ta) {
@@ -4904,6 +5081,30 @@
                 '</button>'
             )
             .join('') +
+          '</div>' +
+          '</div>' +
+          '<div class="ag-s-sub-head">' +
+          '<span class="ag-s-sub-label">' +
+          escHtml(s.autoTitleModelLbl) +
+          '</span>' +
+          '<div class="ag-s-picker-controls">' +
+          '<button type="button" id="ag-s-auto-title-model-trigger" class="ag-s-pill-trigger" data-model-picker-target="autoTitle.model" aria-haspopup="menu" aria-expanded="false">' +
+          '<span class="ag-s-trigger-text"><span id="ag-s-auto-title-model-name">' +
+          escHtml(titleSelInfo.family.name) +
+          '</span><span id="ag-s-auto-title-model-effort" class="ag-s-trigger-effort"' +
+          (titleSelInfo.effortLabel ? '' : ' hidden') +
+          '>' +
+          escHtml(titleSelInfo.effortLabel || '') +
+          '</span></span>' +
+          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.6;flex-shrink:0"><path d="M4 6l4 4 4-4"/></svg>' +
+          '</button>' +
+          '<button type="button" class="ag-s-icon-btn" data-refresh-models="1" aria-label="' +
+          escHtml(s.refreshModelsTitle) +
+          '">' +
+          '<svg class="ag-s-refresh-models-icon ' +
+          (refreshingModels ? 'ag-s-spin' : '') +
+          '" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.8h-2.8"/></svg>' +
+          '</button>' +
           '</div>' +
           '</div>' +
           '<div class="ag-s-sub-head">' +
@@ -5939,6 +6140,7 @@
        * pointerdown re-arm covers anything mounted later.
        */
       const scheduleOrchBootSync = () => {
+        const bootStartedAt = Date.now();
         const attempt = () => {
           if (disposed) return false;
           // Bind to the native SettingsContext as early as possible: it is what makes the native
@@ -5953,9 +6155,12 @@
             return true;
           }
           if (!hasMagpieInFrontendStore(store)) {
-            // The catalogue has not received the injected entries yet; asking the agent service for
-            // a fresh userStatus is what eventually brings them in. Keep retrying until it lands.
-            void syncFrontendUserStatusFromAgentService();
+            const curCmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+            // Avoid overwriting a cold-boot store before the initial userStatus lands; wait until
+            // models exist or 5s have elapsed before asking agentService for a refresh.
+            if (curCmc.length > 0 || Date.now() - bootStartedAt >= 5000) {
+              void syncFrontendUserStatusFromAgentService();
+            }
             return false;
           }
           reconcileMagpieConfigToNativeOrchPrefs();
@@ -5963,7 +6168,7 @@
           return true;
         };
         if (attempt()) return;
-        for (const delay of [800, 2500, 5000, 10000, 20000]) {
+        for (const delay of [1500, 3500, 7000, 12000, 20000, 35000]) {
           bootSyncTimers.push(
             setTimeout(() => {
               if (disposed || attempt()) return;
@@ -5982,8 +6187,15 @@
         if (now - orchReArmAt < 800) return;
         orchReArmAt = now;
         const prov = window.__ag_orch_roles_prov || null;
+        let hasValidOrchState = false;
+        if (prov && typeof prov.getState === 'function') {
+          try {
+            const raw = prov.getState();
+            hasValidOrchState = typeof raw === 'string' && raw.includes('"orchestrators"');
+          } catch {}
+        }
         const patched = Boolean(prov && prov.__ag_orig_getState);
-        if (patched && window.__ag_orch_roles_store) return;
+        if (patched && window.__ag_orch_roles_store && hasValidOrchState) return;
         getNativeSettingsCtx();
         syncFrontendOrchestratorRoles();
       };

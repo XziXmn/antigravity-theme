@@ -11,6 +11,165 @@ import path from 'node:path';
 import { isPidAlive, stripUtf8Bom } from '../shared.mjs';
 
 const QUOTA_CACHE_TTL_MS = 8_000;
+const MODELS_CACHE_TTL_MS = 60_000;
+
+const LS_EFFORT_RANK = Object.freeze({
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6
+});
+
+const LS_EFFORT_DISPLAY = Object.freeze({
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+  max: 'Max'
+});
+
+function normalizeLsEffortKey(raw) {
+  const low = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (low === 'minimal') return 'minimal';
+  if (low === 'low') return 'low';
+  if (low === 'medium') return 'medium';
+  if (low === 'high') return 'high';
+  if (low === 'xhigh' || low === 'extrahigh' || low === 'extra') return 'xhigh';
+  if (low === 'max') return 'max';
+  return '';
+}
+
+function longestGroupedFamilyKey(modelId, grouped = {}) {
+  const mid = String(modelId || '');
+  let best = '';
+  for (const key of Object.keys(grouped || {})) {
+    if (!key) continue;
+    if (mid === key || mid.startsWith(key + '-')) {
+      if (key.length > best.length) best = key;
+    }
+  }
+  return best;
+}
+
+/**
+ * Parse `GetUserStatus` (`cascadeModelConfigData`) into normalized native model families and a flat
+ * model list, filtering out disabled/custom/Magpie/orchestrator entries.
+ */
+export function parseLsAvailableModelFamilies(rawJson) {
+  const cfgData = rawJson?.userStatus?.cascadeModelConfigData || {};
+  const configs = Array.isArray(cfgData.clientModelConfigs) ? cfgData.clientModelConfigs : [];
+  const grouped = cfgData.groupedModels && typeof cfgData.groupedModels === 'object' ? cfgData.groupedModels : {};
+
+  const familyMap = new Map();
+  const seenIds = new Set();
+  const models = [];
+
+  for (const item of configs) {
+    if (!item || typeof item !== 'object' || item.disabled || item.isCustom) continue;
+    const id = String(item.modelId || item.modelOrAlias?.model || '').trim();
+    if (!id || seenIds.has(id)) continue;
+    const lowId = id.toLowerCase();
+    if (
+      lowId.startsWith('ag-mp-') ||
+      lowId.startsWith('ag-ext-') ||
+      item.tagTitle === 'Magpie' ||
+      /^gemini-pro-orchestrator(?:-|$)/i.test(id) ||
+      lowId === 'gemini-pro-coordinator'
+    ) {
+      continue;
+    }
+    seenIds.add(id);
+
+    const displayName = String(item.label || id).trim();
+    models.push({ id, label: displayName });
+
+    const effMatch = displayName.match(/^(.*?)\s*\((Minimal|Low|Medium|High|XHigh|Extra\s*High|Max)\)\s*$/i);
+    const idEffortMatch = id.match(/-(minimal|low|medium|high|xhigh|max)$/i);
+    const effKey = effMatch
+      ? normalizeLsEffortKey(effMatch[2])
+      : idEffortMatch
+      ? normalizeLsEffortKey(idEffortMatch[1])
+      : '';
+    const groupedKey = longestGroupedFamilyKey(id, grouped);
+    const grpMeta = groupedKey ? grouped[groupedKey] : null;
+    const baseName =
+      String(grpMeta?.displayName || '').trim() ||
+      (effMatch ? effMatch[1].trim() : displayName) ||
+      id;
+    const familyKey =
+      groupedKey ||
+      baseName.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '') ||
+      id;
+
+    let fam = familyMap.get(familyKey);
+    if (!fam) {
+      fam = {
+        key: familyKey,
+        name: baseName,
+        rawSingleName: displayName,
+        entries: []
+      };
+      familyMap.set(familyKey, fam);
+    }
+    fam.entries.push({
+      id,
+      displayName,
+      effKey,
+      label: effKey ? LS_EFFORT_DISPLAY[effKey] : ''
+    });
+  }
+
+  const families = [];
+  for (const fam of familyMap.values()) {
+    const hasDistinctEfforts = fam.entries.length > 1 && fam.entries.every((e) => Boolean(e.effKey));
+    const isFlash = /gemini.*flash/i.test(fam.name) || /gemini.*flash/i.test(fam.key);
+    const isHydrogen = /gemini.*hydrogen/i.test(fam.name) || /gemini.*hydrogen/i.test(fam.key);
+    if (hasDistinctEfforts) {
+      fam.entries.sort((a, b) => (LS_EFFORT_RANK[a.effKey] || 99) - (LS_EFFORT_RANK[b.effKey] || 99));
+      const defaultEntry =
+        fam.entries.find((e) => e.effKey === 'low') ||
+        fam.entries.find((e) => e.effKey === 'medium') ||
+        fam.entries[0];
+      families.push({
+        key: fam.key,
+        name: fam.name,
+        recommended: false,
+        _isFlash: isFlash,
+        _isHydrogen: isHydrogen,
+        defaultEffort: defaultEntry ? defaultEntry.label : '',
+        efforts: fam.entries.map((e) => ({ label: e.label, id: e.id }))
+      });
+    } else {
+      const first = fam.entries[0];
+      families.push({
+        key: fam.key,
+        name: first.displayName,
+        recommended: false,
+        _isFlash: isFlash,
+        _isHydrogen: isHydrogen,
+        singleId: first.id,
+        efforts: []
+      });
+    }
+  }
+
+  const hasFlash = families.some((f) => f._isFlash);
+  for (const f of families) {
+    f.recommended = hasFlash ? f._isFlash : f._isHydrogen;
+    delete f._isFlash;
+    delete f._isHydrogen;
+  }
+
+  families.sort((a, b) => {
+    if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+    return 0;
+  });
+
+  return { families, models };
+}
 
 function readJsonSafe(filePath) {
   try {
@@ -198,6 +357,44 @@ export function parseUserStatusQuota(rawJson, nowMs = Date.now()) {
   };
 }
 
+function quotaPoolFamily(key) {
+  const k = String(key || '').toLowerCase();
+  if (k.startsWith('gemini')) return 'gemini';
+  if (k.startsWith('gpt') || k.startsWith('claude')) return 'claude-gpt';
+  return k;
+}
+
+function cloneIfLiveTimestampedWindow(win, nowMs) {
+  if (typeof win?.resetTime !== 'string') return null;
+  const resetMs = Date.parse(win.resetTime);
+  if (!(resetMs > nowMs)) return null;
+  return { ...win, resetInSec: Math.round((resetMs - nowMs) / 1000) };
+}
+
+export function preserveUnexpiredQuotaWindows(nextQuota, prevQuota, nowMs = Date.now()) {
+  if (!Array.isArray(nextQuota?.groups) || !Array.isArray(prevQuota?.groups)) return nextQuota;
+
+  const groups = nextQuota.groups.map((group) => {
+    if (!group?.key) return group;
+    const family = quotaPoolFamily(group.key);
+    const previous = prevQuota.groups.find((entry) => entry?.key === group.key) ||
+      prevQuota.groups.find((entry) => quotaPoolFamily(entry?.key) === family);
+    if (!previous) return group;
+
+    const oldWeekly = cloneIfLiveTimestampedWindow(previous.weekly, nowMs);
+    const inferredFull = group.weekly?.remainingPct === 100 && !group.weekly.resetTime;
+    const keepWeekly = oldWeekly && (!group.weekly ||
+      (inferredFull && typeof oldWeekly.remainingPct === 'number' && oldWeekly.remainingPct < 100));
+    const weekly = keepWeekly ? oldWeekly : group.weekly;
+    const weeklyExhausted = typeof weekly?.remainingPct === 'number' && weekly.remainingPct <= 1;
+    const fiveHour = !group.fiveHour && !weeklyExhausted
+      ? cloneIfLiveTimestampedWindow(previous.fiveHour, nowMs) || group.fiveHour
+      : group.fiveHour;
+    return { ...group, weekly, fiveHour };
+  });
+  return { ...nextQuota, groups };
+}
+
 /**
  * Per-model `fetchAvailableModels` and the grouped `retrieveUserQuotaSummary` answer different
  * questions: Google omits a model group from the summary once that group's weekly pool is nearly
@@ -211,25 +408,18 @@ export function mergeMissingQuotaGroups(primary, fallback) {
   // `retrieveUserQuotaSummary` names the third-party pool "claude-gpt", while `GetUserStatus`
   // splits it into separate "claude" and "gpt" keys. Match by pool family, otherwise the fallback
   // would add a duplicate row next to a pool the summary already reported.
-  const family = (key) => {
-    const k = String(key || '').toLowerCase();
-    if (!k) return '';
-    if (k === 'gemini' || k.startsWith('gemini')) return 'gemini';
-    if (k === 'gpt' || k.startsWith('gpt') || k === 'claude' || k.startsWith('claude')) return 'claude-gpt';
-    return k;
-  };
   const rank = (k) => {
-    const f = family(k);
+    const f = quotaPoolFamily(k);
     return f === 'gemini' ? 0 : f === 'claude-gpt' ? 1 : 2;
   };
   const primaryGroups = Array.isArray(primary.groups) ? primary.groups : [];
   const fallbackGroups = Array.isArray(fallback.groups) ? fallback.groups : [];
-  const seen = new Set(primaryGroups.map((g) => g && family(g.key)).filter(Boolean));
+  const seen = new Set(primaryGroups.map((g) => g && quotaPoolFamily(g.key)).filter(Boolean));
 
   const merged = primaryGroups.slice();
   for (const g of fallbackGroups) {
     if (!g || !g.key) continue;
-    const fam = family(g.key);
+    const fam = quotaPoolFamily(g.key);
     if (!fam || seen.has(fam)) continue;
     seen.add(fam);
     merged.push(g);
@@ -238,10 +428,10 @@ export function mergeMissingQuotaGroups(primary, fallback) {
 
   const primaryBuckets = Array.isArray(primary.buckets) ? primary.buckets : [];
   const buckets = primaryBuckets.slice();
-  const seenBucket = new Set(primaryBuckets.map((b) => b && family(b.key)).filter(Boolean));
+  const seenBucket = new Set(primaryBuckets.map((b) => b && quotaPoolFamily(b.key)).filter(Boolean));
   for (const g of merged) {
     if (!g || !g.key) continue;
-    const fam = family(g.key);
+    const fam = quotaPoolFamily(g.key);
     if (!fam || seenBucket.has(fam)) continue;
     const win = g.fiveHour || g.weekly;
     if (!win) continue;
@@ -270,12 +460,13 @@ export function mergeMissingQuotaGroups(primary, fallback) {
 
 function normalizeQuotaWindow(bucket, nowMs) {
   if (!bucket || typeof bucket !== 'object') return null;
+  const disabled = bucket.disabled === true;
   const hasFrac = typeof bucket.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction);
   const frac = hasFrac ? Math.max(0, Math.min(1, bucket.remainingFraction)) : null;
   const resetTime = typeof bucket.resetTime === 'string' ? bucket.resetTime.trim() : '';
   const resetMs = resetTime ? Date.parse(resetTime) : NaN;
-  if (frac === null && !resetTime) return null;
-  if (Number.isFinite(resetMs) && resetMs <= nowMs) {
+  if (frac === null && !resetTime && !disabled) return null;
+  if (!disabled && Number.isFinite(resetMs) && resetMs <= nowMs) {
     // Antigravity LS reports stale pre-reset fraction until the next request; treat elapsed resetTime as restored
     return {
       remainingFraction: 1,
@@ -290,7 +481,8 @@ function normalizeQuotaWindow(bucket, nowMs) {
     remainingFraction: frac,
     remainingPct: frac === null ? null : Math.round(frac * 100),
     resetTime,
-    resetInSec
+    resetInSec,
+    ...(disabled ? { disabled, disabledReason: String(bucket.description || '').trim() } : {})
   };
 }
 
@@ -316,20 +508,24 @@ export function parseQuotaSummary(rawJson, nowMs = Date.now(), { planName = '' }
 
     const gBuckets = Array.isArray(g.buckets) ? g.buckets : [];
     let fiveHour = null;
+    let fallbackFiveHour = null;
     let weekly = null;
     for (const b of gBuckets) {
       const win = String(b?.window || b?.bucketId || '').toLowerCase();
+      const next = normalizeQuotaWindow(b, nowMs);
+      if (!next) continue;
       if (win.includes('week')) {
-        weekly = normalizeQuotaWindow(b, nowMs);
+        if (!weekly || (weekly.disabled && !next.disabled)) weekly = next;
       } else if (win.includes('5h') || win.includes('hour')) {
-        fiveHour = normalizeQuotaWindow(b, nowMs);
-      } else if (!fiveHour) {
-        fiveHour = normalizeQuotaWindow(b, nowMs);
+        if (!fiveHour || (fiveHour.disabled && !next.disabled)) fiveHour = next;
+      } else if (!fallbackFiveHour || (fallbackFiveHour.disabled && !next.disabled)) {
+        fallbackFiveHour = next;
       }
     }
+    fiveHour ??= fallbackFiveHour;
     if (!fiveHour && !weekly) continue;
     groups.push({ key, label: meta.label, fiveHour, weekly });
-    const primary = fiveHour || weekly;
+    const primary = [fiveHour, weekly].find((window) => window && !window.disabled) || fiveHour || weekly;
     buckets.push({
       key,
       label: meta.label,
@@ -337,7 +533,8 @@ export function parseQuotaSummary(rawJson, nowMs = Date.now(), { planName = '' }
       remainingPct: primary.remainingPct,
       resetTime: primary.resetTime,
       resetInSec: primary.resetInSec,
-      modelCount: 0
+      modelCount: 0,
+      ...(primary.disabled ? { disabled: true, disabledReason: primary.disabledReason } : {})
     });
   }
 
@@ -367,9 +564,26 @@ export function createLanguageServerClient({
 } = {}) {
   let cachedQuota = null;
   let cachedIdentity = null;
+  let cachedModels = null;
   let inFlightQuota = null;
+  let inFlightModels = null;
   let lastHubKey = '';
   let cachedEmail = '';
+
+  function updateCachedModelsFromStatus(rawJson, hKey, fetchedAt = nowFn()) {
+    if (!rawJson || typeof rawJson !== 'object') return null;
+    const parsed = parseLsAvailableModelFamilies(rawJson);
+    if (parsed.families.length > 0) {
+      cachedModels = {
+        ok: true,
+        fetchedAt,
+        hubKey: hKey || '',
+        families: parsed.families,
+        models: parsed.models
+      };
+    }
+    return parsed;
+  }
 
   function hubKeyOf(hub) {
     if (!hub) return '';
@@ -466,6 +680,9 @@ export function createLanguageServerClient({
             postLs(hub, '/exa.language_server_pb.LanguageServerService/GetUserStatus', {})
           ]);
           const nowDone = nowFn();
+          if (statusRes.ok && statusRes.data) {
+            updateCachedModelsFromStatus(statusRes.data, hKey, nowDone);
+          }
           const extractedId = statusRes.ok && statusRes.data ? extractIdentityFromStatus(statusRes.data) : null;
           if (extractedId?.email && cachedEmail && extractedId.email !== cachedEmail) {
             cachedQuota = null;
@@ -617,11 +834,71 @@ export function createLanguageServerClient({
     return { ok: false, error: lastErr };
   }
 
+  async function getAvailableModels({ force = false } = {}) {
+    const now = nowFn();
+    const candidates = resolveHubCandidates().slice(0, 3);
+    const primaryHubKey = hubKeyOf(candidates[0]);
+    if (primaryHubKey && lastHubKey && primaryHubKey !== lastHubKey) {
+      cachedModels = null;
+    }
+    if (
+      !force &&
+      cachedModels &&
+      now - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS &&
+      (!primaryHubKey || cachedModels.hubKey === primaryHubKey)
+    ) {
+      return cachedModels;
+    }
+    if (candidates.length === 0) {
+      return { ok: false, error: 'hub not found', fetchedAt: now, families: [], models: [] };
+    }
+    if (inFlightModels) return await inFlightModels;
+    let settled = false;
+    const promise = (async () => {
+      try {
+        let lastErr = 'GetUserStatus failed';
+        for (const hub of candidates) {
+          const hKey = hubKeyOf(hub);
+          const statusRes = await postLs(hub, '/exa.language_server_pb.LanguageServerService/GetUserStatus', {});
+          if (statusRes.ok && statusRes.data) {
+            const nowDone = nowFn();
+            const parsed = updateCachedModelsFromStatus(statusRes.data, hKey, nowDone);
+            lastHubKey = hKey;
+            if (parsed && parsed.families.length > 0) {
+              return cachedModels;
+            }
+          }
+          lastErr = statusRes.error || lastErr;
+        }
+        if (cachedModels && (!primaryHubKey || cachedModels.hubKey === primaryHubKey)) {
+          return cachedModels;
+        }
+        return { ok: false, error: lastErr, fetchedAt: now, families: [], models: [] };
+      } finally {
+        settled = true;
+        if (inFlightModels === promise) inFlightModels = null;
+      }
+    })();
+    if (!settled) inFlightModels = promise;
+    return await promise;
+  }
+
+  function invalidateCache() {
+    cachedQuota = null;
+    cachedIdentity = null;
+    cachedModels = null;
+    lastHubKey = '';
+    cachedEmail = '';
+  }
+
   return {
     resolveHub,
     getQuotaStatus,
     getUserIdentity,
     getCachedQuota: () => cachedQuota,
+    getAvailableModels,
+    getCachedModels: () => cachedModels,
+    invalidateCache,
     getConversation,
     updateConversationTitle,
     getCascadeExecutionStatus,

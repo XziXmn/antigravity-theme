@@ -45,6 +45,7 @@ const sqliteMetricsMod = await loadOptionalModule('daemon/sqlite-metrics.mjs');
 const promptSuggestMod = await loadOptionalModule('daemon/prompt-suggest.mjs');
 const flowSessionsMod = await loadOptionalModule('flow/sessions.mjs');
 const flowProxyMod = await loadOptionalModule('flow/proxy.mjs');
+const flowCompactorMod = await loadOptionalModule('flow/compactor.mjs');
 const flowAsarMod = await loadOptionalModule('flow/asar-patch.mjs');
 const flowPurifyMod = await loadOptionalModule('flow/purify.mjs');
 const flowMagpieMod = await loadOptionalModule('flow/magpie-client.mjs');
@@ -104,7 +105,34 @@ const metricsReader = sqliteMetricsMod
 const promptSuggester = promptSuggestMod
   ? promptSuggestMod.createPromptSuggestionEngine({
       getConfig: () => bundleCtrl.getState().activeConfig,
-      runOnce: cliOpts.runOnce
+      runOnce: cliOpts.runOnce,
+      listLiveModels: async ({ force = false } = {}) => {
+        if (lsClient && typeof lsClient.getAvailableModels === 'function') {
+          try {
+            const res = await lsClient.getAvailableModels({ force });
+            if (res?.ok && Array.isArray(res.families) && res.families.length > 0) {
+              return res.families;
+            }
+          } catch {}
+        }
+        if (magpieBridge && typeof magpieBridge.getNativeModels === 'function') {
+          const native = magpieBridge.getNativeModels();
+          if (Array.isArray(native) && native.length > 0 && lsClientMod?.parseLsAvailableModelFamilies) {
+            const fake = {
+              userStatus: {
+                cascadeModelConfigData: {
+                  clientModelConfigs: native.map((m) => ({
+                    modelId: m.id,
+                    label: m.displayName || m.id
+                  }))
+                }
+              }
+            };
+            return lsClientMod.parseLsAvailableModelFamilies(fake).families;
+          }
+        }
+        return [];
+      }
     })
   : null;
 
@@ -222,6 +250,7 @@ const accountsManager =
                   force: Boolean(opts?.force),
                   targetDir: ROOT_DIR,
                   onboardingSync: opts?.onboardingSync || null,
+                  vaultVerify: opts?.vaultVerify || null,
                   detachedRelaunch: process.platform === 'win32',
                   detectEnvironment: cdpLaunchMod.detectEnvironment,
                   inspectLiveWindow: cdpLaunchMod.inspectLiveWindow
@@ -234,6 +263,7 @@ const accountsManager =
             : null,
         openExternalUrl: openGoogleOAuthUrl,
         onBeforeCredentialSwitch: async () => {
+          resetCrossAccountRuntimeState();
           if (promptSuggester && typeof promptSuggester.stopAndWait === 'function') {
             await promptSuggester.stopAndWait({ terminateAll: true, timeoutMs: 2500 });
           } else if (promptSuggester && typeof promptSuggester.stop === 'function') {
@@ -241,6 +271,7 @@ const accountsManager =
           }
         },
         onActiveAccountChanged: () => {
+          resetCrossAccountRuntimeState();
           if (promptSuggester && typeof promptSuggester.stop === 'function') {
             promptSuggester.stop({ wantRestart: true, terminateAll: true });
           }
@@ -261,20 +292,32 @@ const usageAnalytics =
     : null;
 
 let flowProxyCtrl = null;
+function resetCrossAccountRuntimeState() {
+  try {
+    flowProxyCtrl?.resetAccountState?.();
+  } catch {}
+  try {
+    lsClient?.invalidateCache?.();
+  } catch {}
+  try {
+    magpieBridge?.resetNativeState?.();
+  } catch {}
+}
 const autoTitleUpdater =
   titleUpdaterMod && lsClient && !cliOpts.runOnce
     ? titleUpdaterMod.createAutoTitleUpdater({
         getConfig: () => bundleCtrl.getState().activeConfig,
         lsClient,
         generateTitle: async (prompt) => {
+          const configuredModel = String(bundleCtrl.getState().activeConfig?.autoTitle?.model || '').trim();
           if (flowProxyCtrl && typeof flowProxyCtrl.callUtilityModel === 'function') {
             try {
-              const out = await flowProxyCtrl.callUtilityModel(prompt);
+              const out = await flowProxyCtrl.callUtilityModel(prompt, { model: configuredModel });
               if (out) return out;
             } catch {}
           }
           if (promptSuggester && typeof promptSuggester.runUtilityPrompt === 'function') {
-            return await promptSuggester.runUtilityPrompt(prompt);
+            return await promptSuggester.runUtilityPrompt(prompt, { model: configuredModel });
           }
           return '';
         },
@@ -294,6 +337,13 @@ flowProxyCtrl =
             ? credVault.readMagpieGatewayKey().key || ''
             : '',
         getMagpieBridge: () => magpieBridge,
+        getLiveNativeModels: () => {
+          const fromLs = lsClient?.getCachedModels?.()?.models;
+          if (Array.isArray(fromLs) && fromLs.length > 0) return fromLs.map((m) => m.id).filter(Boolean);
+          const fromBridge = magpieBridge?.getNativeModels?.();
+          if (Array.isArray(fromBridge) && fromBridge.length > 0) return fromBridge.map((m) => m.id).filter(Boolean);
+          return [];
+        },
         getActiveMainSessions: () => activeMainSessionIds,
         resolveCascadeId: (id) =>
           typeof metricsReader.resolveCascadeId === 'function'
@@ -304,10 +354,16 @@ flowProxyCtrl =
                 candidateCascadeIds: activeMainSessionIds
               })
             : id,
-        getContextWindow: (cid) =>
-          typeof metricsReader.getSessionContextLimit === 'function'
-            ? metricsReader.getSessionContextLimit(cid)
-            : 0,
+        getContextWindow: (cid, model = '') => {
+          if (model) {
+            const nativeModel = lsClient?.getCachedModels?.()?.models?.find((entry) => entry.id === model);
+            const nativeLimit = Number(nativeModel?.maxTokens || nativeModel?.contextWindow || nativeModel?.maxContextLength);
+            if (Number.isFinite(nativeLimit) && nativeLimit > 0) return nativeLimit;
+          }
+          const sessionLimit = metricsReader.getSessionContextLimit?.(cid) || 0;
+          const estimatedLimit = flowCompactorMod?.estimateModelContextWindow?.(model) || 0;
+          return model && estimatedLimit > 0 && sessionLimit > estimatedLimit ? 0 : sessionLimit;
+        },
         isCascadeBusy: async (cid) => {
           if (!lsClient || typeof lsClient.getCascadeExecutionStatus !== 'function') return false;
           try {
@@ -465,13 +521,16 @@ const flowController =
           const asar = flowAsarMod
             ? flowAsarMod.getAsarPatchStatus({ port: flowCfg.port || 18100, backupDir: flowBackupDir })
             : { found: false, patched: false, status: 'unavailable' };
+          const liveLs = asar.patched
+            ? flowAsarMod.detectLiveLanguageServerEndpoint({ expectedPort: flowCfg.port || 18100 })
+            : null;
           return {
             available: true,
             enabled: Boolean(cfg.enabled && cfg.modules?.flow),
             defaultMode: flowCfg.defaultMode || 'default',
             proxy,
             session,
-            asar,
+            asar: { ...asar, liveLsRedirected: Boolean(liveLs?.redirected), needsRestart: Boolean(liveLs?.stale) },
             compaction: flowProxyCtrl ? flowProxyCtrl.getCompactionStatus(cascadeId) : null,
             compactConfig: {
               enabled: Boolean(flowCfg.compactEnabled),
@@ -660,9 +719,34 @@ const flowController =
 let activePidLock = null;
 let syncTimer = null;
 let daemonStopping = false;
+const userDataWatchers = [];
+
+function watchMacUserData(endpoints) {
+  if (process.platform !== 'darwin' || cliOpts.runOnce || cliOpts.safeMode) return;
+  const lastWakeByChannel = new Map();
+  for (const endpoint of endpoints) {
+    if (endpoint.channelInstalled === false || !endpoint.userDataDir) continue;
+    try {
+      const watcher = fs.watch(endpoint.userDataDir, () => {
+        if (daemonStopping || cdpManager.hasConfirmedHost?.(endpoint.channel)) return;
+        if (!bundleCtrl.getState().activeConfig.endpoints.some((active) => active.channel === endpoint.channel)) return;
+        const nowMs = Date.now();
+        if (nowMs - (lastWakeByChannel.get(endpoint.channel) || 0) < 4000) return;
+        lastWakeByChannel.set(endpoint.channel, nowMs);
+        scheduleNextSync(120);
+      });
+      watcher.on('error', () => watcher.close());
+      watcher.unref();
+      userDataWatchers.push(watcher);
+    } catch {
+      // The channel's directory can disappear while the host updates.
+    }
+  }
+}
 
 function stopSyncLoop() {
   daemonStopping = true;
+  for (const watcher of userDataWatchers.splice(0)) watcher.close();
   if (syncTimer) {
     clearTimeout(syncTimer);
     syncTimer = null;
@@ -764,6 +848,7 @@ export async function startDaemon() {
     cdpManager.closeAll();
     process.exit(0);
   } else {
+    watchMacUserData(activeConfig.endpoints);
     scheduleNextSync();
   }
 }

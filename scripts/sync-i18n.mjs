@@ -106,6 +106,8 @@ export const UPSTREAM_SPECS = Object.freeze({
 // Clean Antigravity 2.35.1+ supplements missing from upstream packs
 const LOCAL_SUPPLEMENTS = {
   'zh-CN': {
+    'Higher limits on AI Ultra': 'AI Ultra 享有更高额度',
+    'Upgrade to AI Ultra': '升级到 AI Ultra',
     'Applies to messages sent after this turn': '对本轮之后发送的消息生效',
     'Applies to /btw and messages sent after this turn': '对支线提问 (/btw) 及本轮之后发送的消息生效',
     'Customizations views': '自定义视图',
@@ -140,6 +142,8 @@ const LOCAL_SUPPLEMENTS = {
     'Leaving Soon': '即将下线'
   },
   'zh-SG': {
+    'Higher limits on AI Ultra': 'AI Ultra 享有更高额度',
+    'Upgrade to AI Ultra': '升级到 AI Ultra',
     'Applies to messages sent after this turn': '对本轮之后发送的消息生效',
     'Applies to /btw and messages sent after this turn': '对支线提问 (/btw) 及本轮之后发送的消息生效',
     'Customizations views': '自定义视图',
@@ -174,6 +178,8 @@ const LOCAL_SUPPLEMENTS = {
     'Leaving Soon': '即将下线'
   },
   'zh-TW': {
+    'Higher limits on AI Ultra': 'AI Ultra 享有更高額度',
+    'Upgrade to AI Ultra': '升級至 AI Ultra',
     'Applies to messages sent after this turn': '對本輪之後發送的訊息生效',
     'Applies to /btw and messages sent after this turn': '對支線提問 (/btw) 及本輪之後發送的訊息生效',
     'Customizations views': '自訂視圖',

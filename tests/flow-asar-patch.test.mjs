@@ -6,6 +6,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as asarPatchModule from '../core/flow/asar-patch.mjs';
+
+test('language server endpoint diagnostics return only the origin and relay match', () => {
+  const parse = asarPatchModule.parseLanguageServerEndpointFromCmd;
+  assert.equal(typeof parse, 'function');
+  assert.deepEqual(parse('language_server.exe --cloud_code_endpoint="http://127.0.0.1:18100/private?token=sample" --other=ignored'), {
+    endpointOrigin: 'http://127.0.0.1:18100', redirected: true
+  });
+  assert.deepEqual(parse('language_server --cloud_code_endpoint "https://user:pass@example.test/private?token=sample"'), {
+    endpointOrigin: 'https://example.test', redirected: false
+  });
+  assert.deepEqual(parse('language_server --cloud_code_endpoint http://localhost:18200'), {
+    endpointOrigin: 'http://localhost:18200', redirected: false
+  });
+  assert.deepEqual(parse('language_server --other=ignored'), { endpointOrigin: '', redirected: false });
+});
 import {
   DEFAULT_ENDPOINT_FIND,
   buildEqualLengthReplacement,

@@ -58,9 +58,9 @@ test('flow contract normalizes config, validates regex/ranges, and maps finish r
       modelPattern: 'gemini|claude',
       maxContinuations: 5,
       judgeEnabled: true,
-      judgeModel: 'gemini-3.8-flash-low',
+      judgeModel: 'gemini-4-hydrogen-low',
       remapEnabled: true,
-      remapTargetModel: 'gpt-oss-120b-medium',
+      remapTargetModel: 'claude-sonnet-5-5-medium',
       systemPromptStrategy: 'seat-only'
     }
   });
@@ -84,7 +84,7 @@ test('flow contract normalizes config, validates regex/ranges, and maps finish r
   assert.equal(base.flow.defaultMode, 'writing');
   assert.equal(base.flow.modelPattern, beforePattern);
   assert.equal(base.flow.maxContinuations, 5);
-  assert.equal(base.flow.judgeModel, 'gemini-3.8-flash-low');
+  assert.equal(base.flow.judgeModel, 'gemini-4-hydrogen-low');
   assert.equal(normalizeFlowConfig(null).port, 18100);
 });
 

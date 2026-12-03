@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-29T04:32:26.461Z",
+  "updatedAt": "2026-12-02T05:31:50.737Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -9,11 +9,17 @@
       "url": "https://github.com/nkjDSLcvanv/antigravity-codex-theme",
       "branch": "main",
       "license": "MIT",
-      "commit": "68d2fa7",
-      "shortCommit": "68d2fa7",
-      "commitDate": "2026-11-28",
+      "commit": "1a5322e1a46e6d955151bdd0dcf0a1ac842d951d",
+      "shortCommit": "1a5322e",
+      "commitDate": "2026-12-01",
       "forkRelationship": "initial-fork-then-independent",
-      "syncedUpTo": "v1.4.4 (68d2fa7) — final selective sync; repository evolves independently from here"
+      "syncedUpTo": "v1.4.4 (68d2fa7) base with later selective ports. Activity View (485ad91, PR #20) excluded.",
+      "commitSubject": "release: local Usage & Analytics, reorganized Settings UI & streaming TPS spike guard (v1.5.0)",
+      "selectedPatches": {
+        "1a5322e": "Streaming TPS guard and disabled quota windows",
+        "b77fd49": "Fork and snapshot usage deduplication, with parent ownership for known child sessions",
+        "315b39e": "CDP fallback-port guard from PR #21"
+      }
     },
     "langpack": {
       "id": "antigravity-langpack",
@@ -27,10 +33,15 @@
         "zh-SG": "dict/base.zh-SG.json",
         "zh-TW": "dict/base.zh-TW.json"
       },
-      "commit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
-      "shortCommit": "344230d",
-      "commitDate": "2026-11-28",
-      "commitSubject": "chore(release): v1.8.3 (keep incremental staging headroom in ru coverage test)"
+      "commit": "196edcfedf19a60a924fee882c82e39e74db4d96",
+      "shortCommit": "196edcf",
+      "commitDate": "2026-12-01",
+      "commitSubject": "fix(windows): support custom-drive/renamed shortcuts, per-PID exemption & NO_PROXY loopback guard",
+      "dictionaryCommit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
+      "selectedPatches": {
+        "196edcf": "Windows shortcut matching and per-PID exemption. Existing loopback and proxy handling retained.",
+        "17c5c6b": "macOS user data directory wakeup and faster CDP polling after relaunch"
+      }
     },
     "zhLauncher": {
       "id": "antigravity-zh-launcher",
@@ -55,10 +66,13 @@
       "url": "https://github.com/Anarcadia/chuanban-antigravity-theme-patch",
       "branch": "main",
       "license": "MIT",
-      "commit": "01568322ff6281e680e230bf83cf15f163b54253",
-      "shortCommit": "0156832",
-      "commitDate": "2026-11-29",
-      "commitSubject": "release: v6.1.2 (Blink hash-bucket CSS optimizer, 6-sheet lazy partitioning & perfShield)"
+      "commit": "17cbe58a0598575f48d96fb01ab067511c83ea51",
+      "shortCommit": "17cbe58",
+      "commitDate": "2026-12-01",
+      "commitSubject": "release: v6.1.7 (M2 post-update cooldown fix, /btw token dedup #57 & Amark artifact menu fix)",
+      "selectedPatches": {
+        "17cbe58": "M2 post-update cooldown handling and /btw token deduplication"
+      }
     },
     "contextViewer": {
       "id": "antigravity-context-viewer",
@@ -74,7 +88,16 @@
       "repo": "WhiteBr1ck/agy-powertools",
       "url": "https://github.com/WhiteBr1ck/agy-powertools",
       "branch": "main",
-      "license": "MIT"
+      "license": "MIT",
+      "commit": "3a647a0f1c1cd5b745c508c42ed7f9753d711b8c",
+      "shortCommit": "3a647a0",
+      "commitDate": "2026-12-01",
+      "commitSubject": "release: v2.19.8 (composer/Overview/session fixes, oversized paste 1-32 MiB, targeted WAL refresh & auto-switch/sidebar hardening)",
+      "selectedPatches": {
+        "8fa9971": "Targeted read-only WAL refresh and throughput accounting",
+        "3ab281d": "Suspend dashboard polling while hidden",
+        "be0cd44": "Recheck quota before switching accounts"
+      }
     },
     "magpie": {
       "id": "magpie",

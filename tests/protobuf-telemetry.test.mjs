@@ -273,6 +273,19 @@ test('computeSegPcts & buildTurnSummaries compute balanced bar percentages and t
   assert.equal(fmtTok(1500000), '1.50M');
 });
 
+test('buildTurnSummaries excludes short and implausibly fast samples from streaming TPS', () => {
+  const sample = { idx: 0, maxStepIdx: 2, inTok: 10, cacheWrite: 0, cacheRead: 0, thinkTok: 0, respTok: 0, ctx: 10, maxCtx: 1000 };
+  const valid = { ...sample, outTok: 200, stream: 1, totDur: 2 };
+  const short = { ...sample, idx: 1, outTok: 300, stream: 0.3, totDur: 3 };
+  const spike = { ...sample, idx: 2, outTok: 750, stream: 0.5, totDur: 5 };
+  const [mixed] = buildTurnSummaries([valid, short, spike], [1], 0, 1000);
+  assert.equal(mixed.tps, 200);
+  assert.equal(mixed.outTok, 1250);
+  assert.equal(mixed.streamDur, 1.8);
+  const [invalid] = buildTurnSummaries([short, spike], [1], 0, 1000);
+  assert.equal(invalid.tps, 131);
+});
+
 test('buildMetricsTooltipHtml renders dual-column Powertools layout and preserves #ag-live-metrics-pill CSS', async () => {
   const { buildMetricsTooltipHtml } = await import('../core/daemon/telemetry-renderer.mjs');
   const html = buildMetricsTooltipHtml({
