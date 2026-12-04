@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -22,9 +23,11 @@ import {
   scanAntigravityOAuthPairs,
   parseOAuthTokenPayload,
   buildVaultCredentialJson,
-  fetchAccountCloudCodeQuota
+  fetchAccountCloudCodeQuota,
+  classifyCloudCodeError,
+  isTrustedGoogleSupportUrl
 } from '../core/daemon/account-oauth.mjs';
-import { createAccountsManager } from '../core/daemon/accounts.mjs';
+import { createAccountsManager, deriveAccountStatus } from '../core/daemon/accounts.mjs';
 import { validateRelaunchJob, syncOnboardingStorageFile } from '../core/installer/relaunch-worker.mjs';
 import * as lsClientModule from '../core/daemon/ls-client.mjs';
 
@@ -109,7 +112,7 @@ test('scanAntigravityOAuthPairs matches official SHA-256 anchors without hardcod
   assert.equal(parsed.email, 'bob@example.com');
 });
 
-test('active quota refresh stays local while full refresh syncs inactive accounts via official CloudCode API and falls back offline on failure', async () => {
+test('active and legacy bulk quota refreshes stay local, while explicit single-account refresh can query remotely', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-cloudcode-'));
   try {
     let fetchCalls = 0;
@@ -233,25 +236,29 @@ test('active quota refresh stays local while full refresh syncs inactive account
     assert.equal(activeOnly.ok, true);
     assert.equal(fetchCalls, 0, 'Active refresh must stay local when LS is healthy');
 
-    // 2. Full refresh queries official CloudCode API for inactive accounts
-    const allLive = await mgr.refreshQuota('all');
-    assert.equal(allLive.ok, true);
-    assert.ok(fetchCalls >= 2, 'Full refresh must query CloudCode loadCodeAssist + retrieveUserQuotaSummary');
-    const backupLive = allLive.overview.accounts.find((a) => a.id === 'acc_backup');
+    const allLocal = await mgr.refreshQuota('all', { force: true });
+    assert.equal(fetchCalls, 0);
+    assert.equal(allLocal.overview.accounts.find((a) => a.id === 'acc_backup').quotaSource, 'cached');
+    await mgr.refreshQuota('acc_backup');
+    await mgr.refreshQuota('acc_active', { force: true });
+    assert.equal(fetchCalls, 0);
+
+    const single = await mgr.refreshQuota('acc_backup', { force: true });
+    assert.equal(fetchCalls, 2);
+    const backupLive = single.overview.accounts.find((a) => a.id === 'acc_backup');
     assert.equal(backupLive.planName, 'Pro');
     assert.equal(backupLive.quotaSource, 'cloudcode');
     assert.equal(backupLive.lastQuota.groups[0].fiveHour.remainingPct, 88);
     assert.equal(backupLive.lastQuota.groups[0].weekly.remainingPct, 72);
 
-    // 3. When CloudCode is unreachable and 5h window elapsed, reconciles offline and surfaces quotaError
     shouldFailRemote = true;
     curTime = Date.parse('2026-11-26T16:00:00Z');
-    const allOffline = await mgr.refreshQuota('all');
+    const allOffline = await mgr.refreshQuota('all', { force: true });
     const backupOff = allOffline.overview.accounts.find((a) => a.id === 'acc_backup');
+    assert.equal(fetchCalls, 2);
     assert.equal(backupOff.quotaSource, 'cached');
-    assert.equal(backupOff.lastQuota.groups[0].fiveHour.remainingPct, 100, 'Elapsed resetTime must reconcile offline to 100%');
+    assert.equal(backupOff.lastQuota.groups[0].fiveHour.remainingPct, 100);
     assert.equal(backupOff.lastQuota.groups[0].weekly.remainingPct, 72);
-    assert.ok(backupOff.quotaError.length > 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1259,64 +1266,120 @@ test('normalizeCredentialPayloadForHost upgrades legacy oauth auth_method to con
   assert.equal(already.changed, false);
 });
 
-test('refreshQuota skips remote CloudCode calls for fresh background accounts unless force=true', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-bg-throttle-'));
-  try {
-    let curTime = Date.parse('2026-11-28T16:00:00Z');
-    let remoteCalls = 0;
-    const activeRaw = buildVaultCredentialJson({ accessToken: 'ya29.a', refreshToken: '1//rfa', expiryDate: curTime + 3600_000, email: 'active@test.com' });
-    const bgRaw = buildVaultCredentialJson({ accessToken: 'ya29.b', refreshToken: '1//rfb', expiryDate: curTime + 3600_000, email: 'bg@test.com' });
-    const mockVault = {
-      getCapability: () => ({ supported: true, backend: 'mock' }),
-      readActiveInfo: () => ({ exists: true, email: 'active@test.com', hash: 'H1' }),
-      readSavedRaw: (id) => ({ exists: id === 'acc_bg', raw: id === 'acc_bg' ? bgRaw : activeRaw }),
-      saveActiveTo: () => ({ ok: true, email: 'active@test.com', hash: 'H1' })
-    };
-    const mgr = createAccountsManager({
-      userDir: tmpDir,
-      vault: mockVault,
-      nowFn: () => curTime,
-      oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
-      fetchImpl: async (url) => {
-        remoteCalls += 1;
-        if (String(url).includes('loadCodeAssist')) return { ok: true, status: 200, json: async () => ({ currentTier: { id: 'pro' } }) };
-        if (String(url).includes('retrieveUserQuotaSummary')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              groups: [{ modelGroup: 'GEMINI', windows: [{ window: '5h', remainingFraction: 0.9, resetTime: '2026-11-28T20:00:00Z' }, { window: 'weekly', remainingFraction: 0.8, resetTime: '2026-12-05T00:00:00Z' }] }]
-            })
-          };
-        }
-        return { ok: false, status: 404, text: async () => '' };
-      },
-      lsClient: {
-        getUserIdentity: async () => ({ email: 'active@test.com', planName: 'Pro' }),
-        getQuotaStatus: async () => ({ ok: true, planName: 'Pro', groups: [{ key: 'gemini', label: 'Gemini', fiveHour: { remainingPct: 70 }, weekly: { remainingPct: 80 } }] })
-      }
+test('active quota refresh does not fall back to CloudCode when the language server is unavailable', async (t) => {
+  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-offline-'));
+  t.after(() => fs.rmSync(userDir, { recursive: true, force: true }));
+  const accounts = [{ id: 'acc_active', email: 'active@test.com', hasCredential: true }];
+  fs.writeFileSync(path.join(userDir, 'accounts.json'), JSON.stringify({ activeId: 'acc_active', accounts }));
+  let savedReads = 0;
+  const mgr = createAccountsManager({
+    userDir,
+    vault: {
+      getCapability: () => ({ supported: true }),
+      readActiveInfo: () => ({ email: accounts[0].email }),
+      readSavedRaw: () => { savedReads++; return { exists: false }; }
+    }
+  });
+  const result = await mgr.dispatchAction({ action: 'refresh_quota', force: true });
+  assert.equal(savedReads, 0);
+  assert.equal(result.results[0].source, 'cached');
+});
+
+test('CloudCode errors classify account restrictions and accept only trusted recovery links', () => {
+  const validationUrl = 'https://accounts.google.com/example';
+  const appealUrl = 'https://support.google.com/example';
+  const cases = [
+    [{ reason: 'VALIDATION_REQUIRED', metadata: { validation_url: validationUrl } }, 'verification_required', validationUrl, ''],
+    [{ reason: 'WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT', metadata: { appealUrl } }, 'tos_violation', '', appealUrl],
+    [{ reason: 'TOS_VIOLATION_CONTACT_SUPPORT', metadata: { appeal_url: 'https://google.com.example.org/form' } }, 'tos_violation', '', ''],
+    [{ reason: 'UNSUPPORTED_LOCATION' }, 'region_unsupported', '', ''],
+    [{ reason: 'OTHER' }, 'forbidden', '', '']
+  ];
+  for (const [info, accountStatus, verify, appeal] of cases) {
+    const data = { error: { details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', ...info }] } };
+    assert.deepEqual(classifyCloudCodeError({ status: 403, data }), {
+      accountStatus, errorReason: info.reason, validationUrl: verify, appealUrl: appeal
     });
-    fs.writeFileSync(
-      path.join(tmpDir, 'accounts.json'),
-      JSON.stringify({
-        activeId: 'acc_active',
-        accounts: [
-          { id: 'acc_active', email: 'active@test.com', hasCredential: true, updatedAt: curTime, lastQuota: { ok: true, groups: [{ key: 'gemini', fiveHour: { remainingPct: 70 }, weekly: { remainingPct: 80 } }] } },
-          { id: 'acc_bg', email: 'bg@test.com', hasCredential: true, updatedAt: curTime - 60_000, lastQuota: { ok: true, groups: [{ key: 'gemini', fiveHour: { remainingPct: 90 }, weekly: { remainingPct: 80 } }] } }
-        ]
-      })
-    );
-
-    // 1. Background auto-refresh within 10m cooldown skips remote CloudCode call
-    await mgr.refreshQuota('all', { minIntervalMs: 600_000 });
-    assert.equal(remoteCalls, 0, 'recent background account must skip remote CloudCode within minIntervalMs');
-
-    // 2. Manual force=true bypasses cooldown and refreshes remote CloudCode immediately
-    await mgr.refreshQuota('all', { minIntervalMs: 600_000, force: true });
-    assert.ok(remoteCalls >= 2, 'manual force=true must refresh remote CloudCode immediately');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+  assert.equal(classifyCloudCodeError({ status: 401 }).accountStatus, 'auth_revoked');
+  assert.equal(classifyCloudCodeError({ status: 429 }).accountStatus, 'rate_limited');
+  assert.equal(classifyCloudCodeError({ data: { error: { details: { reason: 'RESOURCE_EXHAUSTED' } } } }).accountStatus, 'rate_limited');
+  assert.equal(classifyCloudCodeError({ status: 503 }).accountStatus, 'error');
+  assert.equal(deriveAccountStatus({ remoteBlockedReason: 'forbidden', quotaError: 'Verify your account to continue.' }), 'verification_required');
+  assert.equal(deriveAccountStatus({ remoteBlockedReason: 'tos_violation' }), 'tos_violation');
+  assert.equal(deriveAccountStatus({ quotaError: 'invalid_grant' }), 'auth_revoked');
+  assert.equal(deriveAccountStatus({ remoteCooldownUntil: 200 }, 100), 'rate_limited');
+  assert.equal(deriveAccountStatus({ remoteCooldownUntil: 200 }, 200), 'healthy');
+  assert.equal(deriveAccountStatus({ remoteBlocked: true }), 'forbidden');
+});
+
+test('recovery action opens only trusted HTTPS URLs', async (t) => {
+  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-account-recovery-'));
+  t.after(() => fs.rmSync(userDir, { recursive: true, force: true }));
+  const opened = [];
+  const mgr = createAccountsManager({ userDir, openExternalUrl: (url) => opened.push(url) });
+  const trusted = ['https://accounts.google.com/verify', 'https://support.google.com/form', 'https://forms.gle/example', 'https://antigravity.google/'];
+  for (const url of trusted) {
+    assert.equal(isTrustedGoogleSupportUrl(url), true);
+    assert.deepEqual(await mgr.dispatchAction({ action: 'open_external_url', url }), { ok: true });
+  }
+  for (const url of [
+    'https://accounts.google.com.example.org/',
+    'http://accounts.google.com/',
+    'https://other.example@accounts.google.com/',
+    'https://accounts.google.com:444/',
+    'https://accounts.google.com/\nverify',
+    'https://accounts.google.com/?access_token=fixture',
+    'javascript:void(0)'
+  ]) {
+    assert.equal(isTrustedGoogleSupportUrl(url), false);
+    assert.equal((await mgr.dispatchAction({ action: 'open_external_url', url })).ok, false);
+  }
+  assert.deepEqual(opened, trusted);
+});
+
+test('OAuth account addition saves the account without a remote quota probe', async (t) => {
+  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-account-oauth-'));
+  t.after(() => fs.rmSync(userDir, { recursive: true, force: true }));
+  const endpoints = [];
+  let callback;
+  const mgr = createAccountsManager({
+    userDir,
+    vault: {
+      getCapability: () => ({ supported: true }),
+      readActiveInfo: () => ({ email: '' }),
+      writeSavedRaw: () => ({ ok: true, hash: 'fixture-hash' })
+    },
+    oauthPairs: [{ clientId: 'fixture-client', clientSecret: 'fixture-secret' }],
+    openExternalUrl(authUrl) {
+      const params = new URL(authUrl).searchParams;
+      const callbackUrl = new URL(params.get('redirect_uri'));
+      callbackUrl.hostname = '127.0.0.1';
+      callbackUrl.search = new URLSearchParams({ code: 'fixture-code', state: params.get('state') });
+      callback = new Promise((resolve, reject) => {
+        http.get(callbackUrl, (res) => {
+          res.resume();
+          res.once('end', () => resolve(res.statusCode));
+        }).once('error', reject);
+      });
+    },
+    fetchImpl: async (url) => {
+      endpoints.push(url);
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return Response.json({ access_token: 'fixture-access', expires_in: 3600 });
+      }
+      if (url === 'https://www.googleapis.com/oauth2/v2/userinfo') {
+        return Response.json({ email: 'new@test.com' });
+      }
+      return new Response('', { status: 404 });
+    }
+  });
+  const added = await mgr.startOAuthAddAccount();
+  assert.equal(await callback, 200);
+  assert.equal(added.account.email, 'new@test.com');
+  assert.equal(added.account.quotaSource, 'cached');
+  assert.equal(added.account.lastQuota, null);
+  assert.deepEqual(endpoints, ['https://oauth2.googleapis.com/token', 'https://www.googleapis.com/oauth2/v2/userinfo']);
 });
 
 test('CloudCode quota aborts on the first 403 TOS_VIOLATION without hitting fallback endpoints', async () => {
@@ -1386,7 +1449,7 @@ test('CloudCode quota stops on 429 and never retries the fallback domain', async
   assert.equal(res.tosViolation, false);
 });
 
-test('background account enters remoteBlocked on 403 and only an explicit single-account retry lifts it', async () => {
+test('explicit verification failure survives offline refresh and clears on a matching local quota read', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-breaker-'));
   try {
     const curTime = Date.parse('2026-11-30T10:00:00Z');
@@ -1413,15 +1476,17 @@ test('background account enters remoteBlocked on 403 and only an explicit single
       userDir: tmpDir,
       vault: mockVault,
       nowFn: () => curTime,
-      remoteSerialGapMs: 0,
-      sleepFn: async () => {},
       oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
       fetchImpl: async () => {
         remoteCalls += 1;
         return {
           ok: false,
           status: 403,
-          text: async () => JSON.stringify({ error: { message: 'TOS_VIOLATION' } })
+          text: async () => JSON.stringify({ error: { details: [{
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: 'VALIDATION_REQUIRED',
+            metadata: { validation_url: 'https://accounts.google.com/example' }
+          }] } })
         };
       },
       lsClient: {
@@ -1444,30 +1509,48 @@ test('background account enters remoteBlocked on 403 and only an explicit single
       })
     );
 
-    const first = await mgr.refreshQuota('all', { force: true });
-    assert.equal(remoteCalls, 1, 'the restricted account must be probed exactly once');
+    const first = await mgr.refreshQuota('acc_bg', { force: true });
+    assert.equal(remoteCalls, 1);
     const blocked = first.overview.accounts.find((a) => a.id === 'acc_bg');
     assert.equal(blocked.remoteBlocked, true);
-    assert.equal(blocked.remoteBlockedReason, 'tos_violation');
+    assert.equal(blocked.remoteBlockedReason, 'verification_required');
+    assert.equal(blocked.accountStatus, 'verification_required');
+    assert.equal(blocked.validationUrl, 'https://accounts.google.com/example');
     assert.equal(blocked.quotaSource, 'cached');
 
-    // A second full refresh must not touch the network for the blocked account.
-    await mgr.refreshQuota('all', { force: true });
-    assert.equal(remoteCalls, 1, 'blocked accounts must never be retried by automatic or bulk refreshes');
+    const offline = await mgr.refreshQuota('all', { force: true });
+    assert.equal(remoteCalls, 1);
+    assert.equal(offline.overview.accounts.find((a) => a.id === 'acc_bg').accountStatus, 'verification_required');
 
-    // Only an explicit single-account retry is allowed to probe again.
-    await mgr.refreshQuota('acc_bg', { force: true });
-    assert.equal(remoteCalls, 2, 'an explicit single-account refresh may retry a blocked account');
+    const identity = { email: 'bg@test.com' };
+    const quota = { ok: true, accountEmail: identity.email, groups: [{ key: 'gemini', fiveHour: { remainingPct: 70 } }] };
+    for (const candidate of [
+      { ...quota, accountEmail: 'active@test.com' },
+      { ...quota, groups: [] },
+      { ...quota, staleFallback: true }
+    ]) {
+      await mgr.observeLiveStatus({ identity, quota: candidate });
+      const unchanged = mgr.getOverview().accounts.find((a) => a.id === 'acc_bg');
+      assert.equal(unchanged.accountStatus, 'verification_required');
+      assert.equal(unchanged.validationUrl, blocked.validationUrl);
+    }
+    await mgr.observeLiveStatus({ identity, quota });
+    const recovered = mgr.getOverview().accounts.find((a) => a.id === 'acc_bg');
+    assert.equal(recovered.accountStatus, 'healthy');
+    assert.equal(recovered.remoteBlocked, false);
+    assert.equal(recovered.validationUrl, '');
+    assert.equal(recovered.errorReason, '');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('background account cools down for 30 minutes after a 429 instead of being re-polled', async () => {
+test('explicit quota refresh honors region and 429 cooldowns', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-429-'));
   try {
     let curTime = Date.parse('2026-11-30T10:00:00Z');
     let remoteCalls = 0;
+    let regionRestricted = true;
     const activeRaw = buildVaultCredentialJson({
       accessToken: 'ya29.a',
       refreshToken: '1//rfa',
@@ -1489,12 +1572,12 @@ test('background account cools down for 30 minutes after a 429 instead of being 
         saveActiveTo: () => ({ ok: true, email: 'active@test.com', hash: 'H1' })
       },
       nowFn: () => curTime,
-      remoteSerialGapMs: 0,
-      sleepFn: async () => {},
       oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
       fetchImpl: async () => {
         remoteCalls += 1;
-        return { ok: false, status: 429, text: async () => JSON.stringify({ error: { message: 'Quota exceeded' } }) };
+        return regionRestricted
+          ? Response.json({ error: { details: [{ reason: 'UNSUPPORTED_LOCATION' }] } }, { status: 403 })
+          : Response.json({ error: { message: 'Quota exceeded' } }, { status: 429 });
       },
       lsClient: {
         getUserIdentity: async () => ({ email: 'active@test.com', planName: 'Pro' }),
@@ -1516,102 +1599,32 @@ test('background account cools down for 30 minutes after a 429 instead of being 
       })
     );
 
-    const first = await mgr.refreshQuota('all');
+    const region = await mgr.refreshQuota('acc_bg', { force: true });
+    const account = region.overview.accounts.find((a) => a.id === 'acc_bg');
+    assert.equal(account.accountStatus, 'region_unsupported');
+    assert.equal(account.remoteBlocked, false);
+    assert.equal(account.remoteCooldownUntil, curTime + 10 * 60 * 1000);
     assert.equal(remoteCalls, 1);
-    const cooled = first.overview.accounts.find((a) => a.id === 'acc_bg');
-    assert.ok(cooled.remoteCooldownUntil > curTime, 'a 429 must open a cool-down window');
+
+    regionRestricted = false;
+    curTime += 10 * 60 * 1000;
+    const limited = await mgr.refreshQuota('acc_bg', { force: true });
+    assert.equal(remoteCalls, 2);
+    const cooled = limited.overview.accounts.find((a) => a.id === 'acc_bg');
     assert.equal(cooled.remoteCooldownUntil, curTime + 30 * 60 * 1000);
-    assert.equal(cooled.remoteBlocked, false, 'a 429 is transient and must not permanently block');
+    assert.equal(cooled.remoteBlocked, false);
+    assert.equal(cooled.accountStatus, 'rate_limited');
 
-    curTime += 10 * 60 * 1000; // still inside the 30 min window
+    curTime += 10 * 60 * 1000;
+    await mgr.refreshQuota('acc_bg', { force: true });
+    assert.equal(remoteCalls, 2);
+
+    curTime += 25 * 60 * 1000;
+    assert.equal(mgr.getOverview().accounts.find((a) => a.id === 'acc_bg').accountStatus, 'healthy');
     await mgr.refreshQuota('all');
-    assert.equal(remoteCalls, 1, 'cool-down must suppress further remote polling');
-
-    curTime += 25 * 60 * 1000; // now past the window
-    await mgr.refreshQuota('all');
-    assert.equal(remoteCalls, 2, 'quota refresh resumes after the cool-down lapses');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('refreshQuota("all") polls background accounts serially with a gap between network calls', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-acc-serial-'));
-  try {
-    const curTime = Date.parse('2026-11-30T10:00:00Z');
-    const events = [];
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const raw = (email, tok) =>
-      buildVaultCredentialJson({ accessToken: tok, refreshToken: `1//${tok}`, expiryDate: curTime + 3600_000, email });
-    const slots = new Map([
-      ['acc_bg1', raw('bg1@test.com', 'ya29.b1')],
-      ['acc_bg2', raw('bg2@test.com', 'ya29.b2')]
-    ]);
-    const mgr = createAccountsManager({
-      userDir: tmpDir,
-      vault: {
-        getCapability: () => ({ supported: true, backend: 'mock' }),
-        readActiveInfo: () => ({ exists: true, email: 'active@test.com', hash: 'H1' }),
-        readSavedRaw: (id) => ({ exists: slots.has(id), raw: slots.get(id) || '' }),
-        saveActiveTo: () => ({ ok: true, email: 'active@test.com', hash: 'H1' })
-      },
-      nowFn: () => curTime,
-      remoteSerialGapMs: 1200,
-      sleepFn: async (ms) => {
-        events.push(`sleep:${ms}`);
-      },
-      oauthPairs: [{ key: 'antigravity_default', clientId: 'cid', clientSecret: 'csec' }],
-      fetchImpl: async (url) => {
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        events.push(`fetch:${String(url).includes('loadCodeAssist') ? 'lca' : 'sum'}`);
-        await Promise.resolve();
-        inFlight -= 1;
-        if (String(url).includes('loadCodeAssist')) {
-          return { ok: true, status: 200, text: async () => JSON.stringify({ cloudaicompanionProject: 'p' }) };
-        }
-        return {
-          ok: true,
-          status: 200,
-          text: async () =>
-            JSON.stringify({
-              groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.5, resetTime: '2026-11-30T15:00:00Z' }] }]
-            })
-        };
-      },
-      lsClient: {
-        getUserIdentity: async () => ({ email: 'active@test.com', planName: 'Pro' }),
-        getQuotaStatus: async () => ({ ok: true, planName: 'Pro', groups: [{ key: 'gemini', fiveHour: { remainingPct: 70 } }] })
-      }
-    });
-    fs.writeFileSync(
-      path.join(tmpDir, 'accounts.json'),
-      JSON.stringify({
-        activeId: 'acc_active',
-        accounts: [
-          {
-            id: 'acc_active',
-            email: 'active@test.com',
-            hasCredential: true,
-            updatedAt: curTime,
-            lastQuota: { ok: true, groups: [{ key: 'gemini', fiveHour: { remainingPct: 70 } }] }
-          },
-          { id: 'acc_bg1', email: 'bg1@test.com', hasCredential: true, updatedAt: curTime - 3_600_000 },
-          { id: 'acc_bg2', email: 'bg2@test.com', hasCredential: true, updatedAt: curTime - 3_600_000 }
-        ]
-      })
-    );
-
-    await mgr.refreshQuota('all', { force: true });
-
-    assert.equal(maxInFlight, 1, 'network requests must never overlap (serial execution)');
-    assert.ok(events.includes('sleep:1200'), 'a gap must be inserted between two networked accounts');
-    const sleepIndex = events.indexOf('sleep:1200');
-    const fetchesBefore = events.slice(0, sleepIndex).filter((e) => e.startsWith('fetch:')).length;
-    const fetchesAfter = events.slice(sleepIndex).filter((e) => e.startsWith('fetch:')).length;
-    assert.ok(fetchesBefore >= 2, 'the first account must be fully polled before the gap');
-    assert.ok(fetchesAfter >= 2, 'the second account must be polled after the gap');
+    assert.equal(remoteCalls, 2);
+    await mgr.refreshQuota('acc_bg', { force: true });
+    assert.equal(remoteCalls, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

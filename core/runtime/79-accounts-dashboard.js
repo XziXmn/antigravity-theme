@@ -24,7 +24,6 @@
   let lastPopSig = '';
   let lastRenderedPopMainTab = '';
   let lastResolvedCurrentAcct = '';
-  let acctAutoRefreshTimer = null;
   let liveQuotaTickTimer = null;
   let popAutoRefreshTimer = null;
   let topbarMetricsCache = null;
@@ -66,7 +65,6 @@
     acctSearchQuery: '',
     overviewQuotaCollapsed: false,
     loadingAccounts: false,
-    syncingQuota: false,
     loadingAnalytics: false,
     busyAction: '',
     banner: null,
@@ -79,7 +77,15 @@
     heatDisplayMode: VALID_HEAT_MODES.includes(savedPopPrefs.heatDisplayMode) ? savedPopPrefs.heatDisplayMode : 'daily',
     heatMetric: VALID_HEAT_METRICS.includes(savedPopPrefs.heatMetric) ? savedPopPrefs.heatMetric : 'tokens',
     heatSpanDays: 182,
-    selectedHeatKey: ''
+    selectedHeatKey: '',
+    deviceModalOpen: false,
+    deviceAccountId: '',
+    deviceAccountEmail: '',
+    deviceData: null,
+    deviceLoading: false,
+    deviceBusy: '',
+    deviceMessage: null,
+    deviceConfirm: null
   };
 
   function saveUsagePopPrefs() {
@@ -113,7 +119,19 @@
         captureBtn: 'Capture Current',
         oauthBtn: 'Add via OAuth',
         nativeAddBtn: 'Sign-out & Add',
-        refreshAllBtn: 'Refresh All',
+        emptyQuotaHint: 'No quota snapshot yet. Switch to this account to sync locally.',
+        accountStatuses: {
+          verification_required: 'Verification required',
+          tos_violation: 'Terms of Service restriction',
+          region_unsupported: 'Region restricted',
+          auth_revoked: 'Sign-in required',
+          rate_limited: 'Rate limited',
+          forbidden: 'Access restricted',
+          error: 'Quota unavailable'
+        },
+        verifyAccount: 'Verify account ↗',
+        appealAccount: 'Appeal ↗',
+        verifyHint: 'Complete verification with Google, then switch to this account to resync.',
         privacyMask: 'Mask emails',
         privacyDesc: 'Hide middle characters of email addresses across cards and charts.',
         quotaPaused: 'This quota window is paused',
@@ -173,7 +191,6 @@
         busyCapture: 'Capturing active credential…',
         busyOauth: 'Complete Google sign-in in your browser…',
         busyNativeAdd: 'Backing up current account & clearing session…',
-        busyRefresh: 'Refreshing account quotas…',
         busySwitch: 'Switching account & syncing credentials…',
         okCaptured: 'Captured account',
         poolQuotaTitle: 'Quota & Forecast',
@@ -186,7 +203,46 @@
         paceSteady: 'Steady',
         paceCool: 'Cooling',
         paceIdle: 'Idle',
-        showClaudeLbl: 'Show Claude / GPT quota'
+        showClaudeLbl: 'Show Claude / GPT quota',
+        fpBtn: 'Device',
+        fpTitle: 'Device Fingerprint',
+        fpBoundShort: 'Fingerprint',
+        fpUnboundShort: 'Auto-isolate on switch',
+        fpAppliedTag: 'Applied',
+        fpPendingTag: 'On switch',
+        fpEmptyTag: 'Not initialized',
+        fpUnboundTag: 'Unbound',
+        fpOpsTitle: 'Fingerprint Actions',
+        fpGenerateBtn: 'Generate & Bind',
+        fpCaptureBtn: 'Capture Current',
+        fpApplyBtn: 'Apply Now',
+        fpRestoreOrigBtn: 'Restore Original',
+        fpOpenDirBtn: 'Open Folder',
+        fpCurrentTitle: 'Current Storage (storage.json)',
+        fpCurrentDesc: 'Telemetry device IDs currently written to the local client storage.',
+        fpBoundTitle: 'Account Bound Fingerprint',
+        fpBoundDesc: 'Isolated device profile automatically applied when switching to this account.',
+        fpHistoryTitle: 'Fingerprint History',
+        fpNoHistory: 'No historical fingerprint versions yet.',
+        fpCurrentBadge: 'Bound',
+        fpRestoreBtn: 'Restore',
+        fpDeleteBtn: 'Delete',
+        fpEmptyVal: 'Empty',
+        fpLoading: 'Loading…',
+        fpConfirmGenTitle: 'Bind Generated Fingerprint?',
+        fpConfirmGenDesc: 'A new isolated device fingerprint will be bound to this account.',
+        fpConfirmOrigTitle: 'Restore Original Baseline?',
+        fpConfirmOrigDesc: 'Reset this account binding back to the captured original machine baseline.',
+        fpCancel: 'Cancel',
+        fpConfirm: 'Confirm',
+        fpProcessing: 'Working…',
+        fpMsgGenerated: 'Generated and bound new isolated fingerprint.',
+        fpMsgCaptured: 'Captured current storage fingerprint and bound to account.',
+        fpMsgApplied: 'Applied bound fingerprint to client storage.',
+        fpMsgRestored: 'Restored selected fingerprint version.',
+        fpMsgDeleted: 'Deleted historical fingerprint version.',
+        fpMsgFolderOpened: 'Opened storage folder.',
+        fpMsgNoBaseline: 'Original baseline fingerprint not found yet.'
       };
     }
     if (loc === 'zh-TW') {
@@ -198,7 +254,19 @@
         captureBtn: '擷取目前帳號',
         oauthBtn: 'OAuth 新增',
         nativeAddBtn: '切無登入新增',
-        refreshAllBtn: '刷新全部額度',
+        emptyQuotaHint: '尚無額度快照。切換至此帳號後會從本機同步。',
+        accountStatuses: {
+          verification_required: '需驗證',
+          tos_violation: '服務條款限制',
+          region_unsupported: '地區受限',
+          auth_revoked: '需重新登入',
+          rate_limited: '限流冷卻',
+          forbidden: '存取受限',
+          error: '額度無法取得'
+        },
+        verifyAccount: '前往驗證 ↗',
+        appealAccount: '前往申訴 ↗',
+        verifyHint: '完成 Google 帳號驗證後，切換至此帳號重新同步。',
         privacyMask: '隱私遮罩',
         privacyDesc: '在帳號列表與統計圖表中隱藏信箱中間字元。',
         quotaPaused: '此額度視窗暫不生效',
@@ -258,7 +326,6 @@
         busyCapture: '正在擷取目前憑證…',
         busyOauth: '請在開啟的瀏覽器中完成 Google 授權…',
         busyNativeAdd: '正在備份目前帳號並切換至無登入態…',
-        busyRefresh: '正在刷新帳號額度…',
         busySwitch: '正在切換帳號並同步憑證…',
         okCaptured: '已成功擷取帳號',
         poolQuotaTitle: '額度與預測',
@@ -271,7 +338,46 @@
         paceSteady: '平穩 →',
         paceCool: '放緩 ↓',
         paceIdle: '低活躍',
-        showClaudeLbl: '顯示 Claude / GPT 額度'
+        showClaudeLbl: '顯示 Claude / GPT 額度',
+        fpBtn: '指紋',
+        fpTitle: '獨立設備指紋',
+        fpBoundShort: '獨立指紋',
+        fpUnboundShort: '切號時自動產生獨立指紋',
+        fpAppliedTag: '已生效',
+        fpPendingTag: '切號生效',
+        fpEmptyTag: '未初始化',
+        fpUnboundTag: '未綁定',
+        fpOpsTitle: '指紋操作',
+        fpGenerateBtn: '產生並綁定',
+        fpCaptureBtn: '擷取目前',
+        fpApplyBtn: '立即套用',
+        fpRestoreOrigBtn: '恢復原始基線',
+        fpOpenDirBtn: '開啟目錄',
+        fpCurrentTitle: '目前生效指紋 (storage.json)',
+        fpCurrentDesc: '本機客戶端目前正在使用的遙測設備識別碼。',
+        fpBoundTitle: '帳號綁定指紋',
+        fpBoundDesc: '切換至此帳號時會自動寫入並同步這組獨立設備指紋。',
+        fpHistoryTitle: '歷史指紋版本',
+        fpNoHistory: '尚無歷史指紋記錄。',
+        fpCurrentBadge: '目前綁定',
+        fpRestoreBtn: '恢復',
+        fpDeleteBtn: '刪除',
+        fpEmptyVal: '空',
+        fpLoading: '載入中…',
+        fpConfirmGenTitle: '確認綁定新獨立指紋？',
+        fpConfirmGenDesc: '將為此帳號綁定以下全新產生的隨機設備指紋。',
+        fpConfirmOrigTitle: '確認恢復原始基線指紋？',
+        fpConfirmOrigDesc: '將此帳號的綁定指紋重置為首次擷取的本機原始基線。',
+        fpCancel: '取消',
+        fpConfirm: '確認',
+        fpProcessing: '處理中…',
+        fpMsgGenerated: '已產生並綁定新的獨立設備指紋。',
+        fpMsgCaptured: '已擷取目前儲存指紋並綁定至帳號。',
+        fpMsgApplied: '已立即套用綁定指紋至客戶端儲存。',
+        fpMsgRestored: '已恢復選定的指紋版本。',
+        fpMsgDeleted: '已刪除歷史指紋版本。',
+        fpMsgFolderOpened: '已開啟指紋儲存目錄。',
+        fpMsgNoBaseline: '尚未找到原始基線指紋。'
       };
     }
     return {
@@ -282,7 +388,19 @@
       captureBtn: '捕获当前账号',
       oauthBtn: 'OAuth 添加',
       nativeAddBtn: '切无登录添加',
-      refreshAllBtn: '刷新全部额度',
+      emptyQuotaHint: '暂无额度快照。切换至此账号后会从本地同步。',
+      accountStatuses: {
+        verification_required: '需验证',
+        tos_violation: '服务条款限制',
+        region_unsupported: '地区受限',
+        auth_revoked: '需重新登录',
+        rate_limited: '限流冷却',
+        forbidden: '访问受限',
+        error: '额度读取失败'
+      },
+      verifyAccount: '去验证 ↗',
+      appealAccount: '去申诉 ↗',
+      verifyHint: '完成 Google 账号验证后，切换至此账号重新同步。',
       privacyMask: '隐私打码',
       privacyDesc: '在账号卡片与统计表中隐藏邮箱中间字符。',
       quotaPaused: '此额度窗口暂不生效',
@@ -342,7 +460,6 @@
       busyCapture: '正在捕获当前系统凭据…',
       busyOauth: '请在打开的浏览器中完成 Google 授权…',
       busyNativeAdd: '正在备份原账号并切换为无登录态…',
-      busyRefresh: '正在刷新账号额度…',
       busySwitch: '正在切换账号并同步凭据…',
       okCaptured: '已成功捕获账号',
       poolQuotaTitle: '额度与预测',
@@ -355,7 +472,46 @@
       paceSteady: '平稳 →',
       paceCool: '放缓 ↓',
       paceIdle: '低活跃',
-      showClaudeLbl: '显示 Claude / GPT 额度'
+      showClaudeLbl: '显示 Claude / GPT 额度',
+      fpBtn: '指纹',
+      fpTitle: '独立设备指纹',
+      fpBoundShort: '独立指纹',
+      fpUnboundShort: '切号时自动生成独立指纹',
+      fpAppliedTag: '已生效',
+      fpPendingTag: '切号生效',
+      fpEmptyTag: '未初始化',
+      fpUnboundTag: '未绑定',
+      fpOpsTitle: '指纹操作',
+      fpGenerateBtn: '生成并绑定',
+      fpCaptureBtn: '采集当前',
+      fpApplyBtn: '立即应用',
+      fpRestoreOrigBtn: '恢复原始基线',
+      fpOpenDirBtn: '打开目录',
+      fpCurrentTitle: '当前生效指纹 (storage.json)',
+      fpCurrentDesc: '本地客户端当前正在使用的遥测设备标识。',
+      fpBoundTitle: '账号绑定指纹',
+      fpBoundDesc: '切换至此账号时会自动写入并同步这组独立设备指纹。',
+      fpHistoryTitle: '历史指纹版本',
+      fpNoHistory: '暂无历史指纹记录。',
+      fpCurrentBadge: '当前绑定',
+      fpRestoreBtn: '恢复',
+      fpDeleteBtn: '删除',
+      fpEmptyVal: '空',
+      fpLoading: '正在加载…',
+      fpConfirmGenTitle: '确认绑定新独立指纹？',
+      fpConfirmGenDesc: '将为此账号绑定以下全新生成的随机设备指纹。',
+      fpConfirmOrigTitle: '确认恢复原始基线指纹？',
+      fpConfirmOrigDesc: '将此账号的绑定指纹重置为首次捕获的本机原始基线。',
+      fpCancel: '取消',
+      fpConfirm: '确认',
+      fpProcessing: '处理中…',
+      fpMsgGenerated: '已生成并绑定新的独立设备指纹。',
+      fpMsgCaptured: '已采集当前存储指纹并绑定至账号。',
+      fpMsgApplied: '已立即应用绑定指纹至客户端存储。',
+      fpMsgRestored: '已恢复选定的指纹版本。',
+      fpMsgDeleted: '已删除历史指纹版本。',
+      fpMsgFolderOpened: '已打开指纹存储目录。',
+      fpMsgNoBaseline: '尚未找到原始基线指纹。'
     };
   }
 
@@ -475,12 +631,13 @@
 
   const pendingAccountsReqs = new Map();
   const pendingAnalyticsReqs = new Map();
+  const pendingReqTimers = new Set();
 
   window.__ag_on_accounts_response = function (reqId, payload) {
-    const cb = pendingAccountsReqs.get(reqId);
-    if (cb) {
+    const entry = pendingAccountsReqs.get(reqId);
+    if (entry) {
       pendingAccountsReqs.delete(reqId);
-      cb(payload);
+      entry(payload);
     } else if (payload && payload.overview) {
       ui.overview = payload.overview;
       renderPane();
@@ -489,10 +646,10 @@
   };
 
   window.__ag_on_usage_analytics = function (reqId, payload) {
-    const cb = pendingAnalyticsReqs.get(reqId);
-    if (cb) {
+    const entry = pendingAnalyticsReqs.get(reqId);
+    if (entry) {
       pendingAnalyticsReqs.delete(reqId);
-      cb(payload);
+      entry(payload);
     } else if (payload && payload.ok) {
       ui.analytics = payload;
       if (ui.popoverOpen) renderUsagePopover();
@@ -507,17 +664,21 @@
       }
       const reqId = 'acc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
       const timer = setTimeout(() => {
+        pendingReqTimers.delete(timer);
         pendingAccountsReqs.delete(reqId);
         resolve({ ok: false, error: 'Request timed out' });
       }, 190000);
+      pendingReqTimers.add(timer);
       pendingAccountsReqs.set(reqId, (res) => {
         clearTimeout(timer);
+        pendingReqTimers.delete(timer);
         resolve(res || { ok: false });
       });
       try {
         window.__agAccountsAction(JSON.stringify({ reqId, action, ...params }));
       } catch (err) {
         clearTimeout(timer);
+        pendingReqTimers.delete(timer);
         pendingAccountsReqs.delete(reqId);
         resolve({ ok: false, error: String(err?.message || err) });
       }
@@ -532,17 +693,21 @@
       }
       const reqId = 'ana_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
       const timer = setTimeout(() => {
+        pendingReqTimers.delete(timer);
         pendingAnalyticsReqs.delete(reqId);
         resolve({ ok: false, error: 'Request timed out' });
       }, 20000);
+      pendingReqTimers.add(timer);
       pendingAnalyticsReqs.set(reqId, (res) => {
         clearTimeout(timer);
+        pendingReqTimers.delete(timer);
         resolve(res || { ok: false });
       });
       try {
         window.__agUsageAnalytics(JSON.stringify({ reqId, ...params }));
       } catch (err) {
         clearTimeout(timer);
+        pendingReqTimers.delete(timer);
         pendingAnalyticsReqs.delete(reqId);
         resolve({ ok: false, error: String(err?.message || err) });
       }
@@ -1514,11 +1679,7 @@
             const emptyQuotaHint =
               !visibleGroups.length && !a.quotaError
                 ? '<div class="ag-s-row-desc" style="margin-top:6px;opacity:0.75">' +
-                  esc(
-                    getLoc() === 'en'
-                      ? 'No quota snapshot yet — click "Refresh All" to sync.'
-                      : '暂无额度快照，请点击「刷新全部额度」同步。'
-                  ) +
+                  esc(s.emptyQuotaHint) +
                   '</div>'
                 : '';
             const qHtml = visibleGroups.length
@@ -1544,10 +1705,29 @@
               : emptyQuotaHint;
 
             const syncHint = visibleGroups.length ? fmtQuotaSyncHint(a) : '';
+            const statusLabel = Object.hasOwn(s.accountStatuses, a.accountStatus) ? s.accountStatuses[a.accountStatus] : '';
+            const recoveryButtons = [[a.validationUrl, s.verifyAccount], [a.appealUrl, s.appealAccount]]
+              .filter(([url]) => Boolean(url))
+              .map(([url, label]) => '<button type="button" class="ag-s-hdr-link" data-acc-act="open_url" data-acc-url="' + esc(url) + '"' + (busy ? ' disabled' : '') + '>' + esc(label) + '</button>')
+              .join('');
+            const verifyHint = a.accountStatus === 'verification_required' && !a.validationUrl ? s.verifyHint : '';
             const slot1Html = !a.isActive
               ? '<button type="button" class="ag-s-hdr-link is-primary" data-acc-act="switch" data-acc-id="' + esc(a.id) + '"' + (busy ? ' disabled' : '') + '>' + esc(s.switchBtn) + '</button>'
               : '<span class="ag-acc-slot-active">' + esc(s.activeBadge) + '</span>';
             const displayEmail = maskEmail(a.email, masked);
+            const fp = a.deviceProfile || null;
+            const fpTip = fp
+              ? `machineId: ${fp.machineId}\nmacMachineId: ${fp.macMachineId}\ndevDeviceId: ${fp.devDeviceId}\nsqmId: ${fp.sqmId}`
+              : s.fpUnboundShort;
+            const fpShortId = fp?.devDeviceId ? String(fp.devDeviceId).slice(0, 8) : '';
+            const fpMetaHtml = fp
+              ? '<div class="ag-acc-fp-meta" title="' + esc(fpTip) + '">' +
+                '<span class="ag-acc-fp-label">' + esc(s.fpBoundShort) + ' · <code>' + esc(fpShortId) + '</code></span>' +
+                '<span class="ag-acc-fp-badge' + (a.deviceProfileApplied ? ' is-applied' : '') + '">' +
+                esc(a.deviceProfileApplied ? s.fpAppliedTag : s.fpPendingTag) +
+                '</span></div>'
+              : '<div class="ag-acc-fp-meta is-unbound" title="' + esc(fpTip) + '">' +
+                '<span class="ag-acc-fp-label">' + esc(s.fpUnboundShort) + '</span></div>';
 
             return (
               '<div class="ag-acc-card' + (a.isActive ? ' is-active' : '') + '">' +
@@ -1556,14 +1736,19 @@
               '<div class="ag-acc-ident">' +
               '<span class="ag-acc-email" title="' + esc(displayEmail) + '">' + esc(displayEmail) + '</span>' +
               (a.planName ? '<span class="ag-acc-pill">' + esc(a.planName) + '</span>' : '') +
+              (statusLabel ? '<span class="ag-acc-pill">' + esc(statusLabel) + '</span>' : '') +
               '</div>' +
               '<div class="ag-acc-actions-grid">' +
               slot1Html +
+              '<button type="button" class="ag-s-hdr-link" data-acc-act="device_fp" data-acc-id="' + esc(a.id) + '" title="' + esc(s.fpTitle) + '"' + (busy ? ' disabled' : '') + '>' + esc(s.fpBtn) + '</button>' +
               '<button type="button" class="ag-s-hdr-link is-danger" data-acc-act="remove" data-acc-id="' + esc(a.id) + '">' + esc(s.removeBtn) + '</button>' +
               '</div>' +
               '</div>' +
               (syncHint ? '<div class="ag-acc-meta">' + esc(syncHint) + '</div>' : '') +
-              (a.quotaError ? '<div class="ag-acc-meta is-error">' + esc(a.quotaError) + '</div>' : '') +
+              fpMetaHtml +
+              (a.quotaError && a.accountStatus !== 'healthy' ? '<div class="ag-acc-meta is-error">' + esc(a.quotaError) + '</div>' : '') +
+              (verifyHint ? '<div class="ag-acc-meta">' + esc(verifyHint) + '</div>' : '') +
+              (recoveryButtons ? '<div class="ag-acc-meta">' + recoveryButtons + '</div>' : '') +
               qHtml +
               '</div>'
             );
@@ -1586,7 +1771,6 @@
       '<button type="button" class="ag-s-hdr-link is-primary" data-acc-act="capture"' + (busy ? ' disabled' : '') + '>' + esc(s.captureBtn) + '</button>' +
       '<button type="button" class="ag-s-hdr-link" data-acc-act="oauth_add"' + (busy ? ' disabled' : '') + '>' + esc(s.oauthBtn) + '</button>' +
       '<button type="button" class="ag-s-hdr-link" data-acc-act="native_add"' + (busy ? ' disabled' : '') + '>' + esc(s.nativeAddBtn) + '</button>' +
-      '<button type="button" class="ag-s-hdr-link" data-acc-act="refresh_all"' + (busy || ui.syncingQuota ? ' disabled' : '') + '>' + esc(ui.busyAction === 'refresh_all' || ui.syncingQuota ? (getLoc() === 'en' ? 'Syncing…' : '同步中…') : s.refreshAllBtn) + '</button>' +
       '</div></div>' +
       filterRowHtml +
       accountsBodyHtml +
@@ -1616,7 +1800,6 @@
     return JSON.stringify([
       getLoc(),
       ui.busyAction,
-      ui.syncingQuota,
       ui.loadingAccounts,
       isShowClaudeQuotaEnabled(),
       ui.banner?.text || '',
@@ -1635,9 +1818,20 @@
               return [w5, w7].map((win) => [win?.remainingPct, Math.floor((win?.resetInSec || 0) / 60), win?.disabled, win?.disabledReason].join(':')).join('/');
             })
             .join('|');
-          return `${a.id}:${a.credHash}:${a.updatedAt}:${a.lastQuota?.fetchedAt || 0}:${a.quotaError || ''}:${qSig}`;
+          return [
+            a.id,
+            a.credHash,
+            a.updatedAt,
+            a.lastQuota?.fetchedAt,
+            a.quotaError,
+            a.accountStatus,
+            a.validationUrl,
+            a.appealUrl,
+            a.deviceProfile?.devDeviceId || '',
+            Boolean(a.deviceProfileApplied),
+            qSig
+          ];
         })
-        .join(',')
     ]);
   }
 
@@ -1662,6 +1856,380 @@
     if (scrollHost && prevScrollTop > 0) {
       scrollHost.scrollTop = prevScrollTop;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2.5 Device Fingerprint Management Modal (#ag-device-modal)
+  // ---------------------------------------------------------------------------
+  let boundDeviceModal = null;
+
+  function renderProfileFieldsHtml(profile, emptyText) {
+    if (!profile) {
+      return '<div class="ag-fp-empty">' + esc(emptyText) + '</div>';
+    }
+    return (
+      '<div class="ag-fp-kv-list">' +
+      '<div class="ag-fp-kv"><span>machineId</span><code>' + esc(profile.machineId || '') + '</code></div>' +
+      '<div class="ag-fp-kv"><span>macMachineId</span><code>' + esc(profile.macMachineId || '') + '</code></div>' +
+      '<div class="ag-fp-kv"><span>devDeviceId</span><code>' + esc(profile.devDeviceId || '') + '</code></div>' +
+      '<div class="ag-fp-kv"><span>sqmId</span><code>' + esc(profile.sqmId || '') + '</code></div>' +
+      '</div>'
+    );
+  }
+
+  function fmtFpTime(ts) {
+    const ms = Number(ts || 0);
+    if (!ms || !Number.isFinite(ms)) return '';
+    const d = new Date(ms < 1e12 ? ms * 1000 : ms);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  }
+
+  function closeDeviceModal() {
+    ui.deviceModalOpen = false;
+    ui.deviceConfirm = null;
+    ui.deviceBusy = '';
+    const modal = document.getElementById('ag-device-modal');
+    if (modal) {
+      modal.removeAttribute('data-visible');
+      modal.innerHTML = '';
+    }
+  }
+
+  async function refreshDeviceModalData(accountId = ui.deviceAccountId) {
+    if (!accountId) return;
+    ui.deviceLoading = true;
+    renderDeviceModal();
+    const res = await callAccounts('get_device_profiles', { accountId });
+    ui.deviceLoading = false;
+    if (res && res.ok) {
+      ui.deviceData = res;
+      if (res.email) ui.deviceAccountEmail = res.email;
+    } else if (res && res.error) {
+      ui.deviceMessage = { error: true, text: res.error };
+    }
+    renderDeviceModal();
+  }
+
+  async function openDeviceModal(accountId) {
+    const acct = (ui.overview?.accounts || []).find((a) => a.id === accountId) || null;
+    ui.deviceModalOpen = true;
+    ui.deviceAccountId = accountId;
+    ui.deviceAccountEmail = acct?.email || '';
+    ui.deviceData = null;
+    ui.deviceMessage = null;
+    ui.deviceConfirm = null;
+    ui.deviceBusy = '';
+    renderDeviceModal();
+    await refreshDeviceModalData(accountId);
+  }
+
+  function ensureDeviceModalEl() {
+    let modal = document.getElementById('ag-device-modal');
+    if (!modal && document.body) {
+      modal = document.createElement('div');
+      modal.id = 'ag-device-modal';
+      modal.className = 'browser-hole-opaque';
+      document.body.appendChild(modal);
+    }
+    if (modal && modal !== boundDeviceModal) {
+      boundDeviceModal = modal;
+      modal.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (ev.target === modal || ev.target?.closest?.('[data-fp-close="1"]')) {
+          if (!ui.deviceBusy) closeDeviceModal();
+          return;
+        }
+        const btn = ev.target?.closest?.('[data-fp-act]');
+        if (!btn || ui.deviceBusy) return;
+        const act = btn.getAttribute('data-fp-act');
+        const versionId = btn.getAttribute('data-fp-ver') || '';
+        const s = getStr();
+
+        if (act === 'cancel_confirm') {
+          ui.deviceConfirm = null;
+          renderDeviceModal();
+          return;
+        }
+        if (act === 'preview_generate') {
+          ui.deviceBusy = 'preview';
+          ui.deviceMessage = null;
+          renderDeviceModal();
+          const res = await callAccounts('preview_device_profile');
+          ui.deviceBusy = '';
+          if (res?.ok && res.profile) {
+            ui.deviceConfirm = { type: 'generate', profile: res.profile };
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to generate fingerprint' };
+          }
+          renderDeviceModal();
+          return;
+        }
+        if (act === 'confirm_generate') {
+          if (!ui.deviceConfirm?.profile) return;
+          ui.deviceBusy = 'bind';
+          renderDeviceModal();
+          const res = await callAccounts('bind_device_profile', {
+            accountId: ui.deviceAccountId,
+            mode: 'custom',
+            profile: ui.deviceConfirm.profile,
+            label: 'generated'
+          });
+          ui.deviceBusy = '';
+          ui.deviceConfirm = null;
+          if (res?.ok) {
+            if (res.overview) ui.overview = res.overview;
+            ui.deviceMessage = { error: false, text: s.fpMsgGenerated };
+            renderPane();
+            await refreshDeviceModalData(ui.deviceAccountId);
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to bind fingerprint' };
+            renderDeviceModal();
+          }
+          return;
+        }
+        if (act === 'capture') {
+          ui.deviceBusy = 'capture';
+          ui.deviceMessage = null;
+          renderDeviceModal();
+          const res = await callAccounts('bind_device_profile', {
+            accountId: ui.deviceAccountId,
+            mode: 'capture'
+          });
+          ui.deviceBusy = '';
+          if (res?.ok) {
+            if (res.overview) ui.overview = res.overview;
+            ui.deviceMessage = { error: false, text: s.fpMsgCaptured };
+            renderPane();
+            await refreshDeviceModalData(ui.deviceAccountId);
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to capture fingerprint' };
+            renderDeviceModal();
+          }
+          return;
+        }
+        if (act === 'apply') {
+          ui.deviceBusy = 'apply';
+          ui.deviceMessage = null;
+          renderDeviceModal();
+          const res = await callAccounts('apply_device_profile', { accountId: ui.deviceAccountId });
+          ui.deviceBusy = '';
+          if (res?.ok) {
+            if (res.overview) ui.overview = res.overview;
+            ui.deviceMessage = { error: false, text: s.fpMsgApplied };
+            renderPane();
+            await refreshDeviceModalData(ui.deviceAccountId);
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to apply fingerprint' };
+            renderDeviceModal();
+          }
+          return;
+        }
+        if (act === 'preview_restore_orig') {
+          const base = ui.deviceData?.baseline || null;
+          if (!base) {
+            ui.deviceMessage = { error: true, text: s.fpMsgNoBaseline };
+            renderDeviceModal();
+            return;
+          }
+          ui.deviceConfirm = { type: 'restoreOriginal', profile: base };
+          ui.deviceMessage = null;
+          renderDeviceModal();
+          return;
+        }
+        if (act === 'confirm_restore_orig') {
+          ui.deviceBusy = 'restore_orig';
+          renderDeviceModal();
+          const res = await callAccounts('restore_device_version', {
+            accountId: ui.deviceAccountId,
+            versionId: 'baseline'
+          });
+          ui.deviceBusy = '';
+          ui.deviceConfirm = null;
+          if (res?.ok) {
+            if (res.overview) ui.overview = res.overview;
+            ui.deviceMessage = { error: false, text: s.fpMsgRestored };
+            renderPane();
+            await refreshDeviceModalData(ui.deviceAccountId);
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to restore baseline' };
+            renderDeviceModal();
+          }
+          return;
+        }
+        if (act === 'restore_ver' && versionId) {
+          ui.deviceBusy = 'restore_' + versionId;
+          ui.deviceMessage = null;
+          renderDeviceModal();
+          const res = await callAccounts('restore_device_version', {
+            accountId: ui.deviceAccountId,
+            versionId
+          });
+          ui.deviceBusy = '';
+          if (res?.ok) {
+            if (res.overview) ui.overview = res.overview;
+            ui.deviceMessage = { error: false, text: s.fpMsgRestored };
+            renderPane();
+            await refreshDeviceModalData(ui.deviceAccountId);
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to restore version' };
+            renderDeviceModal();
+          }
+          return;
+        }
+        if (act === 'delete_ver' && versionId) {
+          ui.deviceBusy = 'delete_' + versionId;
+          ui.deviceMessage = null;
+          renderDeviceModal();
+          const res = await callAccounts('delete_device_version', {
+            accountId: ui.deviceAccountId,
+            versionId
+          });
+          ui.deviceBusy = '';
+          if (res?.ok) {
+            if (res.overview) ui.overview = res.overview;
+            ui.deviceMessage = { error: false, text: s.fpMsgDeleted };
+            renderPane();
+            await refreshDeviceModalData(ui.deviceAccountId);
+          } else {
+            ui.deviceMessage = { error: true, text: res?.error || 'Failed to delete version' };
+            renderDeviceModal();
+          }
+          return;
+        }
+        if (act === 'open_folder') {
+          ui.deviceBusy = 'open_folder';
+          renderDeviceModal();
+          const res = await callAccounts('open_device_folder');
+          ui.deviceBusy = '';
+          ui.deviceMessage = res?.ok
+            ? { error: false, text: s.fpMsgFolderOpened }
+            : { error: true, text: res?.error || 'Failed to open storage folder' };
+          renderDeviceModal();
+        }
+      });
+    }
+    return modal;
+  }
+
+  function renderDeviceModal() {
+    if (!ui.deviceModalOpen) return;
+    const modal = ensureDeviceModalEl();
+    if (!modal) return;
+    const s = getStr();
+    const masked = Boolean(ui.overview?.privacyMask);
+    const data = ui.deviceData || null;
+    const busy = Boolean(ui.deviceBusy);
+    const loading = Boolean(ui.deviceLoading);
+    const emailDisp = maskEmail(ui.deviceAccountEmail || data?.email || '', masked);
+    const history = Array.isArray(data?.history) ? data.history.slice().reverse() : [];
+
+    const historyHtml = loading
+      ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>'
+      : history.length
+      ? '<div class="ag-fp-hist-list">' +
+        history
+          .map((v) => {
+            const tsStr = fmtFpTime(v.createdAt);
+            return (
+              '<div class="ag-fp-hist-row' + (v.isCurrent ? ' is-current' : '') + '">' +
+              '<div class="ag-fp-hist-info">' +
+              '<div class="ag-fp-hist-head">' +
+              '<span class="ag-fp-hist-lbl">' + esc(v.label || v.id) + '</span>' +
+              (v.isCurrent ? '<span class="ag-acc-fp-badge is-applied">' + esc(s.fpCurrentBadge) + '</span>' : '') +
+              (tsStr ? '<span class="ag-fp-hist-ts">' + esc(tsStr) + '</span>' : '') +
+              '</div>' +
+              renderProfileFieldsHtml(v.profile, s.fpEmptyVal) +
+              '</div>' +
+              '<div class="ag-fp-hist-acts">' +
+              '<button type="button" class="ag-s-hdr-link" data-fp-act="restore_ver" data-fp-ver="' + esc(v.id) + '"' + (busy || v.isCurrent ? ' disabled' : '') + '>' + esc(s.fpRestoreBtn) + '</button>' +
+              (!v.isCurrent
+                ? '<button type="button" class="ag-s-hdr-link is-danger" data-fp-act="delete_ver" data-fp-ver="' + esc(v.id) + '"' + (busy ? ' disabled' : '') + '>' + esc(s.fpDeleteBtn) + '</button>'
+                : '') +
+              '</div>' +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '<div class="ag-fp-empty">' + esc(s.fpNoHistory) + '</div>';
+
+    const confirmHtml = ui.deviceConfirm
+      ? '<div class="ag-fp-confirm-overlay">' +
+        '<div class="ag-fp-confirm-box">' +
+        '<div class="ag-fp-confirm-title">' +
+        esc(ui.deviceConfirm.type === 'generate' ? s.fpConfirmGenTitle : s.fpConfirmOrigTitle) +
+        '</div>' +
+        '<div class="ag-fp-confirm-desc">' +
+        esc(ui.deviceConfirm.type === 'generate' ? s.fpConfirmGenDesc : s.fpConfirmOrigDesc) +
+        '</div>' +
+        '<div class="ag-fp-confirm-preview">' +
+        renderProfileFieldsHtml(ui.deviceConfirm.profile, s.fpEmptyVal) +
+        '</div>' +
+        '<div class="ag-fp-confirm-acts">' +
+        '<button type="button" class="ag-s-hdr-link" data-fp-act="cancel_confirm"' + (busy ? ' disabled' : '') + '>' + esc(s.fpCancel) + '</button>' +
+        '<button type="button" class="ag-s-hdr-link is-primary" data-fp-act="' +
+        (ui.deviceConfirm.type === 'generate' ? 'confirm_generate' : 'confirm_restore_orig') + '"' + (busy ? ' disabled' : '') + '>' +
+        esc(busy ? s.fpProcessing : s.fpConfirm) +
+        '</button>' +
+        '</div></div></div>'
+      : '';
+
+    const msgHtml = ui.deviceMessage
+      ? '<div class="ag-fp-msg' + (ui.deviceMessage.error ? ' is-error' : ' is-ok') + '">' + esc(ui.deviceMessage.text) + '</div>'
+      : '';
+
+    const canApply = Boolean(data?.boundProfile && !data?.isApplied);
+
+    modal.innerHTML =
+      '<div class="ag-fp-dialog" role="dialog" aria-modal="true">' +
+      '<div class="ag-fp-hdr">' +
+      '<div class="ag-fp-hdr-left">' +
+      '<span class="ag-fp-title">' + esc(s.fpTitle) + '</span>' +
+      (emailDisp ? '<span class="ag-acc-pill">' + esc(emailDisp) + '</span>' : '') +
+      '</div>' +
+      '<button type="button" class="ag-fp-close" data-fp-close="1" aria-label="Close">×</button>' +
+      '</div>' +
+      '<div class="ag-fp-body">' +
+      '<div class="ag-fp-ops">' +
+      '<span class="ag-s-section-title">' + esc(s.fpOpsTitle) + '</span>' +
+      '<div class="ag-s-hdr-links">' +
+      '<button type="button" class="ag-s-hdr-link is-primary" data-fp-act="preview_generate"' + (loading || busy ? ' disabled' : '') + '>' + esc(s.fpGenerateBtn) + '</button>' +
+      '<button type="button" class="ag-s-hdr-link" data-fp-act="capture"' + (loading || busy || !data?.currentStorage ? ' disabled' : '') + '>' + esc(s.fpCaptureBtn) + '</button>' +
+      '<button type="button" class="ag-s-hdr-link" data-fp-act="apply"' + (loading || busy || !canApply ? ' disabled' : '') + '>' + esc(s.fpApplyBtn) + '</button>' +
+      '<button type="button" class="ag-s-hdr-link is-danger" data-fp-act="preview_restore_orig"' + (loading || busy || !data?.baseline ? ' disabled' : '') + '>' + esc(s.fpRestoreOrigBtn) + '</button>' +
+      '<button type="button" class="ag-s-hdr-link" data-fp-act="open_folder"' + (busy ? ' disabled' : '') + '>' + esc(s.fpOpenDirBtn) + '</button>' +
+      '</div></div>' +
+      msgHtml +
+      '<div class="ag-fp-grid">' +
+      '<div class="ag-fp-card">' +
+      '<div class="ag-fp-card-hdr">' +
+      '<span class="ag-fp-card-title">' + esc(s.fpCurrentTitle) + '</span>' +
+      '<span class="ag-acc-fp-badge' + (data?.currentStorage ? ' is-applied' : '') + '">' + esc(data?.currentStorage ? s.fpAppliedTag : s.fpEmptyTag) + '</span>' +
+      '</div>' +
+      '<div class="ag-fp-card-desc">' + esc(s.fpCurrentDesc) + '</div>' +
+      (loading ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>' : renderProfileFieldsHtml(data?.currentStorage, s.fpEmptyVal)) +
+      '</div>' +
+      '<div class="ag-fp-card">' +
+      '<div class="ag-fp-card-hdr">' +
+      '<span class="ag-fp-card-title">' + esc(s.fpBoundTitle) + '</span>' +
+      '<span class="ag-acc-fp-badge' + (data?.isApplied ? ' is-applied' : '') + '">' +
+      esc(!data?.boundProfile ? s.fpUnboundTag : data.isApplied ? s.fpAppliedTag : s.fpPendingTag) +
+      '</span>' +
+      '</div>' +
+      '<div class="ag-fp-card-desc">' + esc(s.fpBoundDesc) + '</div>' +
+      (loading ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>' : renderProfileFieldsHtml(data?.boundProfile, s.fpEmptyVal)) +
+      '</div>' +
+      '</div>' +
+      '<div class="ag-fp-card">' +
+      '<div class="ag-fp-card-hdr"><span class="ag-fp-card-title">' + esc(s.fpHistoryTitle) + '</span></div>' +
+      historyHtml +
+      '</div>' +
+      '</div>' +
+      confirmHtml +
+      '</div>';
+
+    modal.setAttribute('data-visible', '1');
   }
 
   // ---------------------------------------------------------------------------
@@ -2279,24 +2847,6 @@
   // ---------------------------------------------------------------------------
   // 4. Settings Modal Synchronization & Account Actions
   // ---------------------------------------------------------------------------
-  function triggerAutoQuotaRefresh(minIntervalMs = 45000, accountId = 'active') {
-    if (ui.syncingQuota) return;
-    if (accountId === 'all') {
-      ui.syncingQuota = true;
-      renderPane();
-    }
-    void callAccounts('refresh_quota', { accountId, minIntervalMs }).then((res) => {
-      if (accountId === 'all') ui.syncingQuota = false;
-      if (res?.ok && res.overview) {
-        ui.overview = res.overview;
-        renderPane();
-        if (ui.popoverOpen) renderUsagePopover();
-      } else if (accountId === 'all') {
-        renderPane();
-      }
-    });
-  }
-
   function mountAccountsPane(force = false) {
     const pane = document.getElementById('ag-accounts-pane');
     if (!pane) return false;
@@ -2313,38 +2863,16 @@
   function onAccountsTabActive(active, opts = {}) {
     accountsTabActive = Boolean(active);
     window.__ag_accounts_tab_open = accountsTabActive;
-    if (acctAutoRefreshTimer) {
-      clearInterval(acctAutoRefreshTimer);
-      acctAutoRefreshTimer = null;
-    }
     if (accountsTabActive) {
       mountAccountsPane(Boolean(opts.forceMount));
-      void refreshOverview().then(() => {
+      void refreshOverview().then(async () => {
         if (!accountsTabActive || disposed) return;
-        const nowMs = Date.now();
-        const accts = Array.isArray(ui.overview?.accounts) ? ui.overview.accounts : [];
-        const hasMissingOrVeryStaleBg = accts.some((a) => {
-          if (a.disabled || a.id === ui.overview?.activeId) return false;
-          // Skip accounts whose remote quota is paused (403/TOS) or cooling down after a 429.
-          if (a.remoteBlocked || Number(a.remoteCooldownUntil || 0) > nowMs) return false;
-          const groups = Array.isArray(a.lastQuota?.groups) ? a.lastQuota.groups : [];
-          if (groups.length === 0) return true;
-          const fetched = Number(a.lastQuota?.fetchedAt || a.updatedAt || 0);
-          return !fetched || nowMs - fetched > 1_800_000;
-        });
-        triggerAutoQuotaRefresh(10_000, 'active');
-        if (hasMissingOrVeryStaleBg) {
-          triggerAutoQuotaRefresh(1_800_000, 'all');
-        }
+        const res = await callAccounts('refresh_quota', { accountId: 'active', minIntervalMs: 10_000 });
+        if (disposed || !res?.ok || !res.overview) return;
+        ui.overview = res.overview;
+        renderPane();
+        if (ui.popoverOpen) renderUsagePopover();
       });
-      acctAutoRefreshTimer = setInterval(() => {
-        if (!accountsTabActive || disposed) {
-          clearInterval(acctAutoRefreshTimer);
-          acctAutoRefreshTimer = null;
-          return;
-        }
-        triggerAutoQuotaRefresh(20_000, 'active');
-      }, 20_000);
     }
   }
   window.__ag_on_accounts_tab_active = onAccountsTabActive;
@@ -2386,6 +2914,10 @@
       if (!actBtn || ui.busyAction) return;
       const act = actBtn.getAttribute('data-acc-act');
       const id = actBtn.getAttribute('data-acc-id') || '';
+      if (act === 'device_fp' && id) {
+        void openDeviceModal(id);
+        return;
+      }
 
       const s = getStr();
       ui.busyAction = act;
@@ -2398,8 +2930,6 @@
           ? { error: false, text: s.busyNativeAdd }
           : act === 'switch'
           ? { error: false, text: s.busySwitch }
-          : act === 'refresh_all'
-          ? null
           : ui.banner;
       renderPane();
 
@@ -2408,7 +2938,7 @@
       if (act === 'capture') res = await callAccounts('capture_current');
       else if (act === 'oauth_add') res = await callAccounts('start_oauth_add');
       else if (act === 'native_add') res = await callAccounts('prepare_native_add', { relaunch: wantRelaunch });
-      else if (act === 'refresh_all') res = await callAccounts('refresh_quota', { accountId: 'all', force: true });
+      else if (act === 'open_url') res = await callAccounts('open_external_url', { url: actBtn.getAttribute('data-acc-url') });
       else if (act === 'switch') res = await callAccounts('switch_account', { accountId: id, relaunch: wantRelaunch });
       else if (act === 'remove') {
         res = await callAccounts('remove_account', { accountId: id });
@@ -2650,8 +3180,19 @@
     setPopoverOpen(false);
   }
   function onGlobalKeyDown(ev) {
-    if (ev.key === 'Escape' && ui.popoverOpen) {
-      setPopoverOpen(false);
+    if (ev.key === 'Escape') {
+      if (ui.deviceModalOpen) {
+        if (ui.deviceConfirm && !ui.deviceBusy) {
+          ui.deviceConfirm = null;
+          renderDeviceModal();
+        } else if (!ui.deviceBusy) {
+          closeDeviceModal();
+        }
+        return;
+      }
+      if (ui.popoverOpen) {
+        setPopoverOpen(false);
+      }
     }
   }
   if (typeof document.addEventListener === 'function') {
@@ -2663,7 +3204,7 @@
   function isOwnUiNode(target) {
     if (!target || typeof target.closest !== 'function') return false;
     return Boolean(
-      target.closest('#ag-accounts-pane, #ag-usage-popover, #ag-topbar-usage-btn, #ag-overview-sections')
+      target.closest('#ag-accounts-pane, #ag-usage-popover, #ag-topbar-usage-btn, #ag-overview-sections, #ag-device-modal')
     );
   }
 
@@ -2708,11 +3249,11 @@
 
   window.__ag_accounts_cleanup = () => {
     disposed = true;
+    for (const t of pendingReqTimers) clearTimeout(t);
+    pendingReqTimers.clear();
+    pendingAccountsReqs.clear();
+    pendingAnalyticsReqs.clear();
     if (syncTimer) clearTimeout(syncTimer);
-    if (acctAutoRefreshTimer) {
-      clearInterval(acctAutoRefreshTimer);
-      acctAutoRefreshTimer = null;
-    }
     stopPopoverPolling();
     if (liveQuotaTickTimer) {
       clearInterval(liveQuotaTickTimer);
@@ -2733,6 +3274,7 @@
     document.getElementById('ag-topbar-usage-btn')?.remove();
     document.getElementById('ag-usage-aux-resizer')?.remove();
     document.getElementById('ag-usage-popover')?.remove();
+    document.getElementById('ag-device-modal')?.remove();
     document.getElementById('ag-overview-sections')?.remove();
     document.getElementById('ag-overview-quota-card')?.remove();
   };

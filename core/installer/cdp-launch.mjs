@@ -15,6 +15,7 @@ import {
   stripUtf8Bom
 } from '../shared.mjs';
 import { validateRelaunchJob } from './relaunch-worker.mjs';
+import { applyDeviceProfileToHost, normalizeDeviceProfile } from '../daemon/device-profile.mjs';
 
 export const CDP_RELAUNCH_GUARD_FILE = path.join(os.tmpdir(), 'ag-codex-cdp-relaunch-guard.json');
 const MAC_LAUNCHER_BUNDLE_PREFIX = 'com.antigravity.codex-theme.launcher';
@@ -32,7 +33,7 @@ function readPackageVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.4';
+  return '1.5.5';
 }
 
 export function readHostVersionAndProcesses(channel = 'auto') {
@@ -532,6 +533,7 @@ export function scheduleWindowsDetachedRelaunch({
   targetExe,
   onboardingSync = null,
   vaultVerify = null,
+  deviceProfile = null,
   dataDir = ''
 } = {}) {
   if (process.platform !== 'win32' || !targetExe) {
@@ -561,6 +563,7 @@ export function scheduleWindowsDetachedRelaunch({
         }
       : null;
 
+  const safeDeviceProfile = normalizeDeviceProfile(deviceProfile);
   const jobPath = path.join(workDir, `relaunch-job-${Date.now()}-${process.pid}.json`);
   const logPath = path.join(workDir, 'relaunch-antigravity.log');
   const job = {
@@ -569,6 +572,7 @@ export function scheduleWindowsDetachedRelaunch({
     targetExe,
     onboardingSync: onboardingSync || null,
     vaultVerify: safeVaultVerify,
+    deviceProfile: safeDeviceProfile || null,
     logPath
   };
 
@@ -601,6 +605,7 @@ export async function relaunchAntigravityWithCdp({
   targetDir,
   onboardingSync = null,
   vaultVerify = null,
+  deviceProfile = null,
   detachedRelaunch = false,
   detectEnvironment,
   inspectLiveWindow
@@ -685,6 +690,7 @@ export async function relaunchAntigravityWithCdp({
       targetExe: launchTarget.exePath,
       onboardingSync,
       vaultVerify,
+      deviceProfile,
       dataDir: path.join(os.tmpdir(), 'ag-codex-relaunch')
     });
     return {
@@ -725,6 +731,13 @@ export async function relaunchAntigravityWithCdp({
 
   // Wait briefly for Electron SingletonLock release before launching with --remote-debugging-port=0
   sleepSync(250);
+
+  const safeDeviceProfile = normalizeDeviceProfile(deviceProfile);
+  if (safeDeviceProfile) {
+    try {
+      applyDeviceProfileToHost(safeDeviceProfile, { channel: launchTarget?.channel || channel });
+    } catch {}
+  }
 
   if (process.platform === 'darwin' && launchTarget.appPath) {
     spawnSync('/usr/bin/open', ['-a', launchTarget.appPath, '--args', '--remote-debugging-port=0'], {

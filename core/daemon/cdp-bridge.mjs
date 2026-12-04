@@ -1806,27 +1806,6 @@ export function createCdpManager({
       }
       const shouldHeartbeatCheck = bundleChanged || syncTickCount % 6 === 1;
       const shouldBroadcastQuota = syncTickCount % 4 === 1;
-      const shouldBackgroundRefreshAccounts = syncTickCount % 20 === 5;
-      if (shouldBackgroundRefreshAccounts && accountsManager && typeof accountsManager.refreshQuota === 'function') {
-        void accountsManager
-          .refreshQuota('active', { minIntervalMs: 30_000 })
-          .then((res) => {
-            if (!res?.ok || res.throttled || !res.overview) return;
-            const ovJson = JSON.stringify({ ok: true, overview: res.overview })
-              .replace(/\u2028/g, '\\u2028')
-              .replace(/\u2029/g, '\\u2029');
-            for (const entry of attachedTargets.values()) {
-              if (!entry.hostConfirmed || entry.isSwarmIframe || entry.ws?.readyState !== WebSocket.OPEN) continue;
-              entry
-                .send('Runtime.evaluate', {
-                  expression: `if (typeof window.__ag_on_accounts_response === 'function') { window.__ag_on_accounts_response('', ${ovJson}); }`,
-                  returnByValue: false
-                })
-                .catch(() => {});
-            }
-          })
-          .catch(() => {});
-      }
       if (shouldBroadcastQuota && lsClient && typeof lsClient.getQuotaStatus === 'function') {
         void lsClient
           .getQuotaStatus({ force: true })

@@ -9,6 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCleanLaunchEnv, isPidAlive, sleepSync, stripUtf8Bom } from '../shared.mjs';
 import { createCredentialVault } from '../daemon/credential-vault.mjs';
+import { applyDeviceProfileToHost, normalizeDeviceProfile } from '../daemon/device-profile.mjs';
 
 export { buildCleanLaunchEnv };
 
@@ -258,6 +259,19 @@ export function runWindowsRelaunchJob(job) {
   if (job.onboardingSync) {
     const obRes = syncOnboardingStorageFile(job.onboardingSync, appStoragePath);
     appendWorkerLog(logPath, `onboarding sync: ${JSON.stringify(obRes)}`);
+  }
+
+  const deviceProfile = normalizeDeviceProfile(job.deviceProfile);
+  if (deviceProfile) {
+    try {
+      const devRes = applyDeviceProfileToHost(deviceProfile, { channel });
+      appendWorkerLog(
+        logPath,
+        `device profile sync: ok=${Boolean(devRes?.ok)} written=${Array.isArray(devRes?.written) ? devRes.written.length : 0}`
+      );
+    } catch (err) {
+      appendWorkerLog(logPath, `device profile sync error: ${err?.message || err}`);
+    }
   }
 
   // 4. Spawn fresh Antigravity instance with clean env and --remote-debugging-port=0

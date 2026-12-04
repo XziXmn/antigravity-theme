@@ -8,10 +8,24 @@ import { normalizeCredEmail, syncDesktopAndCliCredentials, clearDesktopOAuthStat
 import {
   parseOAuthTokenPayload,
   startLoopbackOAuthFlow,
-  fetchAccountCloudCodeQuota
-} from './account-oauth.mjs';
+  fetchAccountCloudCodeQuota,
+  classifyCloudCodeError,
+  isTrustedGoogleSupportUrl} from './account-oauth.mjs';
 import { preserveUnexpiredQuotaWindows } from './ls-client.mjs';
 import { syncOnboardingStorageFile } from '../installer/relaunch-worker.mjs';
+import {
+  generateDeviceProfile,
+  normalizeDeviceProfile,
+  profilesEqual,
+  resolveStoragePath,
+  readDeviceProfile,
+  applyDeviceProfileToHost,
+  loadGlobalOriginalProfile,
+  saveGlobalOriginalProfile,
+  sanitizeDeviceHistory
+} from './device-profile.mjs';
+
+const MAX_DEVICE_HISTORY = 20;
 
 const MAX_TIMELINE_ENTRIES = 512;
 const MAX_QUOTA_SAMPLES = 4000;
@@ -23,8 +37,25 @@ const PENDING_SWITCH_TTL_MS = 5 * 60 * 1000;
 const REMOTE_RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 /** Cool-down after a generic (network / 5xx) remote quota failure. */
 const REMOTE_ERROR_COOLDOWN_MS = 10 * 60 * 1000;
-/** Jittered gap between two background accounts that both hit the network. */
-const DEFAULT_REMOTE_SERIAL_GAP_MS = 1200;
+
+const BLOCKED_ACCOUNT_STATUSES = new Set(['verification_required', 'tos_violation', 'forbidden', 'auth_revoked']);
+const ACCOUNT_STATUSES = new Set([...BLOCKED_ACCOUNT_STATUSES, 'region_unsupported', 'rate_limited', 'error']);
+
+export function deriveAccountStatus(acct, nowMs = Date.now()) {
+  const coolingDown = Number(acct.remoteCooldownUntil || 0) > nowMs;
+  if (acct.accountStatus === 'rate_limited') return coolingDown ? 'rate_limited' : 'healthy';
+  if (ACCOUNT_STATUSES.has(acct.accountStatus)) return acct.accountStatus;
+  const blockedReason = acct.remoteBlockedReason;
+  if (BLOCKED_ACCOUNT_STATUSES.has(blockedReason) && blockedReason !== 'forbidden') return blockedReason;
+  const { accountStatus } = classifyCloudCodeError({ error: acct.quotaError });
+  if (accountStatus !== 'error') return accountStatus;
+  if (acct.remoteBlocked) return 'forbidden';
+  return coolingDown ? 'rate_limited' : 'healthy';
+}
+
+function isLiveHealthyQuota(quota) {
+  return Boolean(quota?.ok && !quota.staleFallback && Array.isArray(quota.groups) && quota.groups.length > 0);
+}
 
 function sanitizePendingSwitch(raw, nowMs = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
@@ -114,11 +145,11 @@ export function createAccountsManager({
   onBeforeCredentialSwitch = null,
   onActiveAccountChanged = null,
   openExternalUrl = null,
+  openDeviceFolder = null,
+  deviceStorageOpts = null,
   nowFn = () => Date.now(),
   fetchImpl = globalThis.fetch,
   oauthPairs = null,
-  remoteSerialGapMs = DEFAULT_REMOTE_SERIAL_GAP_MS,
-  sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   log = () => {}
 } = {}) {
   const accountsPath = path.join(userDir, 'accounts.json');
@@ -141,9 +172,112 @@ export function createAccountsManager({
     } catch {}
   }
 
+  function getDeviceStorageOpts() {
+    const raw = typeof deviceStorageOpts === 'function' ? deviceStorageOpts() : deviceStorageOpts;
+    if (raw && typeof raw === 'object') {
+      return { ...raw, getDatabaseSync };
+    }
+    if (process.env.NODE_TEST_CONTEXT) {
+      return {
+        storagePath: path.join(userDir, '.test-host-storage', 'storage.json'),
+        getDatabaseSync
+      };
+    }
+    return { channel: 'auto', getDatabaseSync };
+  }
+
+  function readHostDeviceState() {
+    const opts = getDeviceStorageOpts();
+    const storagePath = resolveStoragePath(opts);
+    const currentStorage = storagePath ? readDeviceProfile(storagePath) : null;
+    return { storagePath, currentStorage, opts };
+  }
+
+  function ensureGlobalDeviceBaseline(fallbackProfile = null) {
+    const existing = loadGlobalOriginalProfile(userDir);
+    if (existing) return existing;
+    const { currentStorage } = readHostDeviceState();
+    const candidate = currentStorage || normalizeDeviceProfile(fallbackProfile);
+    if (candidate) {
+      saveGlobalOriginalProfile(userDir, candidate);
+      return loadGlobalOriginalProfile(userDir) || candidate;
+    }
+    return null;
+  }
+
+  function applyDeviceProfileRecord(acct, profile, { label = 'generated', addToHistory = true } = {}) {
+    const norm = normalizeDeviceProfile(profile);
+    if (!norm) throw new Error('Invalid device profile');
+    acct.deviceProfile = norm;
+    const history = sanitizeDeviceHistory(acct.deviceHistory);
+    if (addToHistory) {
+      for (const h of history) h.isCurrent = false;
+      history.push({
+        id: crypto.randomUUID(),
+        createdAt: nowFn(),
+        label: String(label || 'generated').trim().slice(0, 60) || 'generated',
+        profile: norm,
+        isCurrent: true
+      });
+      while (history.length > MAX_DEVICE_HISTORY) {
+        const removableIdx = history.findIndex((h) => !h.isCurrent);
+        if (removableIdx === -1) break;
+        history.splice(removableIdx, 1);
+      }
+    }
+    acct.deviceHistory = history;
+    acct.updatedAt = nowFn();
+    return norm;
+  }
+
+  function ensureAccountDeviceProfile(store, acct, { preferCaptureIfUnique = false } = {}) {
+    const existing = normalizeDeviceProfile(acct.deviceProfile);
+    if (existing) {
+      acct.deviceProfile = existing;
+      if (!Array.isArray(acct.deviceHistory)) acct.deviceHistory = [];
+      return { profile: existing, created: false, source: 'existing' };
+    }
+    const { currentStorage } = readHostDeviceState();
+    if (currentStorage) {
+      ensureGlobalDeviceBaseline(currentStorage);
+    }
+    if (preferCaptureIfUnique && currentStorage) {
+      const takenByOther = store.accounts.some(
+        (other) => other.id !== acct.id && profilesEqual(other.deviceProfile, currentStorage)
+      );
+      if (!takenByOther) {
+        const bound = applyDeviceProfileRecord(acct, currentStorage, { label: 'captured', addToHistory: true });
+        return { profile: bound, created: true, source: 'captured' };
+      }
+    }
+    const generated = generateDeviceProfile();
+    ensureGlobalDeviceBaseline(generated);
+    const bound = applyDeviceProfileRecord(acct, generated, { label: 'auto_generated', addToHistory: true });
+    return { profile: bound, created: true, source: 'auto_generated' };
+  }
+
+  function writeProfileToHostSafe(profile, { backup = false } = {}) {
+    const norm = normalizeDeviceProfile(profile);
+    if (!norm) return { ok: false, error: 'Invalid device profile' };
+    const { opts } = readHostDeviceState();
+    const res = applyDeviceProfileToHost(norm, { ...opts, backup });
+    if (!res.ok) {
+      log(`[Device] Failed to apply device profile: ${res.error || 'unknown'}`);
+    }
+    return res;
+  }
+
   function loadStore() {
     const raw = readJsonSafe(accountsPath, {});
-    const accounts = Array.isArray(raw.accounts) ? raw.accounts.filter((a) => a && typeof a.id === 'string') : [];
+    const accounts = Array.isArray(raw.accounts)
+      ? raw.accounts
+          .filter((a) => a && typeof a.id === 'string')
+          .map((a) => ({
+            ...a,
+            deviceProfile: normalizeDeviceProfile(a.deviceProfile),
+            deviceHistory: sanitizeDeviceHistory(a.deviceHistory)
+          }))
+      : [];
     return {
       schemaVersion: 1,
       activeId: typeof raw.activeId === 'string' ? raw.activeId : '',
@@ -317,7 +451,7 @@ export function createAccountsManager({
           if (q && q.ok && (!qEmail || qEmail === liveEmail)) {
             acct.lastQuota = preserveUnexpiredQuotaWindows(q, acct.lastQuota, nowFn());
             acct.quotaSource = 'local-ls';
-            acct.quotaError = '';
+            if (isLiveHealthyQuota(q)) clearRemoteHalt(acct);
             acct.onboardingAccepted = true;
             if (q.planName) acct.planName = q.planName;
             recordQuotaSamples(liveEmail, q);
@@ -349,6 +483,8 @@ export function createAccountsManager({
     const cap = vault ? vault.getCapability() : { supported: false, backend: 'none', reason: 'vault unavailable' };
     const activeCred = cap.supported ? vault.readActiveInfo() : { exists: false, email: '', hash: '' };
     const pendingSwitch = sanitizePendingSwitch(store.pendingSwitch, now);
+    const { storagePath: deviceStoragePath, currentStorage: currentDeviceProfile } = readHostDeviceState();
+    const deviceBaseline = loadGlobalOriginalProfile(userDir);
     const normLive = normalizeCredEmail(liveEmail);
     const activeByLive = normLive
       ? store.accounts.find((a) => normalizeCredEmail(a.email) === normLive)
@@ -370,10 +506,19 @@ export function createAccountsManager({
         a.lastQuota = rec.quota;
         storeMutated = true;
       }
+      const boundProfile = normalizeDeviceProfile(a.deviceProfile);
+      const historyCount = Array.isArray(a.deviceHistory) ? a.deviceHistory.length : 0;
       return {
         ...a,
+        deviceProfile: boundProfile,
+        hasDeviceProfile: Boolean(boundProfile),
+        deviceProfileApplied: Boolean(boundProfile && currentDeviceProfile && profilesEqual(boundProfile, currentDeviceProfile)),
+        deviceHistoryCount: historyCount,
         lastQuota: rec ? rec.quota : null,
-        // Surface the breaker state so the dashboard can skip paused accounts when scheduling refresh.
+        accountStatus: deriveAccountStatus(a, now),
+        errorReason: a.errorReason || '',
+        validationUrl: isTrustedGoogleSupportUrl(a.validationUrl) ? a.validationUrl : '',
+        appealUrl: isTrustedGoogleSupportUrl(a.appealUrl) ? a.appealUrl : '',
         remoteBlocked: Boolean(a.remoteBlocked),
         remoteBlockedReason: a.remoteBlockedReason || '',
         remoteCooldownUntil: Number(a.remoteCooldownUntil || 0),
@@ -397,6 +542,9 @@ export function createAccountsManager({
       vaultCapability: cap,
       oauthInProgress,
       lastAutoSwitchNotice,
+      currentDeviceProfile,
+      deviceStoragePath: deviceStoragePath || '',
+      hasDeviceBaseline: Boolean(deviceBaseline),
       accounts
     };
   }
@@ -428,6 +576,8 @@ export function createAccountsManager({
     if (lsClient && typeof lsClient.getQuotaStatus === 'function') {
       quota = await lsClient.getQuotaStatus({ force: false }).catch(() => null);
     }
+    const quotaEmail = normalizeCredEmail(quota?.accountEmail);
+    if (!quota?.ok || (quotaEmail && quotaEmail !== email)) quota = null;
     const acct = upsertAccountRecord(store, {
       email,
       alias,
@@ -437,6 +587,14 @@ export function createAccountsManager({
       quota: quota && quota.ok ? quota : null,
       quotaSource: quota && quota.ok ? 'local-ls' : ''
     });
+    if (isLiveHealthyQuota(quota)) clearRemoteHalt(acct);
+    const ensured = ensureAccountDeviceProfile(store, acct, { preferCaptureIfUnique: true });
+    if (ensured.created && ensured.source === 'auto_generated') {
+      const { currentStorage } = readHostDeviceState();
+      if (!currentStorage) {
+        writeProfileToHostSafe(ensured.profile);
+      }
+    }
     store.activeId = acct.id;
     store.pendingNativeLogin = false;
     saveStore(store);
@@ -449,12 +607,17 @@ export function createAccountsManager({
     acct.remoteBlocked = false;
     acct.remoteBlockedReason = '';
     acct.remoteCooldownUntil = 0;
+    acct.accountStatus = 'healthy';
+    acct.errorReason = '';
+    acct.validationUrl = '';
+    acct.appealUrl = '';
+    acct.quotaError = '';
   }
 
   async function refreshOneAccountQuota(
     store,
     acct,
-    { activeEmail = '', allowRemote = true, remoteMinIntervalMs = 0, force = false, isSingleExplicit = false } = {}
+    { activeEmail = '', allowRemote = false, force = false } = {}
   ) {
     const norm = normalizeCredEmail(acct.email);
     const pending = sanitizePendingSwitch(store.pendingSwitch, nowFn());
@@ -464,24 +627,20 @@ export function createAccountsManager({
       ? norm === activeEmail
       : acct.id === store.activeId;
     if (isCurrent && lsClient && typeof lsClient.getQuotaStatus === 'function') {
-      const q = await lsClient.getQuotaStatus({ force: true }).catch(() => null);
+      const q = await lsClient.getQuotaStatus({ force }).catch(() => null);
       const qEmail = normalizeCredEmail(q?.accountEmail || '');
       if (q && q.ok && (!qEmail || !norm || qEmail === norm)) {
         acct.lastQuota = preserveUnexpiredQuotaWindows(q, acct.lastQuota, nowFn());
         if (q.planName) acct.planName = q.planName;
         acct.quotaSource = 'local-ls';
-        acct.quotaError = '';
         acct.updatedAt = nowFn();
-        // A healthy local read proves the account is usable again: lift any remote breaker.
-        clearRemoteHalt(acct);
+        if (isLiveHealthyQuota(q)) clearRemoteHalt(acct);
         recordQuotaSamples(norm, q);
         return { ok: true, id: acct.id, source: 'local-ls' };
       }
     }
 
-    // Hard circuit breaker: a 403/TOS-restricted account only retries when the user explicitly asks
-    // for that single account, otherwise every dashboard refresh would hammer the control plane.
-    if (!isCurrent && acct.remoteBlocked && !(force && isSingleExplicit)) {
+    if (!isCurrent && acct.remoteBlocked && !allowRemote) {
       const haltedRec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
       acct.lastQuota = haltedRec ? haltedRec.quota : null;
       acct.quotaSource = 'cached';
@@ -496,23 +655,14 @@ export function createAccountsManager({
     }
 
     // Soft cool-down: after a 429 or a transient failure, skip the network until the window lapses.
-    if (!isCurrent && !force && Number(acct.remoteCooldownUntil || 0) > nowFn()) {
+    if (!isCurrent && Number(acct.remoteCooldownUntil || 0) > nowFn()) {
       const cooledRec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
       acct.lastQuota = cooledRec ? cooledRec.quota : null;
       acct.quotaSource = 'cached';
       return { ok: true, id: acct.id, source: 'cached', offline: true, cooldown: true, remoteAttempted: false };
     }
 
-    const withinRemoteCooldown =
-      !isCurrent &&
-      !force &&
-      remoteMinIntervalMs > 0 &&
-      acct.updatedAt > 0 &&
-      Array.isArray(acct.lastQuota?.groups) &&
-      acct.lastQuota.groups.length > 0 &&
-      nowFn() - acct.updatedAt < remoteMinIntervalMs;
-
-    if (allowRemote && !withinRemoteCooldown && vault && typeof vault.readSavedRaw === 'function') {
+    if (!pending && !isCurrent && allowRemote && vault && typeof vault.readSavedRaw === 'function') {
       const saved = vault.readSavedRaw(acct.id);
       if (saved?.exists && saved.raw) {
         const parsed = parseOAuthTokenPayload(saved.raw);
@@ -529,7 +679,6 @@ export function createAccountsManager({
             acct.lastQuota = preserveUnexpiredQuotaWindows(remoteRes.quota, acct.lastQuota, nowFn());
             if (remoteRes.planName) acct.planName = remoteRes.planName;
             acct.quotaSource = 'cloudcode';
-            acct.quotaError = '';
             acct.updatedAt = nowFn();
             clearRemoteHalt(acct);
             if (remoteRes.refreshedCredJson && typeof vault.writeSavedRaw === 'function') {
@@ -545,17 +694,19 @@ export function createAccountsManager({
             const rec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
             acct.lastQuota = rec ? rec.quota : null;
             acct.quotaSource = 'cached';
-            acct.quotaError = String(remoteRes.error).slice(0, 180);
-            if (remoteRes.tosViolation || remoteRes.httpStatus === 403) {
-              acct.remoteBlocked = true;
-              acct.remoteBlockedReason = remoteRes.tosViolation ? 'tos_violation' : 'forbidden';
-              acct.remoteCooldownUntil = 0;
-              log(`[Accounts] Remote quota paused for ${norm} (${acct.remoteBlockedReason})`);
-            } else if (remoteRes.rateLimited || remoteRes.httpStatus === 429) {
-              acct.remoteCooldownUntil = nowFn() + REMOTE_RATE_LIMIT_COOLDOWN_MS;
-            } else {
-              acct.remoteCooldownUntil = nowFn() + REMOTE_ERROR_COOLDOWN_MS;
-            }
+            acct.accountStatus = remoteRes.accountStatus || 'error';
+            acct.errorReason = remoteRes.errorReason || '';
+            acct.validationUrl = remoteRes.validationUrl || '';
+            acct.appealUrl = remoteRes.appealUrl || '';
+            acct.quotaError = remoteRes.httpStatus
+              ? `CloudCode quota request failed (HTTP ${remoteRes.httpStatus})`
+              : 'CloudCode quota request failed';
+            acct.remoteBlocked = BLOCKED_ACCOUNT_STATUSES.has(acct.accountStatus);
+            acct.remoteBlockedReason = acct.remoteBlocked ? acct.accountStatus : '';
+            const cooldownMs = acct.accountStatus === 'rate_limited'
+              ? REMOTE_RATE_LIMIT_COOLDOWN_MS
+              : REMOTE_ERROR_COOLDOWN_MS;
+            acct.remoteCooldownUntil = acct.remoteBlocked ? 0 : nowFn() + cooldownMs;
             return {
               ok: false,
               id: acct.id,
@@ -571,11 +722,10 @@ export function createAccountsManager({
     const rec = reconcileOfflineQuotaSnapshot(acct.lastQuota, nowFn(), acct.updatedAt || 0);
     acct.lastQuota = rec ? rec.quota : null;
     acct.quotaSource = 'cached';
-    acct.quotaError = '';
     return { ok: true, id: acct.id, source: 'cached', offline: true };
   }
 
-  async function refreshQuota(accountId = 'all', { minIntervalMs = 0, force = false } = {}) {
+  async function refreshQuota(accountId = 'active', { minIntervalMs = 0, force = false } = {}) {
     const now = nowFn();
     const isAll = accountId === 'all';
     const isActiveOnly = accountId === 'active';
@@ -588,27 +738,22 @@ export function createAccountsManager({
     const store = loadStore();
     const activeInfo = vault && vault.getCapability().supported ? vault.readActiveInfo() : { email: '' };
     const effectiveActiveEmail = normalizeCredEmail(liveEmail || activeInfo.email);
+    const activeAccount = effectiveActiveEmail
+      ? store.accounts.find((a) => normalizeCredEmail(a.email) === effectiveActiveEmail)
+      : store.accounts.find((a) => a.id === store.activeId);
     const targets = isAll
       ? store.accounts.filter((a) => !a.disabled)
       : isActiveOnly
-      ? store.accounts.filter((a) => !a.disabled && (a.id === store.activeId || (effectiveActiveEmail && normalizeCredEmail(a.email) === effectiveActiveEmail)))
+      ? activeAccount && !activeAccount.disabled ? [activeAccount] : []
       : store.accounts.filter((a) => a.id === accountId);
 
-    const results = new Array(targets.length);
-    // Strictly serial: parallel control-plane calls from one IP are a classic anti-abuse trigger.
-    const isSingleExplicit = !isAll && !isActiveOnly;
-    for (let i = 0; i < targets.length; i++) {
-      results[i] = await refreshOneAccountQuota(store, targets[i], {
+    const results = [];
+    for (const account of targets) {
+      results.push(await refreshOneAccountQuota(store, account, {
         activeEmail: effectiveActiveEmail,
-        allowRemote: !isActiveOnly || targets[i].id !== store.activeId || !lsClient,
-        remoteMinIntervalMs: isAll && !force ? effectiveMinMs : 0,
-        force,
-        isSingleExplicit
-      });
-      const hasMore = i < targets.length - 1;
-      if (isAll && hasMore && results[i]?.remoteAttempted && remoteSerialGapMs > 0) {
-        await sleepFn(remoteSerialGapMs);
-      }
+        allowRemote: !isAll && !isActiveOnly && force && !account.disabled,
+        force
+      }));
     }
 
     if (isAll) lastRefreshAllAtMs = nowFn();
@@ -674,6 +819,11 @@ export function createAccountsManager({
     target.credHash = restored.hash;
     target.lastUsedAtMs = ts;
     target.updatedAt = ts;
+    const ensuredDevice = ensureAccountDeviceProfile(store, target, { preferCaptureIfUnique: false });
+    if (ensuredDevice.created) {
+      log(`[Device] Auto-generated isolated fingerprint for ${target.email}`);
+    }
+    const deviceWriteRes = writeProfileToHostSafe(ensuredDevice.profile);
     store.activeId = target.id;
     store.pendingSwitch = {
       targetId: target.id,
@@ -718,7 +868,12 @@ export function createAccountsManager({
     let relaunchError = '';
     if (relaunch && typeof relaunchHost === 'function') {
       try {
-        const rRes = await relaunchHost({ force: true, onboardingSync, vaultVerify });
+        const rRes = await relaunchHost({
+          force: true,
+          onboardingSync,
+          vaultVerify,
+          deviceProfile: ensuredDevice.profile
+        });
         if (rRes && rRes.ok === false) {
           manualRestartRequired = true;
           relaunchError = rRes.reason || rRes.error || 'Relaunch skipped';
@@ -743,6 +898,7 @@ export function createAccountsManager({
       manualRestartRequired,
       relaunchError,
       syncRes,
+      deviceProfileApplied: Boolean(deviceWriteRes?.ok),
       overview: getOverview()
     };
   }
@@ -766,39 +922,13 @@ export function createAccountsManager({
       const saved = vault.writeSavedRaw(id, res.credJson, { expectedEmail: res.email });
       if (!saved.ok) throw new Error(saved.error || 'Failed to store credential');
 
-      let initQuota = null;
-      let initPlan = '';
-      let initSource = 'cached';
-      let initError = '';
-      try {
-        const qRes = await fetchAccountCloudCodeQuota({
-          rawCredentialJson: res.credJson,
-          accessToken: res.accessToken,
-          refreshToken: res.refreshToken,
-          email: res.email,
-          pairs: oauthPairs,
-          fetchImpl,
-          nowFn
-        });
-        if (qRes?.ok && qRes.quota) {
-          initQuota = qRes.quota;
-          initPlan = qRes.planName || '';
-          initSource = 'cloudcode';
-          recordQuotaSamples(res.email, qRes.quota);
-        } else if (qRes?.error) {
-          initError = String(qRes.error).slice(0, 180);
-        }
-      } catch {}
-
       const acct = upsertAccountRecord(store, {
         email: res.email,
-        planName: initPlan,
         credHash: saved.hash,
         hasCredential: true,
-        quota: initQuota,
-        quotaSource: initSource
+        quotaSource: 'cached'
       });
-      acct.quotaError = initError;
+      ensureAccountDeviceProfile(store, acct, { preferCaptureIfUnique: false });
       saveStore(store);
       return { ok: true, account: acct, overview: getOverview() };
     } finally {
@@ -826,13 +956,20 @@ export function createAccountsManager({
         `acc_${crypto.createHash('sha1').update(activeInfo.email).digest('hex').slice(0, 10)}`;
       const backup = vault.saveActiveTo(targetId, { expectedEmail: activeInfo.email });
       if (backup.ok) {
-        upsertAccountRecord(store, {
+        const prevAcct = upsertAccountRecord(store, {
           email: activeInfo.email,
           credHash: backup.hash,
           hasCredential: true
         });
+        ensureAccountDeviceProfile(store, prevAcct, { preferCaptureIfUnique: true });
       }
     }
+
+    // Prepare a clean isolated fingerprint for the upcoming native login session so the new
+    // account never inherits the previous account's device identifiers.
+    const freshNativeProfile = generateDeviceProfile();
+    ensureGlobalDeviceBaseline(freshNativeProfile);
+    writeProfileToHostSafe(freshNativeProfile);
 
     if (typeof vault.clearActiveSystemCredential === 'function') {
       vault.clearActiveSystemCredential();
@@ -847,7 +984,7 @@ export function createAccountsManager({
     let relaunchError = '';
     if (relaunch && typeof relaunchHost === 'function') {
       try {
-        await relaunchHost();
+        await relaunchHost({ deviceProfile: freshNativeProfile });
         relaunched = true;
       } catch (err) {
         relaunchError = err?.message || String(err || 'Relaunch failed');
@@ -878,6 +1015,8 @@ export function createAccountsManager({
       }
     }
 
+    const quotaEmail = normalizeCredEmail(quota?.accountEmail);
+    if (quotaEmail && quotaEmail !== email) quota = null;
     appendTimeline(email);
     if (quota && quota.ok) {
       recordQuotaSamples(email, quota);
@@ -914,13 +1053,11 @@ export function createAccountsManager({
       if (quota && quota.ok) {
         acct.lastQuota = preserveUnexpiredQuotaWindows(quota, acct.lastQuota, now);
         acct.quotaSource = 'local-ls';
-        acct.quotaError = '';
         acct.onboardingAccepted = true;
         if (quota.planName) acct.planName = quota.planName;
         acct.lastUsedAtMs = now;
         acct.updatedAt = now;
-        // Live local status means the account is healthy: release any remote circuit breaker.
-        clearRemoteHalt(acct);
+        if (isLiveHealthyQuota(quota)) clearRemoteHalt(acct);
         dirty = true;
       }
       if (dirty) {
@@ -970,6 +1107,7 @@ export function createAccountsManager({
               if (active && normalizeCredEmail(active.email) === email) {
                 active.lastQuota = preserveUnexpiredQuotaWindows(fresh, active.lastQuota, nowFn());
                 active.quotaSource = 'local-ls';
+                if (isLiveHealthyQuota(fresh)) clearRemoteHalt(active);
                 active.updatedAt = nowFn();
                 if (fresh.planName) active.planName = fresh.planName;
                 saveStore(latest);
@@ -1014,10 +1152,16 @@ export function createAccountsManager({
       case 'prepare_native_add':
         return await prepareNativeLoginAdd({ relaunch: payload.relaunch !== false });
       case 'refresh_quota':
-        return await refreshQuota(payload.accountId || 'all', {
+        return await refreshQuota(payload.accountId || 'active', {
           minIntervalMs: Number(payload.minIntervalMs) || 0,
           force: Boolean(payload.force)
         });
+      case 'open_external_url': {
+        if (!isTrustedGoogleSupportUrl(payload.url)) return { ok: false, error: 'Unsupported external URL' };
+        if (typeof openExternalUrl !== 'function') return { ok: false, error: 'External URL opener unavailable' };
+        await openExternalUrl(payload.url);
+        return { ok: true };
+      }
       case 'switch_account':
         return await switchAccount(payload.accountId, {
           auto: false,
@@ -1062,6 +1206,158 @@ export function createAccountsManager({
       case 'ack_notice':
         lastAutoSwitchNotice = null;
         return { ok: true, overview: getOverview() };
+      case 'get_device_profiles': {
+        const store = loadStore();
+        const acct = store.accounts.find((a) => a.id === payload.accountId);
+        if (!acct) throw new Error('Account not found');
+        const { storagePath, currentStorage } = readHostDeviceState();
+        const baseline = loadGlobalOriginalProfile(userDir);
+        const boundProfile = normalizeDeviceProfile(acct.deviceProfile);
+        return {
+          ok: true,
+          accountId: acct.id,
+          email: acct.email,
+          storagePath: storagePath || '',
+          currentStorage,
+          boundProfile,
+          history: sanitizeDeviceHistory(acct.deviceHistory),
+          baseline,
+          isApplied: Boolean(boundProfile && currentStorage && profilesEqual(boundProfile, currentStorage))
+        };
+      }
+      case 'preview_device_profile':
+        return { ok: true, profile: generateDeviceProfile() };
+      case 'bind_device_profile': {
+        const store = loadStore();
+        const acct = store.accounts.find((a) => a.id === payload.accountId);
+        if (!acct) throw new Error('Account not found');
+        const mode = String(payload.mode || 'generate').trim().toLowerCase();
+        let nextProfile = null;
+        let label = String(payload.label || '').trim();
+        if (mode === 'capture') {
+          const { currentStorage } = readHostDeviceState();
+          if (!currentStorage) throw new Error('No device fingerprint found in current storage.json');
+          nextProfile = currentStorage;
+          if (!label) label = 'captured';
+        } else if (mode === 'custom' || payload.profile) {
+          nextProfile = normalizeDeviceProfile(payload.profile);
+          if (!nextProfile) throw new Error('Invalid device profile payload');
+          if (!label) label = 'generated';
+        } else if (mode === 'generate') {
+          nextProfile = generateDeviceProfile();
+          if (!label) label = 'generated';
+        } else {
+          throw new Error(`Unsupported bind mode: ${mode}`);
+        }
+        ensureGlobalDeviceBaseline(nextProfile);
+        const bound = applyDeviceProfileRecord(acct, nextProfile, { label, addToHistory: true });
+        saveStore(store);
+
+        let applied = false;
+        let applyError = '';
+        const shouldApply = Boolean(payload.applyNow) || acct.id === store.activeId;
+        if (shouldApply) {
+          const wr = writeProfileToHostSafe(bound, { backup: true });
+          applied = Boolean(wr.ok);
+          if (!wr.ok) applyError = wr.error || 'Failed to write storage.json';
+        }
+        return {
+          ok: true,
+          accountId: acct.id,
+          profile: bound,
+          applied,
+          applyError,
+          overview: getOverview()
+        };
+      }
+      case 'apply_device_profile': {
+        const store = loadStore();
+        const acct = store.accounts.find((a) => a.id === payload.accountId);
+        if (!acct) throw new Error('Account not found');
+        const bound = normalizeDeviceProfile(acct.deviceProfile);
+        if (!bound) throw new Error('Account has no bound device profile');
+        ensureGlobalDeviceBaseline(bound);
+        const wr = writeProfileToHostSafe(bound, { backup: true });
+        if (!wr.ok) throw new Error(wr.error || 'Failed to apply device profile');
+        acct.updatedAt = nowFn();
+        saveStore(store);
+        return {
+          ok: true,
+          accountId: acct.id,
+          profile: bound,
+          storagePath: wr.primaryPath || '',
+          overview: getOverview()
+        };
+      }
+      case 'restore_device_version': {
+        const store = loadStore();
+        const acct = store.accounts.find((a) => a.id === payload.accountId);
+        if (!acct) throw new Error('Account not found');
+        const versionId = String(payload.versionId || '').trim();
+        if (!versionId) throw new Error('versionId is required');
+        let targetProfile = null;
+        if (versionId === 'baseline') {
+          targetProfile = loadGlobalOriginalProfile(userDir);
+          if (!targetProfile) throw new Error('Global original device baseline not found');
+        } else {
+          const hit = sanitizeDeviceHistory(acct.deviceHistory).find((h) => h.id === versionId);
+          if (!hit) throw new Error('Device profile version not found');
+          targetProfile = hit.profile;
+        }
+        acct.deviceProfile = targetProfile;
+        acct.deviceHistory = sanitizeDeviceHistory(acct.deviceHistory).map((h) => ({
+          ...h,
+          isCurrent: versionId !== 'baseline' && h.id === versionId
+        }));
+        acct.updatedAt = nowFn();
+        saveStore(store);
+
+        let applied = false;
+        let applyError = '';
+        if (Boolean(payload.applyNow) || acct.id === store.activeId) {
+          const wr = writeProfileToHostSafe(targetProfile, { backup: true });
+          applied = Boolean(wr.ok);
+          if (!wr.ok) applyError = wr.error || 'Failed to write storage.json';
+        }
+        return {
+          ok: true,
+          accountId: acct.id,
+          profile: targetProfile,
+          applied,
+          applyError,
+          overview: getOverview()
+        };
+      }
+      case 'delete_device_version': {
+        const store = loadStore();
+        const acct = store.accounts.find((a) => a.id === payload.accountId);
+        if (!acct) throw new Error('Account not found');
+        const versionId = String(payload.versionId || '').trim();
+        if (!versionId || versionId === 'baseline') {
+          throw new Error('Original baseline profile cannot be deleted');
+        }
+        const history = sanitizeDeviceHistory(acct.deviceHistory);
+        const target = history.find((h) => h.id === versionId);
+        if (!target) throw new Error('Historical device profile not found');
+        if (target.isCurrent) throw new Error('Currently bound profile cannot be deleted');
+        acct.deviceHistory = history.filter((h) => h.id !== versionId);
+        acct.updatedAt = nowFn();
+        saveStore(store);
+        return { ok: true, accountId: acct.id, deletedId: versionId, overview: getOverview() };
+      }
+      case 'open_device_folder': {
+        const { storagePath } = readHostDeviceState();
+        if (!storagePath) return { ok: false, error: 'storage_json_not_found' };
+        const dirPath = path.dirname(storagePath);
+        try {
+          fs.mkdirSync(dirPath, { recursive: true });
+        } catch {}
+        if (typeof openDeviceFolder !== 'function') {
+          return { ok: false, error: 'Folder opener unavailable', dirPath };
+        }
+        await openDeviceFolder(dirPath);
+        return { ok: true, dirPath };
+      }
       default:
         return { ok: false, error: `Unknown account action: ${act}` };
     }

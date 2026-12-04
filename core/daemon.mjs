@@ -39,6 +39,7 @@ const lsClientMod = await loadOptionalModule('daemon/ls-client.mjs');
 const titleUpdaterMod = await loadOptionalModule('daemon/title-updater.mjs');
 const credVaultMod = await loadOptionalModule('daemon/credential-vault.mjs');
 const accountsMod = await loadOptionalModule('daemon/accounts.mjs');
+const accountOauthMod = await loadOptionalModule('daemon/account-oauth.mjs');
 const usageAnalyticsMod = await loadOptionalModule('daemon/usage-analytics.mjs');
 const cdpLaunchMod = await loadOptionalModule('installer/cdp-launch.mjs');
 const sqliteMetricsMod = await loadOptionalModule('daemon/sqlite-metrics.mjs');
@@ -155,8 +156,10 @@ const flowSessionStore = flowSessionsMod
 const lsClient = lsClientMod ? lsClientMod.createLanguageServerClient() : null;
 
 function openGoogleOAuthUrl(rawUrl) {
-  const url = String(rawUrl || '').trim();
-  if (!url.startsWith('https://accounts.google.com/')) return;
+  const allowed = accountOauthMod?.isTrustedGoogleSupportUrl(rawUrl) ??
+    (typeof rawUrl === 'string' && rawUrl.startsWith('https://accounts.google.com/'));
+  if (!allowed) return;
+  const url = new URL(rawUrl).href;
   if (process.platform === 'win32') {
     const escaped = url.replace(/'/g, "''");
     execFile(
@@ -169,6 +172,18 @@ function openGoogleOAuthUrl(rawUrl) {
     execFile('open', [url], () => {});
   } else {
     execFile('xdg-open', [url], () => {});
+  }
+}
+
+function openLocalFolder(dirPath) {
+  const target = typeof dirPath === 'string' ? dirPath.trim() : '';
+  if (!target || !path.isAbsolute(target)) return;
+  if (process.platform === 'win32') {
+    execFile('explorer.exe', [target], { windowsHide: true }, () => {});
+  } else if (process.platform === 'darwin') {
+    execFile('open', [target], () => {});
+  } else {
+    execFile('xdg-open', [target], () => {});
   }
 }
 
@@ -251,6 +266,7 @@ const accountsManager =
                   targetDir: ROOT_DIR,
                   onboardingSync: opts?.onboardingSync || null,
                   vaultVerify: opts?.vaultVerify || null,
+                  deviceProfile: opts?.deviceProfile || null,
                   detachedRelaunch: process.platform === 'win32',
                   detectEnvironment: cdpLaunchMod.detectEnvironment,
                   inspectLiveWindow: cdpLaunchMod.inspectLiveWindow
@@ -262,6 +278,8 @@ const accountsManager =
               }
             : null,
         openExternalUrl: openGoogleOAuthUrl,
+        openDeviceFolder: openLocalFolder,
+        deviceStorageOpts: () => ({ channel: bundleCtrl.getState().activeConfig?.channel || 'auto' }),
         onBeforeCredentialSwitch: async () => {
           resetCrossAccountRuntimeState();
           if (promptSuggester && typeof promptSuggester.stopAndWait === 'function') {

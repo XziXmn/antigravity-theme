@@ -718,7 +718,7 @@ export function createLanguageServerClient({
           cachedQuota.hubKey === primaryHubKey &&
           now - cachedQuota.fetchedAt < 120_000
         ) {
-          return cachedQuota;
+          return { ...cachedQuota, staleFallback: true };
         }
         return {
           ok: false,

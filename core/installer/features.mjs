@@ -24,6 +24,7 @@ export const BASE_SPARSE_PATHS = Object.freeze([
   '/core/daemon/title-updater.mjs',
   '/core/daemon/flow-watchdog.mjs',
   '/core/daemon/credential-vault.mjs',
+  '/core/daemon/device-profile.mjs',
   '/core/daemon/account-oauth.mjs',
   '/core/daemon/accounts.mjs',
   '/core/daemon/usage-analytics.mjs',

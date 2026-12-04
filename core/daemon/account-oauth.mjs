@@ -617,6 +617,43 @@ async function postCloudCodeJson(url, headers, bodyObj, { fetchImpl = globalThis
   }
 }
 
+export function isTrustedGoogleSupportUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !/^https:\/\//i.test(rawUrl) || /[\s\u0000-\u001f\u007f\\]/u.test(rawUrl)) return false;
+  try {
+    const url = new URL(rawUrl);
+    const host = url.hostname;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
+    if ([...url.searchParams.keys()].some((key) => /^(?:access|refresh|id)[_-]?token$/i.test(key))) return false;
+    if (/(?:^#|[?&])(?:access|refresh|id)[_-]?token=/i.test(url.hash)) return false;
+    return host === 'google.com' || host.endsWith('.google.com') || host === 'forms.gle' || host === 'antigravity.google';
+  } catch {
+    return false;
+  }
+}
+
+export function classifyCloudCodeError(res = {}) {
+  const error = res.data?.error ?? res.error;
+  const details = error?.details;
+  const entries = Array.isArray(details) ? details : [details];
+  const info = entries.find((entry) => entry?.reason && (!entry['@type'] || entry['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo')) ?? error;
+  const reason = String(info?.reason || res.reason || '').trim().toUpperCase();
+  const errorReason = /^[A-Z][A-Z0-9_]{0,79}$/.test(reason) ? reason : '';
+  const status = Number(res.status || error?.code || 0);
+  const message = String(error?.message || (typeof error === 'string' ? error : res.error || ''));
+  let accountStatus = 'error';
+  if (reason === 'VALIDATION_REQUIRED' || /\bVALIDATION_REQUIRED\b|verify your account/i.test(message)) accountStatus = 'verification_required';
+  else if (/\b(?:TOS_VIOLATION(?:_CONTACT_SUPPORT)?|WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT)\b|terms of service/i.test(`${reason} ${message}`)) accountStatus = 'tos_violation';
+  else if (reason === 'UNSUPPORTED_LOCATION' || /location is not supported|not available in your country|unsupported region/i.test(message)) accountStatus = 'region_unsupported';
+  else if (status === 401 || /\b(?:invalid_grant|revoked|expired)\b/i.test(message)) accountStatus = 'auth_revoked';
+  else if (status === 429 || reason === 'RESOURCE_EXHAUSTED' || error?.status === 'RESOURCE_EXHAUSTED') accountStatus = 'rate_limited';
+  else if (status === 403) accountStatus = 'forbidden';
+
+  const meta = info?.metadata || {};
+  const validationUrl = [meta.validation_url, meta.validationUrl].find(isTrustedGoogleSupportUrl) || '';
+  const appealUrl = [meta.appeal_url, meta.appealUrl].find(isTrustedGoogleSupportUrl) || '';
+  return { accountStatus, errorReason, validationUrl, appealUrl };
+}
+
 /**
  * Fetches official per-account quota via Google OAuth2 + CloudCode Assist control-plane APIs
  * (daily-cloudcode-pa.googleapis.com -> loadCodeAssist + retrieveUserQuotaSummary / fetchAvailableModels).
@@ -633,7 +670,11 @@ export async function fetchAccountCloudCodeQuota({
   userAgent = ''
 } = {}) {
   if (typeof fetchImpl !== 'function') {
-    return { ok: false, error: 'fetch unavailable', quota: null, planName: '', refreshedCredJson: '' };
+    return {
+      ok: false, error: 'fetch unavailable', quota: null, planName: '', refreshedCredJson: '',
+      httpStatus: 0, tosViolation: false, rateLimited: false, authRevoked: false,
+      ...classifyCloudCodeError()
+    };
   }
   const parsed = rawCredentialJson ? parseOAuthTokenPayload(rawCredentialJson) : null;
   let accessToken = String(inputAccessToken || parsed?.accessToken || '').trim();
@@ -676,7 +717,8 @@ export async function fetchAccountCloudCodeQuota({
       httpStatus: isRevoked ? 401 : 0,
       tosViolation: false,
       rateLimited: false,
-      authRevoked: Boolean(isRevoked)
+      authRevoked: Boolean(isRevoked),
+      ...classifyCloudCodeError({ status: isRevoked ? 401 : 0, error: msg })
     };
   }
 
@@ -712,28 +754,13 @@ export async function fetchAccountCloudCodeQuota({
    * TOS-restricted account increases the anti-abuse footprint.
    */
   const isHardStopStatus = (status) => status === 401 || status === 403 || status === 429;
-  const isTosViolation = (res) => {
-    if (!res) return false;
-    let haystack = String(res.error || '');
-    if (res.data) {
-      try {
-        haystack += ' ' + JSON.stringify(res.data);
-      } catch {}
-    }
-    return /TOS_VIOLATION|Terms of Service/i.test(haystack);
-  };
-
-  let lastErr = '';
-  let lastStatus = 0;
-  let tosViolation = false;
+  let lastFailure = null;
   for (const baseUrl of CLOUDCODE_QUOTA_BASES) {
     const lcaRes = await callWithAuthRetry(baseUrl, '/v1internal:loadCodeAssist', {
       metadata: { ideType: 'ANTIGRAVITY', pluginType: 'GEMINI' }
     });
     if (isHardStopStatus(lcaRes.status)) {
-      lastStatus = lcaRes.status;
-      lastErr = lcaRes.error || `HTTP ${lcaRes.status}`;
-      tosViolation = isTosViolation(lcaRes);
+      lastFailure = lcaRes;
       break;
     }
     const proj = String(lcaRes.data?.cloudaicompanionProject || '').trim();
@@ -742,9 +769,7 @@ export async function fetchAccountCloudCodeQuota({
 
     const sumRes = await callWithAuthRetry(baseUrl, '/v1internal:retrieveUserQuotaSummary', reqBody);
     if (isHardStopStatus(sumRes.status)) {
-      lastStatus = sumRes.status;
-      lastErr = sumRes.error || `HTTP ${sumRes.status}`;
-      tosViolation = isTosViolation(sumRes);
+      lastFailure = sumRes;
       break;
     }
     const doneNow = nowFn();
@@ -758,9 +783,7 @@ export async function fetchAccountCloudCodeQuota({
     if (missingGemini) {
       const famRes = await callWithAuthRetry(baseUrl, '/v1internal:fetchAvailableModels', reqBody);
       if (isHardStopStatus(famRes.status)) {
-        lastStatus = famRes.status;
-        lastErr = famRes.error || `HTTP ${famRes.status}`;
-        tosViolation = isTosViolation(famRes);
+        lastFailure = famRes;
         break;
       }
       if (famRes.ok && famRes.data) {
@@ -768,7 +791,7 @@ export async function fetchAccountCloudCodeQuota({
         quota = mergeMissingQuotaGroups(quota, famParsed);
       }
       if (!quota) {
-        lastErr = sumRes.error || famRes.error || lcaRes.error || 'CloudCode quota unavailable';
+        lastFailure = [sumRes, famRes, lcaRes].find((res) => res.error) || null;
       }
     }
 
@@ -794,26 +817,26 @@ export async function fetchAccountCloudCodeQuota({
         httpStatus: 200,
         tosViolation: false,
         rateLimited: false,
-        authRevoked: false
+        authRevoked: false,
+        accountStatus: 'healthy',
+        errorReason: '',
+        validationUrl: '',
+        appealUrl: ''
       };
-    }
-
-    if (sumRes.status === 401 || sumRes.status === 403 || lcaRes.status === 403) {
-      lastStatus = sumRes.status || lcaRes.status;
-      lastErr = sumRes.error || lcaRes.error || `HTTP ${sumRes.status || lcaRes.status}`;
-      break;
     }
   }
 
+  const classification = classifyCloudCodeError(lastFailure ?? {});
   return {
     ok: false,
-    error: lastErr || 'CloudCode quota request failed',
+    error: lastFailure?.error || 'CloudCode quota request failed',
     quota: null,
     planName: '',
     refreshedCredJson: '',
-    httpStatus: lastStatus,
-    tosViolation: Boolean(tosViolation),
-    rateLimited: lastStatus === 429,
-    authRevoked: lastStatus === 401
+    httpStatus: lastFailure?.status || 0,
+    tosViolation: classification.accountStatus === 'tos_violation',
+    rateLimited: classification.accountStatus === 'rate_limited',
+    authRevoked: classification.accountStatus === 'auth_revoked',
+    ...classification
   };
 }

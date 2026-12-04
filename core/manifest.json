@@ -1,24 +1,24 @@
 {
   "name": "antigravity-codex-theme",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "daemon.mjs": {
-      "sha256": "79836705d3618c700e3566ba4049730518700fd837e72e4530e1759447324c44",
-      "bytes": 35140
+      "sha256": "cf8c5aead27bbcf774b236cd0e5daba842998d0deea7328a327d50549ab9acc3",
+      "bytes": 35957
     },
     "daemon/account-oauth.mjs": {
-      "sha256": "3280988238c8bd91efddfce809a5f9c54f0bac009c6d516307642bf305ca973d",
-      "bytes": 31053
+      "sha256": "d66d88e17a8030c6d97391b953de33707a4d878a35d2da3ac1ff0cdcb189b2af",
+      "bytes": 33158
     },
     "daemon/accounts.mjs": {
-      "sha256": "57b4263d9d5ac792562ab88d5dc661c3152d6f78587c2b9c0ec5be7ea8fd1e89",
-      "bytes": 43255
+      "sha256": "f8a17bd5ebd9e64933c90d8d4c56acfc7121961388eebf0dceb956dc1db98753",
+      "bytes": 56273
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "5e4d7ce54a942c57b624725e099f9cf615f015e9ffafa8e48aae6edbf13ed1a2",
-      "bytes": 90965
+      "sha256": "8b40acd20918bdd13c848c64278eee13f9aed4d67fbd9fe269e141f5a97b9356",
+      "bytes": 89878
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "e10a946cbe90dc6b32b2c36368acb32483747e10c84fa825eb2d4d9854ce2b75",
@@ -27,6 +27,10 @@
     "daemon/credential-vault.mjs": {
       "sha256": "94d7c6a716f45998219c91ed7a818b7fdabd4a94810240820f4656f6f4da728f",
       "bytes": 31197
+    },
+    "daemon/device-profile.mjs": {
+      "sha256": "82d79290d1bd1ecd5f592a75e09d883029d0e3bedefaef2a9db61dc628feff0c",
+      "bytes": 15996
     },
     "daemon/flow-watchdog.mjs": {
       "sha256": "64b47e7139867d2d4151e35850c7cc380af14efb68b35e8ac74b88262c4ff5c2",
@@ -41,15 +45,15 @@
       "bytes": 11216
     },
     "daemon/ls-client.mjs": {
-      "sha256": "a25f01750b631e60432e8011f0cfa425cf062ff439735c0c1f629340d681a034",
-      "bytes": 33999
+      "sha256": "2f3296e534fcf5223b9e7123415c947b25a48ff07f332af3bfd26dd62d1229e5",
+      "bytes": 34027
     },
     "daemon/ls-log.mjs": {
       "sha256": "bc81e76d861392490903eede432ecc64913acb8617835cc7aa01b74fb0509834",
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "6ef36a91b3f336862236178d6078fe5848f62027e257dda816d8539eac60ba25",
+      "sha256": "139ebe3b3b3b29f10258f0064218f9983017ef9ab67e93cd4ec7308490fb4837",
       "bytes": 36920
     },
     "daemon/prompt-suggest.mjs": {
@@ -157,31 +161,31 @@
       "bytes": 234496
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "20e5c2fd73234fb1986e452de4af82bde6c71a81d628f7c47e15cde2dbcf575d",
-      "bytes": 32513
+      "sha256": "3fa701bc7b051a253c9d0da7bd80440ef3b310ca3c861f3d513950e00a1443f5",
+      "bytes": 33014
     },
     "installer/env.mjs": {
       "sha256": "686753e8999c50a5eb1436e4783e667954840b3e9dd2a1f35885a91921c7dc85",
       "bytes": 11868
     },
     "installer/features.mjs": {
-      "sha256": "9564786db331b2b625f1a0bf570e90e7993e2ff0b1c3fe70953474608c5dc276",
-      "bytes": 7555
+      "sha256": "462fa40dc88761dccc83ad23006c88ece91e39192caff0e30de81825e0d8e6e2",
+      "bytes": 7592
     },
     "installer/manifest.mjs": {
       "sha256": "ac64c3ecc9cf8386f42d4a77ab21ad5e3dca0a0a0286b110c307dd896e42993f",
       "bytes": 6900
     },
     "installer/relaunch-worker.mjs": {
-      "sha256": "6591bb8deb8fbe867ac35090871bf2ec9d11dab6bc58c0e90da9c1a3c436b151",
-      "bytes": 11788
+      "sha256": "173ce1ce564a785ebc6a42d9d7ad55eb1a58141ff88bd9b1bcc27661df5b0281",
+      "bytes": 12352
     },
     "installer/service.mjs": {
       "sha256": "84f4322438a0d29771b674298bdf0c2ddc7cb7ee6e09cb51764fee4a17665f7b",
       "bytes": 25609
     },
     "runtime/00-head.js": {
-      "sha256": "5c19bc9932d7c1767ec5b9433dc59063b628a8b3b77b05c729fac0bee160dfdf",
+      "sha256": "acb9adfd084c1591aba0ab09b48aea12221d0ce8ce2da0845539c95f3cb787e2",
       "bytes": 13964
     },
     "runtime/10-guards.js": {
@@ -221,8 +225,8 @@
       "bytes": 49375
     },
     "runtime/79-accounts-dashboard.js": {
-      "sha256": "9220761008e4f2ba3dc6770c940b262aee831617604f3f201e145a5d5efd6f7e",
-      "bytes": 124821
+      "sha256": "fcdeaa55dd634b7aff32518156ed2dae4870bdcb06896e6867c13b54c9432bec",
+      "bytes": 149520
     },
     "runtime/90-tail.js": {
       "sha256": "55515d618a87f256641634d22414c52b10fd9d3e4465db4a24432bcc8b174ae4",
@@ -261,8 +265,8 @@
       "bytes": 6155
     },
     "styles/49-accounts-dashboard.css": {
-      "sha256": "469f6c5915fa67ffbc9cc067e29fdfcfbf37873063f060c9b60b99a68cf87270",
-      "bytes": 46980
+      "sha256": "7adcaaa358e86bf3f9b15a13bba9aa34e64e1ca814c3c44d03f2dff2eb8f1ec7",
+      "bytes": 55777
     },
     "upstreams.json": {
       "sha256": "cb3d7c60621ea707b0c121aaebf24941cb144b98f9d24b734515d65aecbb643a",
