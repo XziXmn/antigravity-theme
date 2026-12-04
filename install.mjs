@@ -39,7 +39,7 @@ import {
   uninstallSystemService
 } from './core/installer/service.mjs';
 import { checkForUpdates, applyPluginUpdate } from './core/daemon/updater.mjs';
-import { syncAgentLanguageRule } from './core/daemon/paths.mjs';
+import { migrateDeprecatedConfigModels, syncAgentLanguageRule } from './core/daemon/paths.mjs';
 import { syncSystemPromptAndHooks } from './core/daemon/hooks-sync.mjs';
 import { detectLiveLanguageServerEndpoint, getAsarPatchStatus, rollbackAsarPatch } from './core/flow/asar-patch.mjs';
 import { probeTcpEndpoint, readConfiguredFlowPort, runFlowWatchdog } from './core/daemon/flow-watchdog.mjs';
@@ -308,9 +308,10 @@ async function runInstall() {
   }
 
   const userConfigPath = path.join(targetUser, 'config.json');
-  const currentCfg = fs.existsSync(userConfigPath)
+  const savedConfig = fs.existsSync(userConfigPath)
     ? JSON.parse(stripUtf8Bom(fs.readFileSync(userConfigPath, 'utf8')))
     : {};
+  const { config: currentCfg, migrated: migratedModels } = migrateDeprecatedConfigModels(savedConfig);
   if (typeof currentCfg.enabled !== 'boolean') currentCfg.enabled = true;
   if (cliChannel) {
     currentCfg.channel = cliChannel;
@@ -465,6 +466,7 @@ async function runInstall() {
         launcherInfo,
         remediation,
         userSynced: syncUser,
+        ...(migratedModels.length ? { migratedModels } : {}),
         backupCreated,
         argvStatus,
         serviceInfo,

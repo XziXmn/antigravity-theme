@@ -70,12 +70,22 @@
           lessThan1m: '不到 1 分鐘',
           ago: '前',
           pctLeft: ' 剩餘',
+          ctxWindowFree: '剩餘',
+          ctxWindowPctUsed: ' 已用',
+          ariaContextWindowFull: (p) => '上下文視窗已用 ' + p + '%',
+          ariaContextWindowCompacted: (p) => '上下文視窗約已用 ' + p + '%（自上次回覆後已壓縮）',
+          ariaContextPctUsed: (p) => '上下文視窗已使用 ' + p + '%',
           limitSuffix: '限額',
           resetsAfter: '後重設',
           namedPeriod: { weekly: '每週', daily: '每日', monthly: '每月' },
           updatesCount: ' 則進度更新',
           filesChanged: ' 個檔案變更',
           toolsCount: ' 個工具',
+          toolsSignIn: ' 個工具 · 登入以啟用更多',
+          noConnectorsMatch: (query) => '沒有符合「' + query + '」的連接器',
+          importChromeCookies: (count) => '從 Chrome 匯入 Cookie（' + count + '）',
+          clearingCookiesFor: (site) => '正在清除 ' + site + ' 的 Cookie 與網站資料',
+          couldntDeleteCookiesFor: (site) => '無法刪除 ' + site + ' 的 Cookie',
           demotedCount: ' 項已降級',
           excludedCount: ' 項已排除',
           toolsExcluded: ' 個工具已排除',
@@ -145,6 +155,11 @@
           ctxWhenWorking: '，適用於',
           ctxInProject: '目前專案',
           ctxInWorkspace: '目前工作區',
+          ctxManage: '管理',
+          ctxMentionAgents: '代理',
+          ctxMentionPeople: '成員',
+          ctxFinishSignIn: '請在瀏覽器中完成',
+          ctxInYourBrowser: '的登入。',
           ephemeralClause: {
             explored: '已探索',
             'explored file': '已探索檔案',
@@ -281,12 +296,22 @@
           lessThan1m: '不到 1 分钟',
           ago: '前',
           pctLeft: ' 剩余',
+          ctxWindowFree: '剩余',
+          ctxWindowPctUsed: ' 已用',
+          ariaContextWindowFull: (p) => '上下文窗口已用 ' + p + '%',
+          ariaContextWindowCompacted: (p) => '上下文窗口约已用 ' + p + '%（自上次回复后已压缩）',
+          ariaContextPctUsed: (p) => '上下文窗口已使用 ' + p + '%',
           limitSuffix: '限额',
           resetsAfter: '后重置',
           namedPeriod: { weekly: '每周', daily: '每日', monthly: '每月' },
           updatesCount: ' 条进展',
           filesChanged: ' 个文件变更',
           toolsCount: ' 个工具',
+          toolsSignIn: ' 个工具 · 登录以启用更多',
+          noConnectorsMatch: (query) => '没有匹配“' + query + '”的连接器',
+          importChromeCookies: (count) => '从 Chrome 导入 Cookie（' + count + '）',
+          clearingCookiesFor: (site) => '正在清除 ' + site + ' 的 Cookie 和站点数据',
+          couldntDeleteCookiesFor: (site) => '无法删除 ' + site + ' 的 Cookie',
           demotedCount: ' 项已降级',
           excludedCount: ' 项已排除',
           toolsExcluded: ' 个工具已排除',
@@ -356,6 +381,11 @@
           ctxWhenWorking: '，适用于',
           ctxInProject: '当前项目',
           ctxInWorkspace: IS_SG ? '当前 Workspace' : '当前工作区',
+          ctxManage: '管理',
+          ctxMentionAgents: IS_SG ? 'Agents' : '智能体',
+          ctxMentionPeople: '成员',
+          ctxFinishSignIn: '请在浏览器中完成',
+          ctxInYourBrowser: '的登录。',
           ephemeralClause: {
             explored: '已探索',
             'explored file': '已探索文件',
@@ -623,6 +653,11 @@
     ];
 
     const RE_PCT_LEFT = /^(\d+(?:\.\d+)?)%\s*left$/i;
+    const RE_PCT_USED = /^(\d+(?:\.\d+)?)%\s*used$/i;
+    const RE_TOKENS_OF_TOKENS = /^(\d+(?:\.\d+)?[KM]?)\s+of\s+(\d+(?:\.\d+)?[KM]?)\s+tokens$/i;
+    const RE_PCT_CONTEXT_USED = /^(\d+(?:\.\d+)?)%\s+of\s+the\s+context\s+window\s+used$/i;
+    const RE_ARIA_CONTEXT_WINDOW = /^Context window\s+(about\s+)?(\d+(?:\.\d+)?)%\s+full(,\s*compacted since the last response)?$/i;
+    const RE_MODEL_RESETS_IN = /^([^,\r\n]{1,80}),\s*resets in\s+(.+)$/i;
     const RE_WINDOW_LIMIT_COMBINED = /^(\d+)\s*([smhd])\s+limit,\s*resets in\s+(.+)$/i;
     const RE_WINDOW_LIMIT = /^(\d+)\s*([smhd])\s+limit$/i;
     const RE_NAMED_LIMIT_RESETS = /^(Weekly|Daily|Monthly)\s+limit,\s*resets in\s+(.+)$/i;
@@ -641,6 +676,11 @@
     const RE_SYSTEM_DEFAULT_APP = /^System default\s*\((.+)\)$/i;
     const RE_DELETE_ENTITY = /^Delete\s+(project|workspace|group|conversation)$/i;
     const RE_TOOLS = /^(\d+)\s+tools?$/i;
+    const RE_TOOLS_SIGN_IN = /^(\d+)\s+tools?\s*·\s*sign in for more$/i;
+    const RE_NO_CONNECTORS_MATCH = /^No connectors match\s+[“"](.+)[”"]$/i;
+    const RE_IMPORT_CHROME_COOKIES = /^Import cookies from Chrome\s*\((\d+)\)$/i;
+    const RE_CLEARING_COOKIES_FOR = /^Clearing cookies and site data for\s+(.+)$/i;
+    const RE_COULDNT_DELETE_COOKIES_FOR = /^Couldn['’]t delete cookies for\s+(.+)$/i;
     const RE_DEMOTED = /^(\d+)\s+demoted$/i;
     const RE_EXCLUDED = /^(\d+)\s+excluded$/i;
     const RE_TOOLS_EXCLUDED = /^(\d+)\s+tools?\s+excluded$/i;
@@ -658,7 +698,7 @@
     const RE_WORKED_FOR_UPDATES = /^Worked for\s+([<0-9smhd\s]+?)\s*·\s*(\d+)\s+updates?$/i;
     const RE_WORKED_FOR = /^Worked for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
     const RE_THOUGHT_FOR = /^Thought for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
-    const RE_THINKING_FOR = /^Thinking for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
+    const RE_THINKING_FOR = /^Thinking for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)(…|\.\.\.)?$/i;
     const RE_RUNNING_FOR = /^Running\s+for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
     const RE_EPHEMERAL_SUMMARY =
       /^(Explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|Ran\s+(?:\d+\s+)?commands?|Edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?)(?:,\s*(explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|ran\s+(?:\d+\s+)?commands?|edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?))*$/i;
@@ -1017,6 +1057,25 @@
           return trimmed === 'in this project' ? L.ctxInProject : L.ctxInWorkspace;
         }
       }
+      if (trimmed === 'Manage' && contextEl.closest('[data-testid="composer-connectors-manage"]')) {
+        return L.ctxManage;
+      }
+      if ((trimmed === 'Agents' || trimmed === 'People') && contextEl.closest('[data-testid="chat-mention-section-header"]')) {
+        return trimmed === 'Agents' ? L.ctxMentionAgents : L.ctxMentionPeople;
+      }
+      if (
+        (trimmed === 'Finish signing in to' || trimmed === 'in your browser.' || trimmed === 'in your browser') &&
+        contextEl.closest('[data-testid="composer-connector-sign-in"]')
+      ) {
+        return trimmed === 'Finish signing in to' ? L.ctxFinishSignIn : L.ctxInYourBrowser;
+      }
+      if ((trimmed === 'Free' || trimmed === '% used' || trimmed === 'of') && contextEl.closest('[data-testid="context-usage-panel"]')) {
+        if (trimmed === 'Free') return L.ctxWindowFree;
+        return trimmed === 'of' ? '/' : '%' + L.ctxWindowPctUsed;
+      }
+      if (trimmed === '% left' && contextEl.closest('[data-testid="model-quota-panel"]')) {
+        return '%' + L.pctLeft;
+      }
       return baseVal;
     }
 
@@ -1084,6 +1143,12 @@
       if (c0 >= 48 && c0 <= 57) {
         const mPct = trimmed.match(RE_PCT_LEFT);
         if (mPct) return replaceTrimmed(raw, trimmed, mPct[1] + '%' + L.pctLeft);
+        const mUsed = trimmed.match(RE_PCT_USED);
+        if (mUsed) return replaceTrimmed(raw, trimmed, mUsed[1] + '%' + L.ctxWindowPctUsed);
+        const mContextUsed = trimmed.match(RE_PCT_CONTEXT_USED);
+        if (mContextUsed) return replaceTrimmed(raw, trimmed, L.ariaContextPctUsed(mContextUsed[1]));
+        const mTokens = trimmed.match(RE_TOKENS_OF_TOKENS);
+        if (mTokens) return replaceTrimmed(raw, trimmed, mTokens[1] + ' / ' + mTokens[2] + ' tokens');
         const mWinComb = trimmed.match(RE_WINDOW_LIMIT_COMBINED);
         if (mWinComb) {
           const u = UNIT_MAP_SHORT[mWinComb[2].toLowerCase()] || mWinComb[2];
@@ -1113,6 +1178,8 @@
         const mSecs = trimmed.match(RE_SECONDS_COUNT);
         if (mSecs) return replaceTrimmed(raw, trimmed, L.secondsCount(mSecs[1]));
         if (RE_FILES_CHANGED.test(trimmed)) return raw.replace(RE_FILES_CHANGED, '$1' + L.filesChanged);
+        const mToolsSignIn = trimmed.match(RE_TOOLS_SIGN_IN);
+        if (mToolsSignIn) return replaceTrimmed(raw, trimmed, mToolsSignIn[1] + L.toolsSignIn);
         if (RE_TOOLS.test(trimmed)) return raw.replace(RE_TOOLS, '$1' + L.toolsCount);
         if (RE_DEMOTED.test(trimmed)) return raw.replace(RE_DEMOTED, '$1' + L.demotedCount);
         if (RE_EXCLUDED.test(trimmed)) return raw.replace(RE_EXCLUDED, '$1' + L.excludedCount);
@@ -1156,7 +1223,19 @@
         if (mDel) return raw.replace(trimmed, () => L.permDelete(mDel[1], mDel[2]));
         const mPlugIn = trimmed.match(RE_PLUGINS_IN_X);
         if (mPlugIn) return raw.replace(trimmed, () => L.dynPluginsIn(lookupTermOrSelf(mPlugIn[1])));
+      } else if (firstUpper === 'C') {
+        const mContext = trimmed.match(RE_ARIA_CONTEXT_WINDOW);
+        if (mContext) {
+          const label = mContext[1] || mContext[3] ? L.ariaContextWindowCompacted : L.ariaContextWindowFull;
+          return replaceTrimmed(raw, trimmed, label(mContext[2]));
+        }
+        const mClearing = trimmed.match(RE_CLEARING_COOKIES_FOR);
+        if (mClearing) return replaceTrimmed(raw, trimmed, L.clearingCookiesFor(mClearing[1]));
+        const mDeleteFailed = trimmed.match(RE_COULDNT_DELETE_COOKIES_FOR);
+        if (mDeleteFailed) return replaceTrimmed(raw, trimmed, L.couldntDeleteCookiesFor(mDeleteFailed[1]));
       } else if (firstUpper === 'I') {
+        const mImport = trimmed.match(RE_IMPORT_CHROME_COOKIES);
+        if (mImport) return replaceTrimmed(raw, trimmed, L.importChromeCookies(mImport[1]));
         const mInst = trimmed.match(RE_INSTALL_X);
         if (mInst) return raw.replace(trimmed, () => L.dynInstall(mInst[1].trim()));
       } else if (firstUpper === 'F') {
@@ -1168,6 +1247,9 @@
         if (mSwarmFrom && (isSwarmFrame || mSwarmFrom[1].startsWith('@'))) {
           return replaceTrimmed(raw, trimmed, L.swarmFrom(mSwarmFrom[1]));
         }
+      } else if (firstUpper === 'N') {
+        const mNoConnectors = trimmed.match(RE_NO_CONNECTORS_MATCH);
+        if (mNoConnectors) return replaceTrimmed(raw, trimmed, L.noConnectorsMatch(mNoConnectors[1]));
       } else if (firstUpper === 'O') {
         const mOpenHandle = trimmed.match(RE_SWARM_OPEN_HANDLE);
         if (mOpenHandle) return replaceTrimmed(raw, trimmed, L.swarmOpenHandle(mOpenHandle[1]));
@@ -1202,7 +1284,7 @@
         const mThought = trimmed.match(RE_THOUGHT_FOR);
         if (mThought) return raw.replace(trimmed, () => L.thoughtFor(mThought[1]));
         const mThinking = trimmed.match(RE_THINKING_FOR);
-        if (mThinking) return raw.replace(trimmed, () => L.thinkingFor(mThinking[1]));
+        if (mThinking) return replaceTrimmed(raw, trimmed, L.thinkingFor(mThinking[1]) + (mThinking[2] || ''));
         const mSwarmTo = trimmed.match(RE_SWARM_TO);
         if (mSwarmTo && (isSwarmFrame || mSwarmTo[1].startsWith('@'))) {
           return replaceTrimmed(raw, trimmed, L.swarmTo(mSwarmTo[1]));
@@ -1367,6 +1449,10 @@
         }
       }
 
+      if (trimmed.includes('resets in') && contextEl?.closest?.('[data-testid="model-quota-panel"]')) {
+        const mReset = trimmed.match(RE_MODEL_RESETS_IN);
+        if (mReset) return replaceTrimmed(raw, trimmed, mReset[1].trim() + '，' + formatCompactDurationZh(mReset[2]) + L.resetsAfter);
+      }
       return null;
     }
 

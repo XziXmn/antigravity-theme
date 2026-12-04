@@ -60,6 +60,8 @@ let DEFAULT_FLOW_CONFIG = {
   compactModel: '',
   autoPatchAsar: true
 };
+const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-hydrogen-low';
+let isDeprecatedNativeModel = (model) => /^(?:gemini-3\.8-flash-|gpt-oss-120b-)/i.test(String(model || '').trim());
 let normalizeFlowConfig = (raw) => Object.assign({}, DEFAULT_FLOW_CONFIG, raw && typeof raw === 'object' ? raw : {});
 let sanitizeFlowPatch = () => {};
 
@@ -67,6 +69,7 @@ if (fs.existsSync(path.join(__dirname, '..', 'flow', 'contract.mjs'))) {
   try {
     const fc = await import('../flow/contract.mjs');
     if (fc.DEFAULT_FLOW_CONFIG) DEFAULT_FLOW_CONFIG = fc.DEFAULT_FLOW_CONFIG;
+    if (typeof fc.isDeprecatedNativeModel === 'function') isDeprecatedNativeModel = fc.isDeprecatedNativeModel;
     if (typeof fc.normalizeFlowConfig === 'function') normalizeFlowConfig = fc.normalizeFlowConfig;
     if (typeof fc.sanitizeFlowPatch === 'function') sanitizeFlowPatch = fc.sanitizeFlowPatch;
   } catch {}
@@ -151,7 +154,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.3';
+  return '1.5.4';
 }
 
 export const BASE_VERSION = readBaseVersion();
@@ -381,6 +384,41 @@ const EDITABLE_MODULE_KEYS = new Set([
 const VALID_SSH_HOST_RE = /^[a-zA-Z0-9_@][a-zA-Z0-9._:@-]{0,127}$/;
 const VALID_SUGGEST_MODEL_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
 
+export function migrateDeprecatedConfigModels(rawCfg) {
+  const source = rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? rawCfg : {};
+  const migrated = [];
+  const config = { ...source };
+  if (isDeprecatedNativeModel(source.promptSuggestionModel)) {
+    config.promptSuggestionModel = DEFAULT_PROMPT_SUGGESTION_MODEL;
+    migrated.push('promptSuggestionModel');
+  }
+
+  const flowDefaults = {
+    judgeModel: DEFAULT_FLOW_CONFIG.judgeModel,
+    remapTargetModel: DEFAULT_FLOW_CONFIG.remapTargetModel,
+    compactModel: DEFAULT_FLOW_CONFIG.compactModel
+  };
+  for (const [field, value] of Object.entries(flowDefaults)) {
+    if (!isDeprecatedNativeModel(source.flow?.[field])) continue;
+    if (config.flow === source.flow) config.flow = { ...source.flow };
+    config.flow[field] = value;
+    migrated.push(`flow.${field}`);
+    // A retired remap target should not silently activate routing to a new model.
+    if (field === 'remapTargetModel') config.flow.remapEnabled = false;
+  }
+
+  const allowed = source.subagentRouting?.allowedModels;
+  if (Array.isArray(allowed)) {
+    const remaining = allowed.filter((entry) => !isDeprecatedNativeModel(typeof entry === 'string' ? entry : entry?.id));
+    if (remaining.length !== allowed.length) {
+      config.subagentRouting = { ...source.subagentRouting, allowedModels: remaining };
+      migrated.push('subagentRouting.allowedModels');
+    }
+  }
+  const changed = migrated.length > 0;
+  return { config: changed ? config : source, changed, migrated };
+}
+
 export function sanitizeConfigPatch(currentCfg, patch) {
   const base = currentCfg && typeof currentCfg === 'object' ? JSON.parse(JSON.stringify(currentCfg)) : {};
   if (!patch || typeof patch !== 'object') return base;
@@ -503,7 +541,7 @@ export function createBundleController({
     contextLimit: 'auto',
     manualContextLimit: 0,
     fallbackContextLimit: 256000,
-    promptSuggestionModel: 'gemini-4-hydrogen-low',
+    promptSuggestionModel: DEFAULT_PROMPT_SUGGESTION_MODEL,
     modules: {
       theme: true,
       i18n: true,
@@ -578,7 +616,7 @@ export function createBundleController({
       return false;
     }
 
-    const userCfg = safeMode ? {} : readJsonSafe(path.join(USER_DIR, 'config.json'), {});
+    const userCfg = safeMode ? {} : migrateDeprecatedConfigModels(readJsonSafe(path.join(USER_DIR, 'config.json'), {})).config;
     const enabled = safeMode ? true : userCfg.enabled !== false;
     const channel = cliChannel || userCfg.channel || 'auto';
     const presetRaw = String(userCfg.preset || 'codex-pure-white').trim();
@@ -696,7 +734,7 @@ export function createBundleController({
     const promptSuggestionModel =
       rawPromptModel && !rawPromptModel.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(rawPromptModel)
         ? rawPromptModel
-        : 'gemini-4-hydrogen-low';
+        : DEFAULT_PROMPT_SUGGESTION_MODEL;
 
     activeConfig = {
       enabled,

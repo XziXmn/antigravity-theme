@@ -104,8 +104,88 @@ export const UPSTREAM_SPECS = Object.freeze({
 });
 
 // Clean Antigravity 2.35.1+ supplements missing from upstream packs
+// Connector and dialog copy from theme upstream 86ea1d4, followed by Antigravity 2.38 UI copy.
+const HOST_UI_SUPPLEMENTS = [
+  ["Sign In", "登录", "登入"],
+  ["No connectors available in this project", "此项目中没有可用的连接器", "此專案沒有可用的連接器"],
+  ["Loading connectors…", "正在加载连接器…", "正在載入連接器…"],
+  ["Loading connectors...", "正在加载连接器...", "正在載入連接器..."],
+  ["Turned off by your admin", "已被管理员停用", "已被管理員停用"],
+  ["Needs sign-in", "需要登录", "需要登入"],
+  ["Not responding", "无响应", "沒有回應"],
+  ["Starting…", "正在启动…", "正在啟動…"],
+  ["Starting...", "正在启动...", "正在啟動..."],
+  ["Paste a code instead", "改为粘贴授权码", "改為貼上授權碼"],
+  ["on for this conversation", "个已在此对话启用", "個已在此對話啟用"],
+  ["Create with Prompt", "用提示词创建", "使用提示詞建立"],
+  ["Set up remote automation in chat", "在对话中设置远程自动化", "在對話中設定遠端自動化"],
+  ["Set up or change a remote automation in chat", "在对话中设置或修改远程自动化", "在對話中設定或變更遠端自動化"],
+  ["Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you.", "描述要执行的任务和时间。智能体会询问所需细节并设置运行计划。", "描述要執行的工作與時間。代理會詢問所需細節並設定執行排程。"],
+  ["Set up in chat", "在对话中设置", "在對話中設定"],
+  ["Edit in chat", "在对话中编辑", "在對話中編輯"],
+  ["Copy thread link", "复制话题链接", "複製討論串連結"],
+  ["Copied thread link", "已复制话题链接", "已複製討論串連結"],
+  ["Thread link copied", "话题链接已复制", "討論串連結已複製"],
+  ["Quoted message", "引用的消息", "引用的訊息"],
+  ["Accept all", "全部接受", "全部接受"],
+  ["Reject all", "全部拒绝", "全部拒絕"],
+  ["Import from Chrome", "从 Chrome 导入", "從 Chrome 匯入"],
+  ["Chrome profile", "Chrome 配置文件", "Chrome 設定檔"],
+  ["Select Chrome profile", "选择 Chrome 配置文件", "選擇 Chrome 設定檔"],
+  ["Checking Chrome profiles...", "正在检查 Chrome 配置文件...", "正在檢查 Chrome 設定檔..."],
+  ["Could not check Chrome profiles.", "无法检查 Chrome 配置文件。", "無法檢查 Chrome 設定檔。"],
+  ["No local Chrome profile available. Managed and work profiles are excluded.", "没有可用的本地 Chrome 配置文件。受管理和工作用的配置文件已排除。", "沒有可用的本機 Chrome 設定檔。受管理和工作用的設定檔已排除。"],
+  ["Sites in Chrome", "Chrome 中的站点", "Chrome 中的網站"],
+  ["Signed in in Chrome", "已在 Chrome 中登录", "已在 Chrome 中登入"],
+  ["Search Chrome sites", "搜索 Chrome 中的站点", "搜尋 Chrome 中的網站"],
+  ["Back to Cookies by Site", "返回站点 Cookie 列表", "返回各網站的 Cookie 清單"],
+  ["No sites have cookies in this Chrome profile.", "此 Chrome 配置文件中没有保存任何站点的 Cookie。", "此 Chrome 設定檔沒有儲存任何網站的 Cookie。"],
+  ["No cookies found for the selected sites in Chrome.", "Chrome 中没有所选站点的 Cookie。", "Chrome 中沒有所選網站的 Cookie。"],
+  ["Couldn't load Chrome profiles.", "无法加载 Chrome 配置文件。", "無法載入 Chrome 設定檔。"],
+  ["Couldn't load Chrome sites.", "无法加载 Chrome 中的站点。", "無法載入 Chrome 中的網站。"],
+  ["Choose sites to sign into using your Chrome sessions. Nothing is selected until you choose it.", "选择要使用 Chrome 登录状态的站点。默认不选中任何站点。", "選擇要使用 Chrome 登入狀態的網站。預設不勾選任何網站。"],
+  ["Chrome blocked cookie access while running. Open chrome://inspect/#remote-debugging in Chrome, turn on remote debugging, then try again.", "Chrome 运行时阻止了 Cookie 访问。请在 Chrome 中打开 chrome://inspect/#remote-debugging，启用远程调试后重试。", "Chrome 執行時封鎖了 Cookie 存取。請在 Chrome 中開啟 chrome://inspect/#remote-debugging，啟用遠端偵錯後再試。"],
+  ["Chrome blocked cookie access while running. Open", "Chrome 运行时阻止了 Cookie 访问。请打开", "Chrome 執行時封鎖了 Cookie 存取。請開啟"],
+  ["in Chrome, turn on remote debugging, then try again.", "（在 Chrome 中），启用远程调试后重试。", "（在 Chrome 中），啟用遠端偵錯後再試。"],
+  ["Copy Chrome remote debugging link", "复制 Chrome 远程调试链接", "複製 Chrome 遠端偵錯連結"],
+  ["Copied Chrome remote debugging link", "已复制 Chrome 远程调试链接", "已複製 Chrome 遠端偵錯連結"],
+  ["Open Google Chrome on the machine running Antigravity.", "在运行 Antigravity 的电脑上打开 Google Chrome。", "在執行 Antigravity 的電腦上開啟 Google Chrome。"],
+  ["DevTools port is still closed. Please make sure Chrome is running with remote debugging enabled.", "DevTools 端口仍未开启。请确认 Chrome 正在运行并已启用远程调试。", "DevTools 連接埠仍未開啟。請確認 Chrome 正在執行並已啟用遠端偵錯。"],
+  ["No sites have cookies in the built-in browser.", "内置浏览器中没有保存任何站点的 Cookie。", "內建瀏覽器沒有儲存任何網站的 Cookie。"],
+  ["Cleared built-in browser data", "已清除内置浏览器数据", "已清除內建瀏覽器資料"],
+  ["Cleared built-in browser history", "已清除内置浏览器的浏览记录", "已清除內建瀏覽器的瀏覽記錄"],
+  ["Choose what to clear from the built-in browser. It can't be undone.", "选择要从内置浏览器中清除的数据。此操作无法撤销。", "選擇要從內建瀏覽器清除的資料。此操作無法復原。"],
+  ["Cookies, site storage and cache. Signs you out of all sites in the built-in browser and reloads its open tabs.", "清除 Cookie、站点存储和缓存。你会退出内置浏览器中所有站点的登录，已打开的标签页会重新加载。", "清除 Cookie、網站儲存空間和快取。你會登出內建瀏覽器中的所有網站，已開啟的分頁會重新載入。"],
+  ["An agent is using the built-in browser. Clearing its data signs the agent out of sites and may interrupt its task.", "智能体正在使用内置浏览器。清除数据会使智能体退出站点登录，可能中断任务。", "代理正在使用內建瀏覽器。清除資料會讓代理登出網站，可能中斷工作。"],
+  ["Clear visited URLs and autocomplete suggestions from the built-in browser.", "清除内置浏览器的访问记录和自动补全建议。", "清除內建瀏覽器的瀏覽記錄與自動完成建議。"],
+  ["Cookie name", "Cookie 名称", "Cookie 名稱"],
+  ["Computer app access", "桌面应用访问权限", "桌面應用程式存取權限"],
+  ["Computer use: app permissions", "桌面控制：应用权限", "桌面控制：應用程式權限"],
+  ["This app is blocked for computer use.", "桌面控制无法访问此应用。", "桌面控制無法存取此應用程式。"],
+  ["Waiting for you to approve computer app access", "正在等待你批准访问桌面应用", "正在等待你核准存取桌面應用程式"],
+  ["Waiting for computer app access approval", "正在等待桌面应用访问授权", "正在等待桌面應用程式存取授權"],
+  ["Stop all agents", "停止所有智能体", "停止所有代理"],
+  ["Context Window", "上下文窗口", "上下文視窗"],
+  ["Instructions and tools", "指令与工具", "指令與工具"],
+  ["Compacted since the last response; counts update after the next one.", "自上次回复后已压缩。计数将在下一次回复后更新。", "自上次回覆後已壓縮。計數將在下一次回覆後更新。"],
+  ["Compacting", "正在压缩", "正在壓縮"],
+  ["Compacting...", "正在压缩...", "正在壓縮..."],
+  ["Compacting…", "正在压缩…", "正在壓縮…"],
+];
+
+function hostUiSupplements(locale) {
+  const terms = Object.fromEntries(HOST_UI_SUPPLEMENTS.map(([key, cn, tw]) => [key, locale === 'zh-TW' ? tw : cn]));
+  if (locale === 'zh-SG') {
+    terms["Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you."] = "描述要执行的任务和时间。Agent会询问所需细节并设置运行计划。";
+    terms["An agent is using the built-in browser. Clearing its data signs the agent out of sites and may interrupt its task."] = "Agent正在使用内置浏览器。清除数据会使Agent退出站点登录，可能中断任务。";
+    terms["Stop all agents"] = "停止所有 Agent";
+  }
+  return terms;
+}
+
 const LOCAL_SUPPLEMENTS = {
   'zh-CN': {
+    ...hostUiSupplements('zh-CN'),
     'Higher limits on AI Ultra': 'AI Ultra 享有更高额度',
     'Upgrade to AI Ultra': '升级到 AI Ultra',
     'Applies to messages sent after this turn': '对本轮之后发送的消息生效',
@@ -142,6 +222,7 @@ const LOCAL_SUPPLEMENTS = {
     'Leaving Soon': '即将下线'
   },
   'zh-SG': {
+    ...hostUiSupplements('zh-SG'),
     'Higher limits on AI Ultra': 'AI Ultra 享有更高额度',
     'Upgrade to AI Ultra': '升级到 AI Ultra',
     'Applies to messages sent after this turn': '对本轮之后发送的消息生效',
@@ -178,6 +259,7 @@ const LOCAL_SUPPLEMENTS = {
     'Leaving Soon': '即将下线'
   },
   'zh-TW': {
+    ...hostUiSupplements('zh-TW'),
     'Higher limits on AI Ultra': 'AI Ultra 享有更高額度',
     'Upgrade to AI Ultra': '升級至 AI Ultra',
     'Applies to messages sent after this turn': '對本輪之後發送的訊息生效',
@@ -436,6 +518,12 @@ export async function syncChineseLocales({ fromLocalDir = '', dryRun = false } =
     },
     locales: localeStats
   };
+
+  const trackedUpstreams = existingUpstreams?.upstreams || {};
+  for (const [name, upstream] of Object.entries(upstreamsDoc.upstreams)) {
+    upstreamsDoc.upstreams[name] = { ...trackedUpstreams[name], ...upstream };
+  }
+  upstreamsDoc.upstreams = { ...trackedUpstreams, ...upstreamsDoc.upstreams };
 
   if (!dryRun) {
     fs.writeFileSync(UPSTREAMS_PATH, JSON.stringify(upstreamsDoc, null, 2) + '\n', 'utf8');

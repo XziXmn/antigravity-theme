@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-02T05:31:50.737Z",
+  "updatedAt": "2026-12-04T03:16:28.163Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -18,7 +18,8 @@
       "selectedPatches": {
         "1a5322e": "Streaming TPS guard and disabled quota windows",
         "b77fd49": "Fork and snapshot usage deduplication, with parent ownership for known child sessions",
-        "315b39e": "CDP fallback-port guard from PR #21"
+        "315b39e": "CDP fallback-port guard from PR #21",
+        "86ea1d4": "2.37+ connector, automation and popup localization (dictionary and contextual rules)."
       }
     },
     "langpack": {
@@ -127,18 +128,18 @@
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3078,
-      "sha256": "7869a9ff8a9c33de758550dc693c5ef7b50b65ff6d2551e7f7f8ea39864650cc"
+      "entries": 3136,
+      "sha256": "a539de9f650073fb85c8eb683742f82ba87b89beca7a0cad7cc96fd05f32092c"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3060,
-      "sha256": "d516a23aebfde377b80ce148524a1ebfbcdc4ca8ecad57e59588715871361ed0"
+      "entries": 3118,
+      "sha256": "821bffbd14fb6b97a6967350b165def371faf07a1da3d59ded382b618d7f6c88"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3078,
-      "sha256": "0d11be9d67fa2a326e61137c1a2b1f1f689e6d0ebb2fbc0886aedfba3693a19d"
+      "entries": 3136,
+      "sha256": "cff56c4627c2e83b2f85b7ee866b3197799734636a650ffb77fa1dcc3c9cc098"
     }
   }
 }

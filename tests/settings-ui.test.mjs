@@ -13,7 +13,12 @@ import {
   deriveEffortFromModelId,
   parseAgyModelsOutput
 } from '../core/daemon/prompt-suggest.mjs';
-import { sanitizeConfigPatch, syncAgentLanguageRule, AI_LANG_RULE_FILENAME } from '../core/daemon/paths.mjs';
+import {
+  AI_LANG_RULE_FILENAME,
+  migrateDeprecatedConfigModels,
+  sanitizeConfigPatch,
+  syncAgentLanguageRule
+} from '../core/daemon/paths.mjs';
 import {
   evaluateSystemPromptHook,
   evaluateAutoAllowHook,
@@ -178,6 +183,42 @@ test('openAllowlistedExternalLink only opens hardcoded github and feedback URLs'
   assert.equal(calls.length, 2, 'non-allowlisted keys must never invoke OS launcher');
 });
 
+test('saved config migrates retired native models and preserves custom and current model IDs', () => {
+  const saved = {
+    promptSuggestionModel: 'gemini-3.8-flash-low',
+    flow: {
+      judgeModel: 'gemini-3.8-flash-high',
+      remapTargetModel: 'gpt-oss-120b-medium',
+      remapEnabled: true,
+      compactModel: 'gemini-3.8-flash-low',
+      compactEnabled: true
+    },
+    subagentRouting: {
+      enabled: true,
+      allowedModels: ['gemini-3.8-flash-high', { id: 'gpt-oss-120b-medium' }, {
+        id: 'gemini-4-hydrogen-low', tier: 'fast', note: 'keep'
+      }, 'custom/gemini-3.8-flash-high']
+    }
+  };
+  const original = structuredClone(saved);
+  const { config, changed, migrated } = migrateDeprecatedConfigModels(saved);
+  assert.equal(changed, true);
+  assert.equal(migrated.length, 5);
+  assert.deepEqual(saved, original);
+  assert.deepEqual(config, {
+    promptSuggestionModel: 'gemini-4-hydrogen-low',
+    flow: {
+      judgeModel: 'gemini-4-hydrogen-low',
+      remapTargetModel: 'claude-sonnet-5-5-medium',
+      remapEnabled: false,
+      compactModel: '',
+      compactEnabled: true
+    },
+    subagentRouting: { enabled: true, allowedModels: saved.subagentRouting.allowedModels.slice(2) }
+  });
+  assert.deepEqual(migrateDeprecatedConfigModels(config), { config, changed: false, migrated: [] });
+});
+
 test('60-i18n-engine translates dynamic quota-exhausted banners while preserving model names', () => {
   const i18nDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
   const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
@@ -300,7 +341,7 @@ test('60-i18n-engine translates dynamic quota-exhausted banners while preserving
   assert.equal(textNodes[5].nodeValue, '查看套餐');
 });
 
-test('60-i18n-engine handles Antigravity 2.35.1 sentence-case labels, Thinking for Ns, Your plan, and running-state aria labels', () => {
+test('60-i18n-engine localizes Antigravity labels, connector dialogs and browser settings while preserving model names', () => {
   const i18nDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
   const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
@@ -335,12 +376,44 @@ test('60-i18n-engine handles Antigravity 2.35.1 sentence-case labels, Thinking f
     'Choose which key sends a message in the chat composer.',
     'Quote',
     'Low',
-    'Extra High'
+    'Extra High',
+    'Thinking for 4s…',
+    '3 tools · sign in for more',
+    'No connectors match "Calendar"',
+    'Import cookies from Chrome (3)',
+    'Clearing cookies and site data for github.com',
+    "Couldn't delete cookies for github.com",
+    'No connectors available in this project',
+    'Computer use: app permissions',
+    'Orchestrator',
+    'Orchestrator (Neon)',
+    'Manage',
+    'Agents',
+    'People',
+    'Finish signing in to',
+    'in your browser.',
+    'Ran',
+    'Running'
   ].map((s) => ({
     nodeType: 3,
     nodeValue: s,
     parentElement: mkEl()
   }));
+  {
+    const contexts = {
+      Manage: 'composer-connectors-manage',
+      Agents: 'chat-mention-section-header',
+      People: 'chat-mention-section-header',
+      'Finish signing in to': 'composer-connector-sign-in',
+      'in your browser.': 'composer-connector-sign-in'
+    };
+    for (const node of textNodes) {
+      const context = contexts[node.nodeValue];
+      if (context) {
+        node.parentElement.closest = (selector) => selector === `[data-testid="${context}"]` ? node.parentElement : null;
+      }
+    }
+  }
 
   const attrEls = [
     mkEl({ 'aria-label': 'Model, current: Gemini 4 Neon Extra High, Model cannot be changed while the agent is running' }),
@@ -348,7 +421,38 @@ test('60-i18n-engine handles Antigravity 2.35.1 sentence-case labels, Thinking f
     mkEl({ placeholder: 'Search shortcuts...' }),
     mkEl({ 'aria-label': 'Where the agent runs, current: This computer' })
   ];
-  const allWalkNodes = [...attrEls, ...textNodes];
+  const contextPanel = 'context-usage-panel';
+  const quotaPanel = 'model-quota-panel';
+  const panelText = [
+    ['Context Window', '上下文窗口', contextPanel],
+    ['Instructions and tools', '指令与工具', contextPanel],
+    ['Compacted since the last response; counts update after the next one.', '自上次回复后已压缩。计数将在下一次回复后更新。', contextPanel],
+    ['Compacting', '正在压缩'],
+    ['Free', '剩余', contextPanel],
+    ['% used', '% 已用', contextPanel],
+    [' of', ' /', contextPanel],
+    ['Free', 'Free'],
+    [' of', ' of'],
+    ['% used', '% used'],
+    ['% left', '% 剩余', quotaPanel],
+    ['% left', '% 剩余'],
+    ['Claude Opus 4.6, resets in 4h 30m', 'Claude Opus 4.6，4 小时 30 分钟后重置', quotaPanel],
+    ['Claude Opus 4.6, resets in 4h 30m', 'Claude Opus 4.6, resets in 4h 30m'],
+    ['42% used', '42% 已用', contextPanel],
+    ['120.5K of 1M tokens', '120.5K / 1M tokens', contextPanel]
+  ];
+  const panelNodes = panelText.map(([nodeValue, , testId]) => {
+    const parentElement = mkEl();
+    if (testId) parentElement.closest = (selector) => selector === `[data-testid="${testId}"]` ? parentElement : null;
+    return { nodeType: 3, nodeValue, parentElement };
+  });
+  const panelLabels = [
+    ['Context window 42% full', '上下文窗口已用 42%'],
+    ['Context window about 78% full, compacted since the last response', '上下文窗口约已用 78%（自上次回复后已压缩）'],
+    ['42% of the context window used', '上下文窗口已使用 42%']
+  ];
+  const panelLabelEls = panelLabels.map(([label]) => mkEl({ 'aria-label': label }));
+  const allWalkNodes = [...attrEls, ...textNodes, ...panelLabelEls, ...panelNodes];
 
   let walkIdx = -1;
   const headChildren = [];
@@ -447,6 +551,25 @@ test('60-i18n-engine handles Antigravity 2.35.1 sentence-case labels, Thinking f
   assert.equal(textNodes[11].nodeValue, '引用');
   assert.equal(textNodes[12].nodeValue, 'Low');
   assert.equal(textNodes[13].nodeValue, 'Extra High');
+  assert.deepEqual(textNodes.slice(14).map((node) => node.nodeValue), [
+    '正在思考 4s…',
+    '3 个工具 · 登录以启用更多',
+    '没有匹配“Calendar”的连接器',
+    '从 Chrome 导入 Cookie（3）',
+    '正在清除 github.com 的 Cookie 和站点数据',
+    '无法删除 github.com 的 Cookie',
+    '此项目中没有可用的连接器',
+    '桌面控制：应用权限',
+    'Orchestrator',
+    'Orchestrator (Neon)',
+    '管理',
+    '智能体',
+    '成员',
+    '请在浏览器中完成',
+    '的登录。',
+    '已运行',
+    '运行中'
+  ]);
 
   assert.equal(
     attrEls[0].getAttribute('aria-label'),
@@ -458,6 +581,12 @@ test('60-i18n-engine handles Antigravity 2.35.1 sentence-case labels, Thinking f
   );
   assert.equal(attrEls[2].getAttribute('placeholder'), '搜索快捷键...');
   assert.equal(attrEls[3].getAttribute('aria-label'), '智能体运行位置，当前：本机');
+  for (const [index, [source, expected]] of panelText.entries()) {
+    assert.equal(panelNodes[index].nodeValue, expected, source);
+  }
+  for (const [index, [source, expected]] of panelLabels.entries()) {
+    assert.equal(panelLabelEls[index].getAttribute('aria-label'), expected, source);
+  }
 });
 
 test('Multi-variant Chinese locales (zh-CN/zh-SG/zh-TW), greetings, file verbs, AI language rule sync, and settings modal layout guard', () => {
