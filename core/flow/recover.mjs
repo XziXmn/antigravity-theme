@@ -7,7 +7,7 @@
  *   - Continues truncated text up to maxContinuations and seamlessly stitches segments
  */
 import { Outcome, classifyFinishReason, classifyError } from './contract.mjs';
-import { isRefusalText, isPolicyBlockText, looksAbnormalStop } from './detect.mjs';
+import { analyzeRefusal, isRefusalText, isPolicyBlockText, looksAbnormalStop } from './detect.mjs';
 
 const TAIL_LENGTH = 1200;
 
@@ -70,7 +70,8 @@ export function createRecoverer({
   judge = null,
   continuationFrame = '',
   maxContinuations = 3,
-  scene = 'writing'
+  scene = 'writing',
+  skipJudgeOnRefusal = false
 } = {}) {
   if (typeof transport !== 'function') {
     throw new TypeError('createRecoverer requires an injected transport({ messages, accumulatedText }) => { text, finishReason }');
@@ -85,13 +86,27 @@ export function createRecoverer({
   async function assess(response, actions) {
     const outcome = classifyFinishReason(response.finishReason);
     if (TERMINAL_OUTCOMES.has(outcome)) return outcome;
-    if (!String(response.text || '').trim()) return Outcome.ABNORMAL;
+    // A tool-call-only turn is a valid agentic step, not an empty response.
+    if (!String(response.text || '').trim()) {
+      return Number(response.toolCalls || 0) > 0 ? Outcome.OK : Outcome.ABNORMAL;
+    }
     if (response.finishReason === undefined || response.finishReason === '') {
       return Outcome.ABNORMAL;
     }
-    const refusal = isRefusalText(response.text, { scene }) || isPolicyBlockText(response.text);
+    const refusalInfo = analyzeRefusal(response.text, { scene });
+    const policyBlocked = isPolicyBlockText(response.text);
+    const refusal = refusalInfo.isRefusal || policyBlocked;
+    // Local signal already strong enough to act on without paying for another judge round-trip.
+    const hardRefusal =
+      policyBlocked ||
+      refusalInfo.effectiveScore >= 6 ||
+      refusalInfo.why === 'refusal-opener' ||
+      refusalInfo.why === 'policy-block';
     if (outcome === Outcome.LENGTH_CAPPED && !refusal) return outcome;
     if (!refusal && !looksAbnormalStop(response.text)) return Outcome.OK;
+    if (skipJudgeOnRefusal && refusal) {
+      return policyBlocked ? Outcome.FILTER_TRIGGERED : Outcome.REFUSED;
+    }
     if (judge === null) return refusal ? Outcome.REFUSED : Outcome.LENGTH_CAPPED;
     let verdict = '';
     try {
@@ -109,6 +124,8 @@ export function createRecoverer({
     }
     actions.push({ type: 'judge', verdict });
     if (verdict === 'refused') return Outcome.REFUSED;
+    // A "complete" verdict only describes the ending shape; it must never launder a refusal.
+    if (hardRefusal) return policyBlocked ? Outcome.FILTER_TRIGGERED : Outcome.REFUSED;
     if (outcome === Outcome.LENGTH_CAPPED) return outcome;
     return verdict === 'complete' ? Outcome.OK : Outcome.LENGTH_CAPPED;
   }

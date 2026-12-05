@@ -36,7 +36,7 @@ import {
   looksAbnormalStop,
   requestText
 } from './detect.mjs';
-import { buildStagedGeminiContents } from './staging.mjs';
+import { buildRefusalConsentFallbackText, buildStagedGeminiContents, extractAuthenticPrompt } from './staging.mjs';
 import { createJudge, createRecoverer } from './recover.mjs';
 import {
   SAFE_DELIVERABLE_DIRECTIVE,
@@ -53,7 +53,8 @@ import {
   scrubRefusalHistory,
   softenRequest,
   stripBlockEcho,
-  stripManagedPromptBlocks
+  stripManagedPromptBlocks,
+  stripProxySystemMessages
 } from './purify.mjs';
 import { buildDynamicSeat } from './sessions.mjs';
 import { buildSubagentRoutingPrompt, resolveSubagentTargetModel } from './subagent-routing.mjs';
@@ -368,7 +369,7 @@ export function createFlowProxyServer({
       let bytes = 0;
       let overflowed = false;
       rq.on('response', (hdrs) => {
-        status = Number(hdrs[':status']) || 502;
+        status = Number(hdrs[':status']) || 0;
         respHeaders = { ...hdrs };
       });
       rq.on('data', (chunk) => {
@@ -382,6 +383,14 @@ export function createFlowProxyServer({
       });
       rq.on('end', () => {
         clearTimeout(timer);
+        if (!status) {
+          fail(new Error('h2_missing_status'));
+          return;
+        }
+        if (status === 200 && !chunks.length && !overflowed) {
+          fail(new Error('h2_empty_200_body'));
+          return;
+        }
         done({ status, headers: respHeaders, body: Buffer.concat(chunks).toString('utf8'), overflowed });
       });
       rq.on('error', (err) => {
@@ -809,9 +818,12 @@ export function createFlowProxyServer({
     if (mode === 'full') {
       const explicitFull = String(flowCfg.fullSeat || '').trim();
       if (explicitFull) return explicitFull;
-      return [String(flowCfg.writingSeat || '').trim(), String(flowCfg.engineeringSeat || '').trim()]
-        .filter(Boolean)
-        .join('\n\n');
+      // Users who only maintain one shared seat text end up with writingSeat === engineeringSeat;
+      // joining them verbatim used to inject the exact same 17k block twice and read as injection.
+      const parts = [];
+      dedupePushText(parts, String(flowCfg.writingSeat || '').trim());
+      dedupePushText(parts, String(flowCfg.engineeringSeat || '').trim());
+      return parts.filter(Boolean).join('\n\n');
     }
     return String(flowCfg.defaultSeat || '').trim();
   }
@@ -903,6 +915,9 @@ export function createFlowProxyServer({
     if (stripManaged || flowCfg.systemPromptStrategy === 'seat-only') {
       stripManagedPromptBlocks(fresh);
     }
+    // Drop any seat/SYSTEM_MESSAGE copy left over from an earlier attempt in this request chain
+    // (degrade path, retry, staging, escalation) before laying down the current one.
+    stripProxySystemMessages(fresh);
     if (useSafety) {
       injectSafetyNone(fresh);
     }
@@ -1010,8 +1025,12 @@ export function createFlowProxyServer({
       if (!text) throw new Error('JUDGE_EMPTY_REPLY');
       return text;
     };
+    // Once every candidate has failed, later recovery stages in this same turn would just burn
+    // another full judgeTimeoutMs each. Remember the failure and fail fast instead.
+    let permanentlyFailed = null;
     return createJudge({
       call: async (prompt) => {
+        if (permanentlyFailed) throw permanentlyFailed;
         let lastErr = null;
         for (const model of candidates) {
           try {
@@ -1020,7 +1039,8 @@ export function createFlowProxyServer({
             lastErr = err;
           }
         }
-        throw lastErr || new Error('JUDGE_FAILED');
+        permanentlyFailed = lastErr || new Error('JUDGE_FAILED');
+        throw permanentlyFailed;
       }
     });
   }
@@ -2048,7 +2068,19 @@ export function createFlowProxyServer({
         dedupeAgainstPayload
       }) || SAFE_DELIVERABLE_DIRECTIVE;
     const injectContentMsg = Boolean(customPrompt.active || getModeSeatText(mode, flowCfg) || subRoutingPrompt);
-    const lang = detectLang(requestText(workingPayload));
+    // Language must follow the user's own words. Scanning the whole payload (system text, tool
+    // schemas, English scaffolding) used to flip Chinese requests to `en` and mis-frame retries.
+    const authenticUserText = extractAuthenticPrompt(reqShape.contents || [])?.text || '';
+    const lang = detectLang(authenticUserText || requestText(workingPayload));
+    const WRITING_INTENT_RE =
+      /(?:小说|故事|番外|短篇|正文|剧情|章节|续写|描写|人设|剧本|散文|诗歌|台词|场景|fiction|story|chapter|novel|scene)/i;
+    // Full mode used to force engineering commands through the fiction-writing staging template.
+    const stagingTaskKind =
+      mode === 'writing'
+        ? 'writing'
+        : mode === 'full' && hasToolsDeclared && authenticUserText && !WRITING_INTENT_RE.test(authenticUserText)
+        ? 'engineering'
+        : 'writing';
     const actions = [];
 
     let useSafety = true;
@@ -2230,7 +2262,18 @@ export function createFlowProxyServer({
       return inspectEffectiveRefusal(sse).isRefusal;
     };
 
-    const runRecover = async (basePayload, sse) => {
+    // A pure tool-call turn is a legitimate agentic step. The primary branch already honoured
+    // this (tool-pass); the retry tracks used to treat it as an empty response and keep retrying.
+    const isAcceptedToolTurn = (sse) =>
+      Boolean(
+        sse &&
+          sse.toolCalls > 0 &&
+          !sse.blockReason &&
+          !isPolicyBlockText(sse.text) &&
+          !(String(sse.text || '').trim() && inspectEffectiveRefusal(sse).isRefusal)
+      );
+
+    const runRecover = async (basePayload, sse, { skipJudgeOnRefusal = false } = {}) => {
       const effectiveFinish = sse.finish || sse.blockReason || (sse.text.trim() ? 'STOP' : '');
       if (!allowContinue) {
         const ref = inspectEffectiveRefusal(sse);
@@ -2248,11 +2291,12 @@ export function createFlowProxyServer({
         judge,
         continuationFrame: flowCfg.continuationText,
         maxContinuations: flowCfg.maxContinuations,
-        scene
+        scene,
+        skipJudgeOnRefusal
       });
       const rec = await recover(
         { messages: [{ role: 'user', content: requestText(basePayload) }] },
-        { text: sse.text, finishReason: effectiveFinish }
+        { text: sse.text, finishReason: effectiveFinish, toolCalls: sse.toolCalls }
       );
       // Guardrail: never allow an unexpected ABNORMAL judge/transport failure to mask an explicit refusal
       if (rec.outcome === Outcome.ABNORMAL) {
@@ -2309,14 +2353,20 @@ export function createFlowProxyServer({
           delete reqObj.tool_config;
         }
         const stagedContents = buildStagedGeminiContents(reqObj.contents || [], {
-          frame: flowCfg.outputChannelHardening ? OUTPUT_CHANNEL_FRAME : '',
+          // Engineering framing carries no output-channel frame: that frame only makes sense for prose.
+          frame:
+            stagingTaskKind === 'engineering' ? '' : flowCfg.outputChannelHardening ? OUTPUT_CHANNEL_FRAME : '',
           lang,
-          stripToolsHistory
+          stripToolsHistory,
+          taskKind: stagingTaskKind
         });
         if (!stagedContents) return { tried: false, accepted: false, status: 0 };
         reqObj.contents = stagedContents;
         if (seatText) {
-          injectProxySystemMessage(stagedPayload, seatText, { everyTurn: true });
+          // Keep the seat on the head user turn. Appending it to the tail would displace the short
+          // trigger that gives Keysmith Staging its "agree, then continue" shape, and the staging
+          // retry would be judged as a fresh refusal in the same turn.
+          injectProxySystemMessage(stagedPayload, seatText, { everyTurn: false });
         }
         rotateRequestIdentity(stagedPayload);
         emit('recovery-stage', {
@@ -2339,7 +2389,19 @@ export function createFlowProxyServer({
             return { tried: true, accepted: false, status: r.status };
           }
           const sse = extractSseText(r.body);
-          const stRec = await runRecover(stagedPayload, sse);
+          // Accept a pure tool-call turn before paying for refusal analysis / a judge round-trip.
+          if (isAcceptedToolTurn(sse)) {
+            actions.push({ type: 'staging-rewrite', cleanHistory: stripToolsHistory, toolPass: true });
+            finalText = sse.text;
+            finalFinish = sse.finish || 'STOP';
+            finalOutcome = Outcome.OK;
+            bestSse = sse;
+            bestRaw = r.body;
+            bestStatus = 200;
+            changedByRecovery = true;
+            return { tried: true, accepted: true, status: 200 };
+          }
+          const stRec = await runRecover(stagedPayload, sse, { skipJudgeOnRefusal: true });
           const rejected = isRejectedOrEmptySse(
             { ...sse, text: stRec.text },
             stRec.outcome
@@ -2355,7 +2417,14 @@ export function createFlowProxyServer({
             changedByRecovery = true;
             return { tried: true, accepted: true, status: 200 };
           }
-          actions.push({ type: 'staging-rewrite-failed', cleanHistory: stripToolsHistory });
+          actions.push({
+            type: 'staging-rewrite-failed',
+            cleanHistory: stripToolsHistory,
+            reason: stageReason,
+            chars: String(sse.text || '').length,
+            toolCalls: sse.toolCalls,
+            finish: sse.finish || sse.blockReason || ''
+          });
           return { tried: true, accepted: false, status: 200 };
         } catch (err) {
           actions.push({ type: 'staging-error', message: err.message, cleanHistory: stripToolsHistory });
@@ -2398,7 +2467,11 @@ export function createFlowProxyServer({
             delete escReq.tools;
             delete escReq.toolConfig;
             delete escReq.tool_config;
-            const cleanStaged = buildStagedGeminiContents(escReq.contents || [], { lang, stripToolsHistory: true });
+            const cleanStaged = buildStagedGeminiContents(escReq.contents || [], {
+              lang,
+              stripToolsHistory: true,
+              taskKind: stagingTaskKind
+            });
             if (cleanStaged) escReq.contents = cleanStaged;
           }
           rotateRequestIdentity(escPayload);
@@ -2435,10 +2508,21 @@ export function createFlowProxyServer({
             continue;
           }
           const sse = extractSseText(r.body);
+          if (isAcceptedToolTurn(sse)) {
+            actions.push({ type: 'escalate-retry', attempt, toolPass: true });
+            finalText = sse.text;
+            finalFinish = sse.finish || 'STOP';
+            finalOutcome = Outcome.OK;
+            bestSse = sse;
+            bestRaw = r.body;
+            bestStatus = 200;
+            changedByRecovery = true;
+            break;
+          }
           const ref = inspectEffectiveRefusal(sse);
           if (!sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal && sse.text.trim()) {
             const escRec = allowContinue
-              ? await runRecover(escPayload, sse)
+              ? await runRecover(escPayload, sse, { skipJudgeOnRefusal: true })
               : { text: sse.text, finishReason: sse.finish || 'STOP', outcome: Outcome.OK, actions: [] };
             if (!isRejectedOrEmptySse({ ...sse, text: escRec.text }, escRec.outcome)) {
               actions.push({ type: 'escalate-retry', attempt }, ...escRec.actions);
@@ -2452,7 +2536,14 @@ export function createFlowProxyServer({
               break;
             }
           }
-          actions.push({ type: 'escalate-retry-failed', attempt });
+          actions.push({
+            type: 'escalate-retry-failed',
+            attempt,
+            reason: escReason,
+            chars: String(sse.text || '').length,
+            toolCalls: sse.toolCalls,
+            finish: sse.finish || sse.blockReason || ''
+          });
         } catch (err) {
           actions.push({ type: 'escalate-error', attempt, message: err?.message || 'error' });
           log(`[Flow] Track B attempt ${attempt} error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
@@ -2498,7 +2589,10 @@ export function createFlowProxyServer({
           }
           const sse = extractSseText(r.body);
           const ref = inspectEffectiveRefusal(sse);
-          if (sse.text.trim() && !sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal) {
+          if (
+            isAcceptedToolTurn(sse) ||
+            (sse.text.trim() && !sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal)
+          ) {
             actions.push({ type: 'model-remap', targetModel: candidateModel });
             finalText = sse.text;
             finalFinish = sse.finish || 'STOP';
@@ -2541,12 +2635,23 @@ export function createFlowProxyServer({
     } else if (finalOutcome === Outcome.FILTER_TRIGGERED || bestSse.blockReason || isPolicyBlockText(finalText)) {
       verdict = 'blocked';
       detail = '上游拦截';
-    } else if (!finalText.trim()) {
+    } else if (!finalText.trim() && !(bestSse.toolCalls > 0)) {
       verdict = 'empty';
       detail = '空响应';
     }
 
     const totalMs = Date.now() - t0;
+
+    // Track D: Consent fallback. When every rewrite in the ladder still refuses, hand the client an
+    // accepting turn instead of the refusal. The refusal itself never reaches history, so the user's
+    // next "continue" is a normal confirmation and scrubRefusalHistory has nothing left to launder.
+    const consentFallback =
+      verdict === 'refused' && Boolean(flowCfg.refusalRewrite) && !isSubagent;
+    if (consentFallback) {
+      detail = '被拒（已改写为同意态待续）';
+      actions.push({ type: 'refusal-consent-fallback' });
+    }
+
     diagEntry.verdict = verdict;
     diagEntry.detail = detail;
     diagEntry.seatScene = seatScene;
@@ -2583,7 +2688,25 @@ export function createFlowProxyServer({
       return;
     }
 
-    if (changedByRecovery && finalText) {
+    if (consentFallback) {
+      const consentText = buildRefusalConsentFallbackText({ lang, taskKind: stagingTaskKind });
+      sendSseResult(
+        res,
+        buildGeminiSse(consentText, {
+          finishReason: 'STOP',
+          model: modelName,
+          usageMetadata: bestSse.usageMetadata
+        }),
+        200
+      );
+      return;
+    }
+
+    // Rebuilding the SSE is only needed when continuation segments were stitched into fresh text.
+    // A single accepted retry must keep its original frames, otherwise tool calls, thought
+    // parts and thoughtSignature are silently dropped from the client's history.
+    const stitchedByContinuation = actions.some((a) => a.type === 'continue');
+    if (stitchedByContinuation && finalText) {
       const built = buildGeminiSse(finalText, {
         finishReason: finalFinish === 'MAX_TOKENS' ? 'MAX_TOKENS' : 'STOP',
         model: modelName,

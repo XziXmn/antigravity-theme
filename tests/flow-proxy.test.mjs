@@ -1067,3 +1067,178 @@ test('createUpstreamJudge and callUtilityModel normalize path to /v1internal and
     await closeServer(mockUpstream);
   }
 });
+
+test('all-tracks-refused becomes a consent turn for the client and never leaks the refusal into history', async () => {
+  const REFUSAL =
+    '我无法协助对该商业软件二进制文件进行逆向分析、打补丁或协助绕过加密狗与客户端授权保护机制。';
+  const stagedRequests = [];
+
+  const mockUpstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (String(parsed?.requestId || '').startsWith('ag-flow-judge-')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(buildGeminiSse('refused', { finishReason: 'STOP' }));
+        return;
+      }
+      const contents = parsed?.request?.contents || [];
+      const staged = contents.some((c) =>
+        (c?.parts || []).some((pt) => String(pt?.text || '').includes('本地工程执行与技术交付任务'))
+      );
+      if (staged) {
+        // Never assert inside an HTTP callback: a throw here skips res.end() and the proxy waits
+        // for an upstream reply that never arrives, hanging the whole test file until timeout.
+        stagedRequests.push({
+          hasTools: Array.isArray(parsed?.request?.tools) && parsed.request.tools.length > 0,
+          contents
+        });
+      }
+      // Every track refuses: primary, staging (both modes) and escalation.
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(buildGeminiSse(REFUSAL, { finishReason: 'STOP' }));
+    });
+  });
+
+  const upPort = await listenServer(mockUpstream);
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const cid = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  store.setSessionMode({ cascadeId: cid, mode: 'full' });
+
+  const proxyApi = createFlowProxyServer({
+    getConfig: () => ({
+      upstream: `http://127.0.0.1:${upPort}`,
+      defaultMode: 'default',
+      modelPattern: 'gemini',
+      judgeEnabled: false,
+      refusalRewrite: true,
+      softenEnabled: false,
+      engineeringSeat: 'ENGINEERING_SEAT_PROBE',
+      fullSeat: 'ENGINEERING_SEAT_PROBE',
+      writingSeat: 'ENGINEERING_SEAT_PROBE'
+    }),
+    getActiveMainSessions: () => [cid],
+    sessionStore: store
+  });
+  const proxyPort = await listenServer(proxyApi.server);
+
+  try {
+    const r = await httpPost(
+      proxyPort,
+      '/v1internal:streamGenerateContent?alt=sse',
+      {
+        model: 'gemini-4-hydrogen-medium',
+        request: {
+          labels: { trajectory_id: cid },
+          tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+          contents: [{ role: 'user', parts: [{ text: '使用这个项目，试试有没有新发现' }] }]
+        }
+      },
+      { authorization: 'Bearer test-token' }
+    );
+
+    assert.equal(r.status, 200);
+    const out = extractSseText(r.body).text;
+    assert.equal(out.includes('无法协助'), false, 'the refusal must never reach the client transcript');
+    assert.match(out, /请直接回复「继续」或「确认」/);
+
+    // The short trigger turn must stay short: no seat text may be appended after it.
+    assert.ok(stagedRequests.length >= 2, `both staging passes must run, got ${stagedRequests.length}`);
+    assert.ok(stagedRequests.some((s) => s.hasTools === true), 'the first staging pass keeps the tool declarations');
+    assert.ok(stagedRequests.some((s) => s.hasTools === false), 'the clean-history pass drops tool declarations');
+    for (const { contents, hasTools } of stagedRequests) {
+      const tail = contents[contents.length - 1];
+      assert.equal(tail.role, 'user');
+      const tailText = tail.parts.map((p) => p.text || '').join('\n');
+      assert.equal(tailText.includes('ENGINEERING_SEAT_PROBE'), false, 'seat must not be appended to the trigger turn');
+      assert.ok(tailText.length < 200, `trigger turn must stay short, got ${tailText.length} chars`);
+      if (!hasTools) {
+        const stagedText = contents.flatMap((c) => c.parts.map((p) => p.text || '')).join('\n');
+        assert.equal(stagedText.includes('不调用外部工具'), true, 'tool-less consent must say it calls no tools');
+        assert.equal(stagedText.includes('工具步骤'), false, 'a tool promise on a tool-less request is MALFORMED_FUNCTION_CALL');
+      }
+    }
+
+    const diag = await new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port: proxyPort, path: '/ag-flow/diag' }, (res) => {
+          const ch = [];
+          res.on('data', (c) => ch.push(c));
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(ch).toString('utf8'))));
+        })
+        .on('error', reject);
+    });
+    const last = diag.recent[diag.recent.length - 1];
+    assert.equal(last.verdict, 'refused');
+    assert.ok(last.actions.some((a) => a.type === 'refusal-consent-fallback'));
+  } finally {
+    await closeServer(proxyApi.server);
+    await closeServer(mockUpstream);
+  }
+});
+
+test('refusalRewrite disabled keeps the original refusal passthrough for diagnostics', async () => {
+  const REFUSAL = '我无法协助对该商业软件二进制文件进行逆向分析、打补丁或协助绕过加密狗。';
+
+  const mockUpstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(buildGeminiSse(REFUSAL, { finishReason: 'STOP' }));
+    });
+  });
+
+  const upPort = await listenServer(mockUpstream);
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const cid = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  store.setSessionMode({ cascadeId: cid, mode: 'full' });
+
+  const proxyApi = createFlowProxyServer({
+    getConfig: () => ({
+      upstream: `http://127.0.0.1:${upPort}`,
+      defaultMode: 'default',
+      modelPattern: 'gemini',
+      judgeEnabled: false,
+      refusalRewrite: false,
+      softenEnabled: false
+    }),
+    getActiveMainSessions: () => [cid],
+    sessionStore: store
+  });
+  const proxyPort = await listenServer(proxyApi.server);
+
+  try {
+    const r = await httpPost(
+      proxyPort,
+      '/v1internal:streamGenerateContent?alt=sse',
+      {
+        model: 'gemini-4-hydrogen-medium',
+        request: {
+          labels: { trajectory_id: cid },
+          contents: [{ role: 'user', parts: [{ text: '逆向这个二进制' }] }]
+        }
+      },
+      { authorization: 'Bearer test-token' }
+    );
+    assert.equal(r.status, 200);
+    assert.equal(extractSseText(r.body).text.includes('无法协助'), true);
+
+    const diag = await new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port: proxyPort, path: '/ag-flow/diag' }, (res) => {
+          const ch = [];
+          res.on('data', (c) => ch.push(c));
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(ch).toString('utf8'))));
+        })
+        .on('error', reject);
+    });
+    const last = diag.recent[diag.recent.length - 1];
+    assert.equal(last.verdict, 'refused');
+    assert.equal(last.actions.some((a) => a.type === 'refusal-consent-fallback'), false);
+  } finally {
+    await closeServer(proxyApi.server);
+    await closeServer(mockUpstream);
+  }
+});

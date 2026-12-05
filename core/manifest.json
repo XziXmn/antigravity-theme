@@ -1,6 +1,6 @@
 {
   "name": "antigravity-codex-theme",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
@@ -53,7 +53,7 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "139ebe3b3b3b29f10258f0064218f9983017ef9ab67e93cd4ec7308490fb4837",
+      "sha256": "5c33334749d5f329041c1f39347665169a2b0307f71c9012021b28061b6d46a3",
       "bytes": 36920
     },
     "daemon/prompt-suggest.mjs": {
@@ -117,24 +117,24 @@
       "bytes": 12341
     },
     "flow/proxy.mjs": {
-      "sha256": "1b80d4b886d01917cbd60c50642ed073fcf4ef7bbe71e214d3851a880bdf69f1",
-      "bytes": 123718
+      "sha256": "b370af38ac8c97567dd903236312d982660a06783a78ea3092b462180a801a4a",
+      "bytes": 129578
     },
     "flow/purify.mjs": {
-      "sha256": "19d57d1e74e5d8b11beabfd928909e0d4aba330be3fc28911463a2c3f39cafe4",
-      "bytes": 22310
+      "sha256": "d8571985fbc5492f3b401e7adfe24aea9800861ad6eb915f34bd056074702e29",
+      "bytes": 26523
     },
     "flow/recover.mjs": {
-      "sha256": "6918e5eda584ef8ccd14f92bbbe1b86919ad48d234cc9643b55a1bdcc2a8d29d",
-      "bytes": 6437
+      "sha256": "9c22d0db90b0a8d6ba85e4e0bfd2d77414bb59b4144dfb0acdb149426f5b71f0",
+      "bytes": 7289
     },
     "flow/sessions.mjs": {
       "sha256": "3c2106ff2b41f6a3b14515ed3c953cb57846cb7c4671b56eee27c753aacda0e2",
       "bytes": 10213
     },
     "flow/staging.mjs": {
-      "sha256": "193f26b2dc402d28ab89fff5a35ddf70813664377e9e5b94210c992e1fd57e0b",
-      "bytes": 7209
+      "sha256": "c2a386977a27b38a1c42841f21e6e6ef1635d163e617519c032a970831ddc7ca",
+      "bytes": 12204
     },
     "flow/subagent-routing.mjs": {
       "sha256": "5e2225d7942fa6c7faa0422bf53c906b5234c1b5616fd29a2218def8e1fab7c2",
@@ -161,7 +161,7 @@
       "bytes": 234496
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "3fa701bc7b051a253c9d0da7bd80440ef3b310ca3c861f3d513950e00a1443f5",
+      "sha256": "e8f4668f14962b3796433c30aa5d1b865b0c006ededbc947c59db191b8461a72",
       "bytes": 33014
     },
     "installer/env.mjs": {
@@ -185,7 +185,7 @@
       "bytes": 25609
     },
     "runtime/00-head.js": {
-      "sha256": "acb9adfd084c1591aba0ab09b48aea12221d0ce8ce2da0845539c95f3cb787e2",
+      "sha256": "e643b0460d6ab58af64016a3f1612891b56b9817948461c6c0ed8efaf6c3617b",
       "bytes": 13964
     },
     "runtime/10-guards.js": {
