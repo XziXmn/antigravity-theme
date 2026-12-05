@@ -1289,19 +1289,34 @@ export function createFlowProxyServer({
       return;
     }
 
-    const sessionCfg = isSubagent ? existingCfg : sessionStore.getSessionConfig(origTraj, { autoClaim: true });
+    // Draft claiming is only legitimate for a genuinely new main conversation (no prior model turn).
+    // Without this guard an old chat whose trajectory is still bouncing around a window would steal
+    // the `__draft__:main` binding that a different window just picked for its blank new chat.
+    const reqContentsForClaim = Array.isArray((origPayload.request || origPayload)?.contents)
+      ? (origPayload.request || origPayload).contents
+      : [];
+    const hasPriorModelTurn = reqContentsForClaim.some((m) => m && m.role === 'model');
+    // A background-tab heuristic hit is really an unknown *main* conversation: treat it like one so
+    // it may claim its own draft, but never let it inherit a foreground window's mode.
+    const treatAsMain = !isSubagent || Boolean(subInfo.heuristicOnly);
+    const canAutoClaimDraft = treatAsMain && Boolean(origTraj) && !hasPriorModelTurn;
+    const sessionCfg = treatAsMain
+      ? sessionStore.getSessionConfig(origTraj, { autoClaim: canAutoClaimDraft })
+      : existingCfg;
 
     let mode = sessionCfg.mode || 'default';
-    if (!sessionCfg.explicit) {
-      const candidateParents = [subInfo.parentId, ...activeMainIds].filter(Boolean);
-      for (const pid of candidateParents) {
-        const pCfg = sessionStore.getSessionConfig(pid, { autoClaim: false });
+    if (!treatAsMain && !sessionCfg.explicit) {
+      // Only genuine subagents / orchestrator workers inherit their parent's mode.
+      // Main sessions and background-tab heuristics must never borrow another window's mode:
+      // `activeMainIds` keeps up to 12 recently seen conversations, so walking that list would
+      // silently hand a `default` chat the `full` writing seat (or vice versa) another window owns.
+      const parentPid = subInfo.parentId || activeMainIds[0] || '';
+      if (parentPid) {
+        const pCfg = sessionStore.getSessionConfig(parentPid, { autoClaim: false });
         if (pCfg && pCfg.explicit && pCfg.mode) {
           mode = pCfg.mode;
-          break;
         }
-      }
-      if (mode === 'default') {
+      } else {
         const draftMain = sessionStore.getSessionConfig('', { paneKey: 'main', autoClaim: false });
         if (draftMain && draftMain.explicit && draftMain.mode) {
           mode = draftMain.mode;
