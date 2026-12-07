@@ -171,6 +171,35 @@ const HOST_UI_SUPPLEMENTS = [
   ["Compacting", "正在压缩", "正在壓縮"],
   ["Compacting...", "正在压缩...", "正在壓縮..."],
   ["Compacting…", "正在压缩…", "正在壓縮…"],
+  ["Cloud", "云端", "雲端"],
+  ["Controls permissions for cloud conversations.", "控制智能体在云端对话中的操作权限。", "控制代理在雲端對話中的操作權限。"],
+  ["Your Cloud setting", "当前为您的云端默认设置", "目前為您的雲端預設設定"],
+  ["Clone from Cloud", "从云端克隆", "從雲端複製"],
+  ["Open in Cloud", "在云端打开", "在雲端開啟"],
+  ["Open in Remote", "在远程打开", "在遠端開啟"],
+  ["Search Cloud…", "搜索云端…", "搜尋雲端…"],
+  ["Search Remote…", "搜索远程…", "搜尋遠端…"],
+  ["The cloud workspace is not running", "云端工作区未运行", "雲端工作區未執行"],
+  ["The remote workspace is not running", "远程工作区未运行", "遠端工作區未執行"],
+  ["Messaging subagents isn't supported in cloud conversations yet.", "云端对话暂不支持直接向子智能体发送消息。", "雲端對話暫不支援直接向子代理傳送訊息。"],
+  ["Messaging subagents isn't supported in remote conversations yet.", "远程对话暂不支持直接向子智能体发送消息。", "遠端對話暫不支援直接向子代理傳送訊息。"],
+  ["Cloud agents are busy", "云端智能体繁忙", "雲端代理忙碌中"],
+  ["Only GitHub repos are included in Cloud", "云端模式仅包含 GitHub 仓库", "雲端模式僅包含 GitHub 儲存庫"],
+  ["Failed to create cloud project", "创建云端项目失败", "建立雲端專案失敗"],
+  ["Pick up this cloud conversation on your phone or in any browser. Scan the QR code or open the link below.", "在手机或任意浏览器中接续此云端对话。请扫描二维码或打开下方链接。", "在手機或任何瀏覽器中繼續此雲端對話。請掃描 QR 碼或開啟下方連結。"],
+  ["Error: Artifacts from cloud conversations are not available here.", "错误：此处无法访问云端对话中的交付工件。", "錯誤：此處無法存取雲端對話中的交付成品。"],
+  ["Available in Cloud", "云端可用", "可在雲端使用"],
+  ["Uses your local files and tools. Schedules only.", "使用您的本地文件与工具，仅支持定时计划。", "使用您的本機檔案與工具，僅支援排程。"],
+  ["Runs even when your computer is off. Schedules and events.", "即使电脑关机也能运行，支持定时计划与事件触发。", "即使電腦關機也能執行，支援排程與事件觸發。"],
+  ["Runs even when your computer is off. Schedules only.", "即使电脑关机也能运行，仅支持定时计划。", "即使電腦關機也能執行，僅支援排程。"],
+  ["Subtitle", "副标题", "副標題"],
+  ["Automatically pin conversations when you send a message. Unpin as needed to keep your Pinned list focused.", "发送消息时自动置顶对话。可按需取消置顶，保持置顶列表精简聚焦。", "傳送訊息時自動釘選對話。可視需要取消釘選，讓清單保持精簡。"],
+  ["Keep running conversations in a separate Working section instead of in the Inbox.", "将运行中的对话单独归入「正在工作」分组，而不放在收件箱中。", "將執行中的對話移到獨立的「工作中」區段。"],
+  ["Move idle Inbox conversations to Resolved automatically after the selected time.", "在选定时间后自动将空闲的收件箱对话移至「已解决」。", "在選定的時間後，自動將收件匣中閒置的對話移到「已解決」。"],
+  ["Working Section", "「正在工作」分组", "「工作中」區段"],
+  ["Locked while grouped by Status", "按状态分组时已锁定", "依狀態分組時鎖定"],
+  ["Workspace + Worktree", "工作区 + Worktree", "工作區 + Worktree"],
+  ["Project + Worktree", "项目 + Worktree", "專案 + Worktree"],
 ];
 
 function hostUiSupplements(locale) {
@@ -179,6 +208,10 @@ function hostUiSupplements(locale) {
     terms["Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you."] = "描述要执行的任务和时间。Agent会询问所需细节并设置运行计划。";
     terms["An agent is using the built-in browser. Clearing its data signs the agent out of sites and may interrupt its task."] = "Agent正在使用内置浏览器。清除数据会使Agent退出站点登录，可能中断任务。";
     terms["Stop all agents"] = "停止所有 Agent";
+    terms["Controls permissions for cloud conversations."] = "控制 Agent 在云端对话中的操作权限。";
+    terms["Messaging subagents isn't supported in cloud conversations yet."] = "云端对话暂不支持直接向 Subagent 发送消息。";
+    terms["Messaging subagents isn't supported in remote conversations yet."] = "远程对话暂不支持直接向 Subagent 发送消息。";
+    terms["Cloud agents are busy"] = "云端 Agent 繁忙";
   }
   return terms;
 }

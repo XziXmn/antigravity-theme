@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildExecutorChain, classifyModelLane, extractNativeOrchestratorMeta } from './plan-execute.mjs';
-import { testMagpieModel } from './magpie-bridge.mjs';
+import { isTransientRequestError, testMagpieModel } from './magpie-bridge.mjs';
 
 export { extractNativeOrchestratorMeta };
 
@@ -316,7 +316,7 @@ export async function probeMagpieGateway({
   apiKey = '',
   customHome = '',
   fetchImpl = globalThis.fetch,
-  timeoutMs = 3500
+  timeoutMs = 6000
 } = {}) {
   if (typeof fetchImpl !== 'function') {
     return { reachable: false, baseUrl: '', version: '', models: [], error: 'fetch unavailable' };
@@ -329,20 +329,35 @@ export async function probeMagpieGateway({
     'User-Agent': 'antigravity-theme/1.4.5'
   };
 
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-  try {
-    const [helloRes, modelsRes] = await Promise.all([
-      fetchImpl(`${targetBase}/api/hello`, { headers, signal: ctrl ? ctrl.signal : undefined }).catch(() => null),
-      fetchImpl(`${targetBase}/v1/models`, { headers, signal: ctrl ? ctrl.signal : undefined })
-    ]);
-
-    let hello = null;
-    if (helloRes && helloRes.ok) {
-      try {
-        hello = await helloRes.json();
-      } catch {}
+  async function fetchCatalog() {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const options = { headers, signal: ctrl.signal };
+      const [hello, catalog] = await Promise.all([
+        Promise.resolve().then(() => fetchImpl(`${targetBase}/api/hello`, options))
+          .then((response) => response?.ok ? response.json() : null).catch(() => null),
+        Promise.resolve().then(() => fetchImpl(`${targetBase}/v1/models`, options))
+          .then(async (response) => ({ response, body: response?.ok ? await response.json() : null }))
+      ]);
+      return { hello, modelsRes: catalog.response, body: catalog.body };
+    } finally {
+      clearTimeout(timer);
+      ctrl.abort();
     }
+  }
+
+  try {
+    let catalog;
+    try {
+      catalog = await fetchCatalog();
+    } catch (err) {
+      const detail = `${err?.message || ''} ${err?.code || ''} ${err?.cause?.code || ''}`;
+      if (err?.name !== 'AbortError' && err?.name !== 'TimeoutError' && !isTransientRequestError(0, detail)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      catalog = await fetchCatalog();
+    }
+    const { hello, modelsRes, body } = catalog;
 
     if (!modelsRes || !modelsRes.ok) {
       const status = modelsRes ? modelsRes.status : 0;
@@ -355,7 +370,6 @@ export async function probeMagpieGateway({
       };
     }
 
-    const body = await modelsRes.json();
     const rawList = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
     const models = [];
     for (const item of rawList) {
@@ -402,13 +416,56 @@ export async function probeMagpieGateway({
       models: [],
       error: err?.message || 'probe timeout'
     };
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
-export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAULT_MAGPIE_CONFIG) {
+/**
+ * Allocates a thinking-level slot for one variant.
+ *
+ * Antigravity resolves `MODEL_PLACEHOLDER_Mxxxx` against the catalogue it last received from
+ * `fetchAvailableModels`, so the number a variant lives on must not move while a conversation is
+ * running: an in-flight agent turn that asks for M1018 gets `unknown model key` the moment a later
+ * refresh puts that variant somewhere else. When a `slotMap` is supplied the assignment is sticky —
+ * an existing entry is reused verbatim and only genuinely new variants consume a free slot.
+ */
+function createSlotAllocator(slotMap) {
+  if (!slotMap || typeof slotMap !== 'object') return null;
+  const used = new Set();
+  for (const [variantId, raw] of Object.entries(slotMap)) {
+    const num = Number(raw);
+    if (!Number.isInteger(num)) {
+      delete slotMap[variantId];
+      continue;
+    }
+    if (num < MAGPIE_PLACEHOLDER_START || num > MAGPIE_PLACEHOLDER_MAX || used.has(num)) {
+      delete slotMap[variantId];
+      continue;
+    }
+    used.add(num);
+  }
+  let cursor = MAGPIE_PLACEHOLDER_START;
+  return {
+    take(variantId) {
+      const existing = Number(slotMap[variantId]);
+      if (Number.isInteger(existing) && existing >= MAGPIE_PLACEHOLDER_START && existing <= MAGPIE_PLACEHOLDER_MAX) {
+        used.add(existing);
+        return existing;
+      }
+      while (cursor <= MAGPIE_PLACEHOLDER_MAX && used.has(cursor)) cursor++;
+      if (cursor > MAGPIE_PLACEHOLDER_MAX) return null;
+      const num = cursor;
+      used.add(num);
+      slotMap[variantId] = num;
+      return num;
+    }
+  };
+}
+
+export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAULT_MAGPIE_CONFIG, options = {}) {
   const cfg = normalizeMagpieConfig(magpieCfg);
+  // `slotMap` is optional: without it the historical sequential numbering (1000, 1001, …) is
+  // preserved for callers that only need a throwaway index (tests, one-shot previews).
+  const allocator = createSlotAllocator(options && typeof options === 'object' ? options.slotMap : null);
   const allModelsById = new Map();
   for (const m of discoveredModels || []) {
     if (m && m.id) allModelsById.set(m.id, m);
@@ -431,7 +488,7 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
   let injectedModelCount = 0;
 
   for (const m of pickerModels) {
-    if (slot > MAGPIE_PLACEHOLDER_MAX) break;
+    if (!allocator && slot > MAGPIE_PLACEHOLDER_MAX) break;
     const baseKey = magpieBaseKeyForModel(m.id);
     const levels = normalizeModelEfforts(m.reasoningLevels);
 
@@ -439,9 +496,10 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
       const supportedThinkingLevels = [];
       let anyEmitted = false;
       for (const lvl of levels) {
-        if (slot > MAGPIE_PLACEHOLDER_MAX) break;
         const variantId = `${baseKey}-${lvl}`;
-        const placeholder = `MODEL_PLACEHOLDER_M${slot++}`;
+        const slotNum = allocator ? allocator.take(variantId) : slot++;
+        if (slotNum === null || slotNum > MAGPIE_PLACEHOLDER_MAX) break;
+        const placeholder = `MODEL_PLACEHOLDER_M${slotNum}`;
         const effortLabel = EFFORT_LABELS[lvl] || lvl;
         const displayName = `${m.displayName} (${effortLabel})`;
         const entryMeta = {
@@ -476,7 +534,9 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
     } else {
       const lvl = levels[0] || '';
       const variantId = baseKey;
-      const placeholder = `MODEL_PLACEHOLDER_M${slot++}`;
+      const slotNum = allocator ? allocator.take(variantId) : slot++;
+      if (slotNum === null || slotNum > MAGPIE_PLACEHOLDER_MAX) break;
+      const placeholder = `MODEL_PLACEHOLDER_M${slotNum}`;
       const entryMeta = {
         variantId,
         baseKey,
@@ -512,17 +572,17 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
     injectedModelCount,
     injectedVariantCount: sortModelIds.length,
     injectedOrchCount: 0,
-    slotCount: slot - MAGPIE_PLACEHOLDER_START
+    slotCount: allocator ? sortModelIds.length : slot - MAGPIE_PLACEHOLDER_START
   };
 }
 
-export function injectMagpieModelsIntoAvailableModels(availData, magpieCfg, discoveredModels = []) {
+export function injectMagpieModelsIntoAvailableModels(availData, magpieCfg, discoveredModels = [], options = {}) {
   const cfg = normalizeMagpieConfig(magpieCfg);
   // Enabling the gateway implies injection: there is no separate opt-in.
   if (!availData || typeof availData !== 'object' || !cfg.enabled) {
     return { mutated: false, data: availData, stats: { models: 0, variants: 0 } };
   }
-  const index = buildMagpieCatalogIndex(discoveredModels, cfg);
+  const index = buildMagpieCatalogIndex(discoveredModels, cfg, options);
   if (index.injectedVariantCount === 0) {
     return { mutated: false, data: availData, stats: { models: 0, variants: 0 } };
   }
@@ -741,6 +801,7 @@ export function createMagpieBridge({
   getApiKey = () => '',
   customHome = '',
   fetchImpl = globalThis.fetch,
+  cacheFile = '',
   log = () => {}
 } = {}) {
   let lastProbe = null;
@@ -756,19 +817,122 @@ export function createMagpieBridge({
   let nativeModels = [];
   let nativeMeta = extractNativeOrchestratorMeta(null);
   const cooldownMap = new Map();
+  /**
+   * The last gateway catalogue that actually answered. A probe failure must never erase it: an
+   * in-flight agent turn is pinned to a `MODEL_PLACEHOLDER_Mxxxx`, and returning an empty list to
+   * `fetchAvailableModels` deletes that enum from the language server's global catalogue, which
+   * aborts the turn with `unknown model key`. Keeping the previous healthy list means a gateway
+   * hiccup degrades to "models stay selectable" instead of "running conversation dies".
+   */
+  let lastGoodModels = [];
+  let lastGoodBaseUrl = '';
+  /** `variantId -> numeric slot`, persisted so a restart cannot renumber a live conversation. */
+  const slotMap = Object.create(null);
+
+  function loadCatalogCache() {
+    if (!cacheFile) return;
+    try {
+      if (!fs.existsSync(cacheFile)) return;
+      const raw = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const models = Array.isArray(raw?.models) ? raw.models.filter((m) => m && m.id) : [];
+      if (models.length > 0) lastGoodModels = models;
+      if (typeof raw?.baseUrl === 'string' && raw.baseUrl) lastGoodBaseUrl = raw.baseUrl;
+      const seen = new Set();
+      if (raw?.slotMap && typeof raw.slotMap === 'object') {
+        for (const [variantId, slot] of Object.entries(raw.slotMap)) {
+          const num = Number(slot);
+          if (!variantId) continue;
+          if (!Number.isInteger(num)) continue;
+          if (num < MAGPIE_PLACEHOLDER_START || num > MAGPIE_PLACEHOLDER_MAX) continue;
+          if (seen.has(num)) continue;
+          seen.add(num);
+          slotMap[variantId] = num;
+        }
+      }
+    } catch {}
+  }
+
+  function persistCatalogCache() {
+    if (!cacheFile) return;
+    if (lastGoodModels.length === 0 && Object.keys(slotMap).length === 0) return;
+    const payload = JSON.stringify({
+      version: 1,
+      savedAt: Date.now(),
+      baseUrl: lastGoodBaseUrl,
+      models: lastGoodModels,
+      slotMap
+    });
+    try {
+      const tmp = `${cacheFile}.tmp`;
+      fs.writeFileSync(tmp, payload, 'utf8');
+      fs.renameSync(tmp, cacheFile);
+    } catch {
+      try {
+        fs.writeFileSync(cacheFile, payload, 'utf8');
+      } catch {}
+    }
+  }
+
+  /**
+   * Models the user is actively pointing at — picker selection, orchestrator, executor, queue.
+   * A provider that drops out of `/v1/models` for one probe must not take these away, otherwise a
+   * turn that is already streaming against one of them loses its catalogue entry mid-flight.
+   */
+  function stickyModelIds(cfg) {
+    const ids = new Set();
+    for (const id of cfg.selectedModels || []) if (id) ids.add(String(id));
+    if (cfg.orchestratorModel) ids.add(String(cfg.orchestratorModel));
+    if (cfg.executorModel) ids.add(String(cfg.executorModel));
+    for (const entry of cfg.executorQueue || []) {
+      if (entry && entry.model) ids.add(String(entry.model));
+    }
+    return ids;
+  }
+
+  function mergeWithStickyModels(freshModels, cfg) {
+    const list = Array.isArray(freshModels) ? freshModels.filter((m) => m && m.id) : [];
+    if (lastGoodModels.length === 0) return list;
+    const freshIds = new Set(list.map((m) => m.id));
+    const sticky = stickyModelIds(cfg);
+    const carried = [];
+    for (const model of lastGoodModels) {
+      if (!model || !model.id || freshIds.has(model.id)) continue;
+      if (!sticky.has(String(model.id))) continue;
+      carried.push(model);
+      freshIds.add(model.id);
+    }
+    return carried.length > 0 ? [...list, ...carried] : list;
+  }
+
+  /**
+   * The catalogue the rest of the module builds placeholders from. Once a healthy probe has landed
+   * this is that list; a later failed probe keeps serving it rather than collapsing to nothing.
+   */
+  function getEffectiveModels() {
+    if (lastGoodModels.length > 0) return lastGoodModels;
+    return Array.isArray(lastProbe?.models) ? lastProbe.models : [];
+  }
 
   function rebuildCatalogIndex() {
     const cfg = normalizeMagpieConfig(getConfig());
-    const models = Array.isArray(lastProbe?.models) ? lastProbe.models : [];
+    const models = getEffectiveModels();
     lastCatalogCfgSig = JSON.stringify({
       syncMode: cfg.syncMode,
       selectedModels: cfg.selectedModels,
       defaultEfforts: cfg.defaultEfforts,
-      count: models.length
+      count: models.length,
+      ids: models.map((m) => m && m.id).join('\n')
     });
-    cachedCatalogIndex = { ...buildMagpieCatalogIndex(models, cfg), nativeModels };
+    const before = Object.keys(slotMap).length;
+    cachedCatalogIndex = { ...buildMagpieCatalogIndex(models, cfg, { slotMap }), nativeModels };
+    // New variants just claimed numbers; remember them so the next process start reuses them.
+    if (Object.keys(slotMap).length !== before) persistCatalogCache();
     return cachedCatalogIndex;
   }
+
+  // Restored before any probe runs, so the first `fetchAvailableModels` after a daemon restart
+  // already answers with the catalogue the language server was previously told to expect.
+  loadCatalogCache();
 
   /**
    * Records the native model list. Called from the available-models handler, which sees the
@@ -815,10 +979,25 @@ export function createMagpieBridge({
         });
         lastProbe = res;
         lastProbeAt = Date.now();
-        rebuildCatalogIndex();
+        // A reachable gateway with a non-empty list is the new truth. A failure — timeout, 401,
+        // 503, empty body — must not erase the last healthy catalogue, or every running turn
+        // pinned to a `MODEL_PLACEHOLDER_Mxxxx` would fail on the next request.
+        if (res && res.reachable && Array.isArray(res.models) && res.models.length > 0) {
+          lastGoodModels = mergeWithStickyModels(res.models, cfg);
+          if (res.baseUrl) lastGoodBaseUrl = res.baseUrl;
+          rebuildCatalogIndex();
+          persistCatalogCache();
+        } else {
+          rebuildCatalogIndex();
+        }
         return res;
       } catch (err) {
         log(`[Magpie] probe error: ${err?.message || err}`);
+        // Same reasoning as the unreachable branch above: keep serving the last good catalogue.
+        try {
+          lastProbeAt = Date.now();
+          rebuildCatalogIndex();
+        } catch {}
         return { reachable: false, baseUrl: '', version: '', models: [], error: err?.message || 'probe error' };
       } finally {
         inFlight = null;
@@ -831,20 +1010,21 @@ export function createMagpieBridge({
     const cfg = normalizeMagpieConfig(getConfig());
     if (!cfg.enabled) return [];
     if (lastProbe?.reachable && Date.now() - lastProbeAt < 30_000) {
-      return lastProbe.models || [];
+      return getEffectiveModels();
     }
     await Promise.race([probe({ force: false }), new Promise((r) => setTimeout(r, timeoutMs))]);
-    return Array.isArray(lastProbe?.models) ? lastProbe.models : [];
+    return getEffectiveModels();
   }
 
   function getCatalogIndex() {
     const cfg = normalizeMagpieConfig(getConfig());
-    const models = Array.isArray(lastProbe?.models) ? lastProbe.models : [];
+    const models = getEffectiveModels();
     const sig = JSON.stringify({
       syncMode: cfg.syncMode,
       selectedModels: cfg.selectedModels,
       defaultEfforts: cfg.defaultEfforts,
-      count: models.length
+      count: models.length,
+      ids: models.map((m) => m && m.id).join('\n')
     });
     if (sig !== lastCatalogCfgSig) {
       return rebuildCatalogIndex();
@@ -973,12 +1153,15 @@ export function createMagpieBridge({
     resetNativeState,
     getNativeModels: () => nativeModels,
     getNativeOrchestratorMeta: () => nativeMeta,
-    getCachedModels: () => (Array.isArray(lastProbe?.models) ? lastProbe.models : []),
+    getCachedModels: () => getEffectiveModels(),
     getCatalogIndex,
+    getSlotMap: () => slotMap,
+    persistCatalogCache,
     getEffectiveBaseUrl: () => {
       const cfg = normalizeMagpieConfig(getConfig());
       if (cfg.baseUrl) return cfg.baseUrl;
       if (lastProbe?.baseUrl) return lastProbe.baseUrl;
+      if (lastGoodBaseUrl) return lastGoodBaseUrl;
       return discoverMagpieGateway({ customHome }).baseUrl;
     },
     getCooldownMap: () => cooldownMap,
@@ -987,13 +1170,17 @@ export function createMagpieBridge({
     clearCooldowns: () => cooldownMap.clear(),
     getStatus: () => {
       const idx = getCatalogIndex();
+      // `reachable` and `error` describe the *newest* probe, while the model list falls back to
+      // the last healthy catalogue so a momentary gateway hiccup never blanks the settings panel.
+      const fresh = Array.isArray(lastProbe?.models) && lastProbe.models.length > 0 ? lastProbe.models : [];
+      const models = fresh.length > 0 ? fresh : getEffectiveModels();
       return {
         reachable: Boolean(lastProbe?.reachable),
-        baseUrl: lastProbe?.baseUrl || normalizeMagpieConfig(getConfig()).baseUrl || discoverMagpieGateway({ customHome }).baseUrl,
+        baseUrl: lastProbe?.baseUrl || normalizeMagpieConfig(getConfig()).baseUrl || lastGoodBaseUrl || discoverMagpieGateway({ customHome }).baseUrl,
         version: lastProbe?.version || '',
         error: lastProbe?.error || '',
-        modelCount: Array.isArray(lastProbe?.models) ? lastProbe.models.length : 0,
-        models: Array.isArray(lastProbe?.models) ? lastProbe.models : [],
+        modelCount: models.length,
+        models,
         injectedModelCount: idx.injectedModelCount,
         injectedVariantCount: idx.injectedVariantCount,
         injectedOrchCount: idx.injectedOrchCount || 0,

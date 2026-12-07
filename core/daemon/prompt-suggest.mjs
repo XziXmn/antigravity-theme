@@ -169,7 +169,7 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
         key: familyKey,
         name: baseName,
         rawSingleName: displayName,
-        recommended: /gemini\s*3\.8\s*flash|gemini.*flash|gemini\s*4\s*hydrogen/i.test(baseName),
+        recommended: false,
         entries: []
       };
       familyMap.set(familyKey, fam);
@@ -182,8 +182,18 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
     });
   }
 
+  const familyValues = Array.from(familyMap.values());
+  // Exactly one family may carry the recommended badge, otherwise the picker
+  // shows several "recommended" rows and the default model becomes ambiguous.
+  const recFam =
+    familyValues.find((f) => /gemini\s*4\s*hydrogen/i.test(f.name)) ||
+    familyValues.find((f) => /gemini\s*3\.8\s*flash/i.test(f.name)) ||
+    familyValues.find((f) => /gemini[\s\S]*flash/i.test(f.name)) ||
+    familyValues.find((f) => /gemini[\s\S]*hydrogen/i.test(f.name));
+  if (recFam) recFam.recommended = true;
+
   const families = [];
-  for (const fam of familyMap.values()) {
+  for (const fam of familyValues) {
     const hasDistinctEfforts = fam.entries.length > 1 && fam.entries.every((e) => Boolean(e.effKey));
     if (hasDistinctEfforts) {
       fam.entries.sort((a, b) => (EFFORT_RANK[a.effKey] || 99) - (EFFORT_RANK[b.effKey] || 99));
@@ -342,7 +352,8 @@ export function createPromptSuggestionEngine({
   restartGraceMs = RESTART_GRACE_MS,
   turnTimeoutMs = TURN_TIMEOUT_MS,
   maxTurnsPerWorker = MAX_TURNS_PER_WORKER,
-  maxQueueSize = MAX_QUEUE_SIZE
+  maxQueueSize = MAX_QUEUE_SIZE,
+  now = Date.now
 } = {}) {
   let agyBinCache = undefined;
   let proc = null;
@@ -358,8 +369,11 @@ export function createPromptSuggestionEngine({
   let modelsCache = null;
   let modelsCacheAt = 0;
   let modelsInFlight = null;
-  let consecutiveWarmupFails = 0;
-  let authBlockedUntil = 0;
+  let consecutiveWorkerFailures = 0;
+  let workerRetryAt = 0;
+  let errorModel = '';
+  let errorCode = '';
+  let lastError = '';
   const stoppingProcs = new Set();
   const stoppingKillTimers = new Map();
   const queue = [];
@@ -556,19 +570,39 @@ export function createPromptSuggestionEngine({
     if (typeof restartTimer.unref === 'function') restartTimer.unref();
   }
 
-  function restart({ preserveQueue = false } = {}) {
-    authBlockedUntil = 0;
-    consecutiveWarmupFails = 0;
-    stop({ wantRestart: isEnabled(), preserveQueue: Boolean(preserveQueue && isEnabled()) });
+  function cacheKey(model, fingerprint) {
+    return fingerprint ? JSON.stringify([model, fingerprint]) : '';
   }
 
-  function recordWarmupFailure({ authError = false } = {}) {
-    consecutiveWarmupFails += 1;
-    const backoffMs = authError
-      ? 10 * 60_000
-      : Math.min(30 * 60_000, 30_000 * 2 ** Math.min(consecutiveWarmupFails - 1, 6));
-    authBlockedUntil = Date.now() + backoffMs;
-    stop({ wantRestart: false });
+  function clearWorkerError() {
+    consecutiveWorkerFailures = 0;
+    workerRetryAt = 0;
+    errorModel = '';
+    errorCode = '';
+    lastError = '';
+  }
+
+  function classifyWorkerError(message) {
+    if (/invalid model selection|not recognized as a known model|unknown model|--effort is not supported/i.test(message)) return 'invalid_model';
+    if (/not (?:authenticated|logged into Antigravity)|unauthenticated|unauthorized|please sign in|login required|authentication required|oauth.*expired|triggering interactive OAuth|Unknown auth method|starting OAuth flow/i.test(message)) return 'auth';
+    return 'worker_error';
+  }
+
+  function recordWorkerError(raw, model = activeModel) {
+    const message = String(raw || 'agy worker exited unexpectedly').slice(0, 1024);
+    errorModel = model;
+    errorCode = classifyWorkerError(message);
+    lastError = (message.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split(/\r?\n/)
+      .map((line) => line.trim()).find(Boolean) || 'agy worker exited unexpectedly').replace(/^error:\s*/i, '').slice(0, 180);
+    consecutiveWorkerFailures += 1;
+    workerRetryAt = errorCode === 'worker_error'
+      ? now() + [5000, 15000, 45000, 60000][Math.min(consecutiveWorkerFailures - 1, 3)]
+      : Infinity;
+    stop();
+  }
+
+  function restart({ preserveQueue = false } = {}) {
+    stop({ wantRestart: isEnabled(), preserveQueue: Boolean(preserveQueue && isEnabled()) });
   }
 
   function sendWarmup() {
@@ -579,7 +613,7 @@ export function createPromptSuggestionEngine({
       if (proc !== owner) return;
       if (pending && pending.isWarmup && pending.owner === owner) {
         pending = null;
-        recordWarmupFailure();
+        recordWorkerError('agy worker warmup timed out');
       }
     }, WARMUP_TIMEOUT_MS);
 
@@ -603,9 +637,12 @@ export function createPromptSuggestionEngine({
 
   function drain() {
     if (pending || !warmed || queue.length === 0) return;
-    while (queue.length > 0 && queue[0].fingerprint && cache.has(queue[0].fingerprint)) {
+    const runModel = activeModel || getTargetModel();
+    while (queue.length > 0 && queue[0].fingerprint) {
+      const key = cacheKey(runModel, queue[0].fingerprint);
+      if (!cache.has(key)) break;
       const hit = queue.shift();
-      hit.resolve({ completed: true, text: cache.get(hit.fingerprint), fromCache: true });
+      hit.resolve({ completed: true, text: cache.get(key), fromCache: true });
     }
     if (queue.length === 0) return;
     if (!proc || proc.killed || proc.exitCode !== null) {
@@ -629,6 +666,7 @@ export function createPromptSuggestionEngine({
 
     pending = {
       owner,
+      model: runModel,
       isWarmup: false,
       settled: false,
       chunks: [],
@@ -649,10 +687,11 @@ export function createPromptSuggestionEngine({
     }
   }
 
-  function ensureStarted() {
+  function ensureStarted({ resetError = false } = {}) {
     if (!isEnabled()) return false;
-    if (Date.now() < authBlockedUntil) return false;
     const model = getTargetModel();
+    if (resetError || (errorModel && errorModel !== model)) clearWorkerError();
+    if (now() < workerRetryAt) return false;
     if (proc && !proc.killed && proc.exitCode === null) {
       if (activeModel === model) return true;
       // Model changed: retire old worker and wait for exit before spawning the replacement
@@ -684,47 +723,35 @@ export function createPromptSuggestionEngine({
         ? ''
         : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
       const useShell = isWin && /\.(cmd|bat)$/i.test(bin);
-      const effortFlag = deriveEffortFromModelId(model);
-      child = spawnImpl(
-        bin,
-        [
-          '--model',
-          model,
-          '--effort',
-          effortFlag,
-          '--disable-slash-commands',
-          '--input-format',
-          'stream-json',
-          '--output-format',
-          'stream-json'
-        ],
-        {
-          cwd: os.tmpdir(),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: useShell,
-          windowsHide: true,
-          env: {
-            ...process.env,
-            PATH: extraPath ? `${extraPath}${process.env.PATH || ''}` : process.env.PATH
-          }
+      const effort = model.match(/-(low|medium|high|xhigh|max)$/i)?.[1]?.toLowerCase();
+      const args = ['--model', model];
+      if (effort) args.push('--effort', effort);
+      args.push('--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json');
+      child = spawnImpl(bin, args, {
+        cwd: os.tmpdir(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: useShell,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          PATH: extraPath ? `${extraPath}${process.env.PATH || ''}` : process.env.PATH
         }
-      );
-    } catch {
+      });
+    } catch (err) {
       starting = false;
-      flushQueueUncompleted();
+      recordWorkerError(err?.message, model);
       return false;
     }
 
     proc = child;
     starting = false;
     let childBuf = '';
+    let childStderr = '';
     if (child.stderr && typeof child.stderr.on === 'function') {
       child.stderr.on('data', (chunk) => {
         if (proc !== child) return;
-        const txt = chunk ? chunk.toString('utf8') : '';
-        if (/You are not logged into Antigravity|triggering interactive OAuth|Unknown auth method|starting OAuth flow/i.test(txt)) {
-          recordWarmupFailure({ authError: true });
-        }
+        if (childStderr.length < 1024) childStderr += String(chunk || '').slice(0, 1024 - childStderr.length);
+        if (classifyWorkerError(childStderr) === 'auth') recordWorkerError(childStderr, model);
       });
     } else if (child.stderr && typeof child.stderr.resume === 'function') {
       child.stderr.resume();
@@ -753,28 +780,31 @@ export function createPromptSuggestionEngine({
             if (su.text_delta) pending.chunks.push(String(su.text_delta));
             if (su.state === 'DONE' && !pending.settled && pending.chunks.length > 0) {
               pending.settled = true;
-              pending.resolve({ completed: true, text: pending.chunks.join('').trim() });
+              pending.resolve({ completed: true, text: pending.chunks.join('').trim(), model: pending.model });
             }
           }
         } else if (evt.event === 'result') {
           const cur = pending && pending.owner === child ? pending : null;
+          const detail = String(evt.result?.error || evt.error || '');
+          const hasErr = Boolean(evt.is_error || evt.result?.is_error ||
+            String(evt.result?.status || '').toUpperCase() === 'ERROR' || (detail && !evt.result?.response));
+          if (hasErr) {
+            recordWorkerError(detail || childStderr, model);
+            return;
+          }
           if (cur) {
             pending = null;
             clearTimeout(cur.timer);
             if (!cur.settled) {
               cur.settled = true;
-              const hasErr = Boolean(
-                evt.is_error ||
-                (evt.result && (evt.result.is_error || (evt.result.error && !evt.result.response)))
-              );
-              const raw = String((evt.result && evt.result.response) || cur.chunks.join('') || '').trim();
-              cur.resolve({ completed: !hasErr, text: hasErr ? '' : raw });
+              const raw = String(evt.result?.response || cur.chunks.join('') || '').trim();
+              cur.resolve({ completed: true, text: raw, model: cur.model });
             }
           }
           if (!warmed) {
+            if (!ready || !cur?.isWarmup) continue;
             warmed = true;
-            consecutiveWarmupFails = 0;
-            authBlockedUntil = 0;
+            clearWorkerError();
           } else {
             turns += 1;
           }
@@ -787,11 +817,11 @@ export function createPromptSuggestionEngine({
       }
     });
 
-    child.on('error', () => {
+    child.on('error', (err) => {
       if (proc !== child) return;
-      stop();
+      recordWorkerError(err?.message || childStderr, model);
     });
-    child.on('exit', () => {
+    child.on('exit', (code, signal) => {
       destroyChildStreams(child);
       if (proc !== child) return;
       const wasWarmed = warmed;
@@ -807,11 +837,11 @@ export function createPromptSuggestionEngine({
           cur.resolve({ completed: false, text: '' });
         }
       }
-      if (!wasWarmed) {
-        recordWarmupFailure();
+      if (!wasWarmed || code !== 0 || signal) {
+        recordWorkerError(childStderr || `agy exited (${signal || `code ${code}`})`, model);
         return;
       }
-      if (queue.length > 0 && isEnabled() && Date.now() >= authBlockedUntil) {
+      if (queue.length > 0 && isEnabled()) {
         scheduleStart(800);
       } else if (queue.length > 0) {
         flushQueueUncompleted();
@@ -821,12 +851,14 @@ export function createPromptSuggestionEngine({
     return true;
   }
 
-  function syncState() {
+  function syncState({ resetError = false, refreshBin = false } = {}) {
+    if (refreshBin) getAgyBin({ refresh: true });
     if (!isEnabled()) {
+      clearWorkerError();
       stop();
       return;
     }
-    ensureStarted();
+    ensureStarted({ resetError });
   }
 
   async function suggestWithMeta({
@@ -839,8 +871,10 @@ export function createPromptSuggestionEngine({
     if (!isEnabled() || !lastAssistant) {
       return { completed: false, suggestion: '' };
     }
-    if (fingerprint && cache.has(fingerprint)) {
-      return { completed: true, suggestion: cache.get(fingerprint) };
+    const targetModel = getTargetModel();
+    const wantedKey = cacheKey(targetModel, fingerprint);
+    if (wantedKey && cache.has(wantedKey)) {
+      return { completed: true, suggestion: cache.get(wantedKey) };
     }
 
     requestSeq += 1;
@@ -882,12 +916,13 @@ export function createPromptSuggestionEngine({
     const completed = Boolean(outcome && outcome.completed);
     const raw = outcome && typeof outcome.text === 'string' ? outcome.text : '';
     const suggestion = completed ? cleanPromptSuggestionText(raw) : '';
-    if (completed && fingerprint) {
+    const storedKey = cacheKey(outcome?.model || targetModel, fingerprint);
+    if (completed && storedKey) {
       if (cache.size >= CACHE_LIMIT) {
         const oldestKey = cache.keys().next().value;
         cache.delete(oldestKey);
       }
-      cache.set(fingerprint, suggestion);
+      cache.set(storedKey, suggestion);
     }
     return { completed, suggestion };
   }
@@ -1105,6 +1140,8 @@ export function createPromptSuggestionEngine({
       warmed,
       turns,
       activeModel,
+      errorCode,
+      lastError,
       cacheSize: cache.size
     })
   };

@@ -251,11 +251,7 @@
         defaultSeat: '',
         writingSeat: '',
         engineeringSeat: '',
-        fullSeat: '',
-        compactEnabled: false,
-        compactThresholdPct: 70,
-        compactKeepTailTokens: 20000,
-        compactModel: ''
+        fullSeat: ''
       };
       const DEFAULT_AUTO_TITLE_UI = { enabled: false, turnInterval: 4, minIntervalMin: 5, model: '' };
       const DEFAULT_SUBAGENT_ROUTING_UI = { enabled: false, allowedModels: [] };
@@ -344,7 +340,9 @@
           starting: false,
           ready: false,
           warmed: false,
-          activeModel: ''
+          activeModel: '',
+          errorCode: '',
+          lastError: ''
         },
         families:
           Array.isArray(window.__ag_settings_models_cache) && window.__ag_settings_models_cache.length > 0
@@ -446,13 +444,6 @@
             flowAsarPatched: '已接管',
             flowAsarOriginal: '未接管',
             flowAsarMissing: '未找到 app.asar',
-            secFlowCompact: 'Codex 智慧壓縮接管',
-            flowCompactLbl: '啟用 Codex 虛擬滑動壓縮',
-            flowCompactDesc: '原生觸發前折疊舊歷史並保留近期原文（推薦預設：70% · 20k）',
-            flowCompactThreshLbl: '自動觸發門檻',
-            flowCompactThreshDesc: '上下文達到此比例時預先壓縮',
-            flowCompactTailLbl: '保留近期原文尾部',
-            flowCompactTailDesc: '壓縮後保留最新對話的 Token 上限',
             mpTitle: 'Magpie 閘道',
             mpDesc: '',
             mpEnableLbl: '啟用 Magpie 閘道',
@@ -493,7 +484,6 @@
             mpQuickSub: '執行',
             mpQueueEmpty: '未新增降級模型',
             mpNativeSyncFirst: '此模型尚未同步到原生選單，請先勾選同步。',
-            flowCompactNeedAsar: '需先開啟上方「流量接管」與「本機轉發」。',
             modCustomPrompt: '系統級自訂提示詞',
             modCustomPromptDesc: '支援全域與分模式提示詞',
             promptModeLbl: '注入方式',
@@ -577,9 +567,19 @@
             agyWarming: '預熱中…',
             agyReady: '就緒',
             agyMissing: '未偵測到 agy',
+            agyModelInvalid: '模型不可用',
+            agyAuthNeeded: '需要登入',
+            agyWorkerErr: '啟動失敗',
+            agyModelInvalidPre: '目前模型 ',
+            agyModelInvalidPost: ' 已不可用，請點擊「重新整理模型」後重新選擇可用模型。',
+            agyAuthNeededDesc: 'agy 尚未登入或憑證已失效，請在終端機執行 agy 完成登入後點擊重試。',
+            agyWorkerErrDesc: 'agy 背景程序啟動失敗，請檢查模型或網路後重試。',
+            agyRefreshModelsBtn: '重新整理模型',
+            agyRetryBtn: '重試',
+            agyRechecking: '偵測中…',
             suggestModelLbl: '預測模型',
             suggestModelDescPre: '來源 ',
-            suggestModelDescPost: '，推薦輕量原生模型',
+            suggestModelDescPost: '，推薦 Gemini 4 Hydrogen Low',
             refreshModelsTitle: '重新取得最新可用模型',
             menuModelsHdr: '模型',
             recommendedBadge: '推薦',
@@ -700,13 +700,6 @@
             flowAsarPatched: '已接管',
             flowAsarOriginal: '未接管',
             flowAsarMissing: '未找到 app.asar',
-            secFlowCompact: 'Codex 智能压缩接管',
-            flowCompactLbl: '启用 Codex 智能滑动压缩',
-            flowCompactDesc: '在原生压缩前折叠旧历史并保留近期原文（推荐默认：70% · 20k）',
-            flowCompactThreshLbl: '自动触发阈值',
-            flowCompactThreshDesc: '上下文达到该比例时后台预压缩',
-            flowCompactTailLbl: '保留最近原文尾部',
-            flowCompactTailDesc: '压缩后保留最新对话的 Token 上限',
             mpTitle: 'Magpie 网关',
             mpDesc: '',
             mpEnableLbl: '启用 Magpie 网关',
@@ -747,7 +740,6 @@
             mpQuickSub: '执行',
             mpQueueEmpty: '未添加降级模型',
             mpNativeSyncFirst: '此模型尚未同步到原生选单，请先勾选同步。',
-            flowCompactNeedAsar: '需先开启上方「流量接管」与「本地转发」。',
             modCustomPrompt: '系统级自定义提示词',
             modCustomPromptDesc: '支持全局与分模式提示词',
             promptModeLbl: '注入方式',
@@ -831,9 +823,19 @@
             agyWarming: '预热中…',
             agyReady: '就绪',
             agyMissing: '未检测到 agy',
+            agyModelInvalid: '模型不可用',
+            agyAuthNeeded: '需要登录',
+            agyWorkerErr: '启动失败',
+            agyModelInvalidPre: '当前模型 ',
+            agyModelInvalidPost: ' 已不可用，请点击「刷新模型」后重新选择可用模型。',
+            agyAuthNeededDesc: 'agy 尚未登录或凭证已失效，请在终端运行 agy 完成登录后点击重试。',
+            agyWorkerErrDesc: 'agy 后台进程启动失败，请检查模型或网络后重试。',
+            agyRefreshModelsBtn: '刷新模型',
+            agyRetryBtn: '重试',
+            agyRechecking: '检测中…',
             suggestModelLbl: '预测模型',
             suggestModelDescPre: '来源 ',
-            suggestModelDescPost: '，推荐轻量原生模型',
+            suggestModelDescPost: '，推荐 Gemini 4 Hydrogen Low',
             refreshModelsTitle: '重新拉取最新可用模型',
             menuModelsHdr: '模型',
             recommendedBadge: '推荐',
@@ -953,13 +955,6 @@
           flowAsarEndpointMismatch: 'The running language server is using a different endpoint from the on-disk configuration',
           flowAsarOriginal: 'Off',
           flowAsarMissing: 'app.asar missing',
-          secFlowCompact: 'Codex Compaction Hijack',
-          flowCompactLbl: 'Enable Codex Virtual Sliding Compaction',
-          flowCompactDesc: 'Preempt native checkpoints while keeping recent tail verbatim (Recommended: 70% · 20k)',
-          flowCompactThreshLbl: 'Auto Trigger Threshold',
-          flowCompactThreshDesc: 'Pre-compact in background when prompt context ratio reaches this percentage',
-          flowCompactTailLbl: 'Verbatim Tail Budget',
-          flowCompactTailDesc: 'Maximum recent tokens kept verbatim without splitting tool call/response pairs',
           mpTitle: 'Magpie Gateway',
           mpDesc: '',
           mpEnableLbl: 'Enable Magpie Gateway',
@@ -1000,7 +995,6 @@
           mpQuickSub: 'Exec',
           mpQueueEmpty: 'No failover models configured',
           mpNativeSyncFirst: 'Sync this model into the native list first.',
-          flowCompactNeedAsar: 'Note: Enable Traffic Redirect and Local Relay above for compaction hijack to take effect.',
           modCustomPrompt: 'System-Level Custom Prompt',
           modCustomPromptDesc: 'Global & per-mode prompts (inherited by subagents)',
           promptModeLbl: 'Injection Method',
@@ -1084,9 +1078,19 @@
           agyWarming: 'Warming…',
           agyReady: 'Ready',
           agyMissing: 'agy missing',
+          agyModelInvalid: 'Model unavailable',
+          agyAuthNeeded: 'Sign in required',
+          agyWorkerErr: 'Worker error',
+          agyModelInvalidPre: 'Model ',
+          agyModelInvalidPost: ' is no longer available. Refresh models and choose another one.',
+          agyAuthNeededDesc: 'agy is not signed in. Run agy in your terminal to authenticate, then retry.',
+          agyWorkerErrDesc: 'agy worker failed to start. Check your model or network and retry.',
+          agyRefreshModelsBtn: 'Refresh models',
+          agyRetryBtn: 'Retry',
+          agyRechecking: 'Checking…',
           suggestModelLbl: 'Model',
           suggestModelDescPre: 'From ',
-          suggestModelDescPost: '; lightweight native model recommended',
+          suggestModelDescPost: '; Gemini 4 Hydrogen Low recommended',
           refreshModelsTitle: 'Refresh available models',
           menuModelsHdr: 'Models',
           recommendedBadge: 'Rec',
@@ -3092,9 +3096,21 @@
             uiState.config.i18nLocale = 'zh-CN';
           }
           if (patch.modules.promptSuggestions === false) {
-            uiState.agyStatus = Object.assign({}, uiState.agyStatus, { running: false, ready: false, warmed: false });
+            uiState.agyStatus = Object.assign({}, uiState.agyStatus, {
+              running: false,
+              starting: false,
+              ready: false,
+              warmed: false,
+              errorCode: '',
+              lastError: ''
+            });
           } else if (patch.modules.promptSuggestions === true && uiState.agyStatus.available) {
-            uiState.agyStatus = Object.assign({}, uiState.agyStatus, { running: true, warmed: false });
+            uiState.agyStatus = Object.assign({}, uiState.agyStatus, {
+              running: true,
+              warmed: false,
+              errorCode: '',
+              lastError: ''
+            });
           }
         }
         if (typeof patch.i18nLocale === 'string') {
@@ -3148,7 +3164,12 @@
         if (patch.promptSuggestionModel) {
           uiState.config.promptSuggestionModel = patch.promptSuggestionModel;
           if (uiState.config.modules.promptSuggestions && uiState.agyStatus.available) {
-            uiState.agyStatus = Object.assign({}, uiState.agyStatus, { warmed: false, running: true });
+            uiState.agyStatus = Object.assign({}, uiState.agyStatus, {
+              warmed: false,
+              running: true,
+              errorCode: '',
+              lastError: ''
+            });
           }
         }
         if (Array.isArray(patch.sshHosts)) {
@@ -3172,12 +3193,20 @@
           clearInterval(statusPollTimer);
           statusPollTimer = null;
         }
+        // invalid_model / auth will never self-heal by polling: the worker is
+        // halted until the user swaps the model or signs in to agy.
+        const agyHaltedWithErr =
+          (uiState.agyStatus.errorCode === 'invalid_model' || uiState.agyStatus.errorCode === 'auth') &&
+          !uiState.agyStatus.running &&
+          !uiState.agyStatus.starting &&
+          !uiState.agyStatus.warmed;
         const needPoll =
           Boolean(window.__ag_settings_tab_open) &&
           activeSectionTab === 'advanced' &&
           Boolean(activeDlg && activeDlg.isConnected) &&
           Boolean(uiState.config.modules.promptSuggestions) &&
           uiState.agyStatus.available !== false &&
+          !agyHaltedWithErr &&
           !uiState.agyStatus.warmed;
         if (!needPoll) return;
         statusPollTimer = setInterval(() => {
@@ -3299,6 +3328,16 @@
         });
         const hdrIcon = document.getElementById('ag-s-manual-refresh-icon');
         if (hdrIcon) hdrIcon.classList.toggle('ag-s-spin', Boolean(refreshingAll));
+        const retryBtn = document.getElementById('ag-s-retry-agy');
+        if (retryBtn) {
+          const s = getStrings();
+          retryBtn.disabled = Boolean(refreshingModels);
+          retryBtn.textContent = refreshingModels
+            ? s.agyRechecking
+            : uiState.agyStatus.errorCode === 'invalid_model'
+              ? s.agyRefreshModelsBtn
+              : s.agyRetryBtn;
+        }
       }
 
       function hideModelMenus({ restoreFocus = false, fromPointer = false } = {}) {
@@ -4013,11 +4052,29 @@
 
         let workerStatus = 'idle';
         let workerLabel = s.agyIdle;
-        if (psOn) {
-          if (uiState.agyStatus.available === false) {
-            workerStatus = 'missing';
-            workerLabel = s.agyMissing;
-          } else if (uiState.agyStatus.warmed) {
+        const agyMissing = uiState.agyStatus.available === false;
+        const agyErrCode = String(uiState.agyStatus.errorCode || '');
+        const agyLastErr = String(uiState.agyStatus.lastError || '');
+        const agyHasErr =
+          psOn &&
+          !agyMissing &&
+          !uiState.agyStatus.warmed &&
+          !uiState.agyStatus.running &&
+          !uiState.agyStatus.starting &&
+          Boolean(agyErrCode || agyLastErr);
+        if (agyMissing) {
+          workerStatus = 'missing';
+          workerLabel = s.agyMissing;
+        } else if (agyHasErr) {
+          workerStatus = 'error';
+          workerLabel =
+            agyErrCode === 'invalid_model'
+              ? s.agyModelInvalid
+              : agyErrCode === 'auth'
+                ? s.agyAuthNeeded
+                : s.agyWorkerErr;
+        } else if (psOn) {
+          if (uiState.agyStatus.warmed) {
             workerStatus = 'ready';
             workerLabel = s.agyReady;
           } else {
@@ -4025,6 +4082,36 @@
             workerLabel = s.agyWarming;
           }
         }
+
+        // The banner mirrors the pill so users get the actionable fix (refresh
+        // models / sign in) right next to the model picker, not just a red dot.
+        const agyErrorBannerHtml = agyHasErr
+          ? '<div class="ag-s-agy-notice-head">' +
+            '<div class="ag-s-agy-notice-text">' +
+            (agyErrCode === 'invalid_model'
+              ? escHtml(s.agyModelInvalidPre) +
+                '<span class="ag-s-mono">' +
+                escHtml(cfg.promptSuggestionModel || '') +
+                '</span>' +
+                escHtml(s.agyModelInvalidPost)
+              : agyErrCode === 'auth'
+                ? escHtml(s.agyAuthNeededDesc)
+                : escHtml(s.agyWorkerErrDesc)) +
+            '</div>' +
+            '<button type="button" id="ag-s-retry-agy" class="ag-s-btn-secondary ag-s-btn-compact"' +
+            (refreshingModels ? ' disabled' : '') +
+            '>' +
+            escHtml(
+              refreshingModels
+                ? s.agyRechecking
+                : agyErrCode === 'invalid_model'
+                  ? s.agyRefreshModelsBtn
+                  : s.agyRetryBtn
+            ) +
+            '</button>' +
+            '</div>' +
+            (agyLastErr ? '<code class="ag-s-agy-err-detail">' + escHtml(agyLastErr) + '</code>' : '')
+          : '';
 
         const chipsHtml =
           (cfg.sshHosts || [])
@@ -4113,7 +4200,6 @@
           syncSwitch('ag-s-sw-flow-judge', Boolean(fl.judgeEnabled));
           syncSwitch('ag-s-sw-flow-soften', Boolean(fl.softenEnabled));
           syncSwitch('ag-s-sw-flow-remap', Boolean(fl.remapEnabled));
-          syncSwitch('ag-s-sw-flow-compact', Boolean(fl.compactEnabled));
           syncSwitch('ag-s-sw-ovquota', cfg.overviewQuota !== false);
           syncSwitch('ag-s-sw-show-claude', Boolean(cfg.showClaudeQuota));
 
@@ -4164,8 +4250,6 @@
           setHidden('ag-s-sub-auto-title', !at.enabled);
           setHidden('ag-s-sub-flow-head', !flowOn);
           setHidden('ag-s-flow-strategy-wrap', !flowOn);
-          setHidden('ag-s-sub-flow-compact', !Boolean(fl.compactEnabled));
-          setHidden('ag-s-compact-asar-warn', !Boolean(fl.compactEnabled && !flAsar.patched));
 
           const subListEl = document.getElementById('ag-s-subagent-list');
           if (subListEl && subListEl.__ag_html !== subModelsHtml) {
@@ -4223,6 +4307,14 @@
           const workerLblEl = document.getElementById('ag-s-worker-label');
           if (workerLblEl && workerLblEl.textContent !== workerLabel) {
             workerLblEl.textContent = workerLabel;
+          }
+          const agyBannerEl = document.getElementById('ag-s-agy-error-banner');
+          if (agyBannerEl) {
+            if (Boolean(agyBannerEl.hidden) !== !agyHasErr) agyBannerEl.hidden = !agyHasErr;
+            if (agyBannerEl.__ag_html !== agyErrorBannerHtml) {
+              agyBannerEl.innerHTML = agyErrorBannerHtml;
+              agyBannerEl.__ag_html = agyErrorBannerHtml;
+            }
           }
 
           const syncModelLabel = (nameId, effId, info) => {
@@ -4863,79 +4955,6 @@
           '</div></div></div>' +
           '</div>' +
           '</div>' +
-          '<div>' +
-          '<div class="ag-s-section-head"><span class="ag-s-section-title">' +
-          escHtml(s.secFlowCompact) +
-          '</span></div>' +
-          '<div class="ag-s-card">' +
-          '<div class="ag-s-row"><div class="ag-s-row-main">' +
-          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-compact">' +
-          escHtml(s.flowCompactLbl) +
-          '</label><div class="ag-s-row-desc">' +
-          escHtml(s.flowCompactDesc) +
-          '</div></div>' +
-          '<input id="ag-s-sw-flow-compact" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.compactEnabled" ' +
-          (fl.compactEnabled ? 'checked' : '') +
-          ' />' +
-          '</div>' +
-          '<div id="ag-s-sub-flow-compact" class="ag-s-subrow-stack"' +
-          (fl.compactEnabled ? '' : ' hidden') +
-          '>' +
-          '<div id="ag-s-compact-asar-warn" class="ag-s-warn-note"' +
-          (flAsar.patched ? ' hidden' : '') +
-          '>' +
-          escHtml(s.flowCompactNeedAsar) +
-          '</div>' +
-          '<div class="ag-s-sub-head">' +
-          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
-          escHtml(s.flowCompactThreshLbl) +
-          '</div><div class="ag-s-sub-desc">' +
-          escHtml(s.flowCompactThreshDesc) +
-          '</div></div>' +
-          '<div class="ag-s-seg" role="group">' +
-          [60, 70, 80]
-            .map(
-              (pct) =>
-                '<button type="button" class="ag-s-seg-btn" data-nested-seg="flow.compactThresholdPct" data-val="' +
-                pct +
-                '" aria-pressed="' +
-                (Number(fl.compactThresholdPct || 70) === pct ? 'true' : 'false') +
-                '">' +
-                (pct === 70 ? pct + '% (' + escHtml(s.recommendedBadge) + ')' : pct + '%') +
-                '</button>'
-            )
-            .join('') +
-          '</div>' +
-          '</div>' +
-          '<div class="ag-s-sub-head">' +
-          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
-          escHtml(s.flowCompactTailLbl) +
-          '</div><div class="ag-s-sub-desc">' +
-          escHtml(s.flowCompactTailDesc) +
-          '</div></div>' +
-          '<div class="ag-s-seg" role="group">' +
-          [
-            [10000, '10k'],
-            [20000, '20k'],
-            [40000, '40k']
-          ]
-            .map(
-              ([val, lbl]) =>
-                '<button type="button" class="ag-s-seg-btn" data-nested-seg="flow.compactKeepTailTokens" data-val="' +
-                val +
-                '" aria-pressed="' +
-                (Number(fl.compactKeepTailTokens || 20000) === val ? 'true' : 'false') +
-                '">' +
-                (val === 20000 ? escHtml(lbl + ' (' + s.recommendedBadge + ')') : escHtml(lbl)) +
-                '</button>'
-            )
-            .join('') +
-          '</div>' +
-          '</div>' +
-          '</div>' +
-          '</div>' +
-          '</div>' +
-          '</div>' +
           '</div>' +
           // ==================== TAB 4: Magpie Gateway ====================
           '<div class="ag-s-tab-panel" data-settings-panel="magpie"' +
@@ -4987,10 +5006,15 @@
           (psOn ? 'checked' : '') +
           ' />' +
           '</div>' +
-          '<div id="ag-s-sub-suggest" class="ag-s-subrow"' +
+          '<div id="ag-s-agy-error-banner" class="ag-s-agy-notice" role="status"' +
+          (agyHasErr ? '' : ' hidden') +
+          '>' +
+          agyErrorBannerHtml +
+          '</div>' +
+          '<div id="ag-s-sub-suggest" class="ag-s-subrow ag-s-subrow-model"' +
           (psOn ? '' : ' hidden') +
           '>' +
-          '<div>' +
+          '<div class="ag-s-row-info">' +
           '<div class="ag-s-sub-label">' +
           escHtml(s.suggestModelLbl) +
           '</div>' +
@@ -5173,6 +5197,7 @@
         if (curSection === 'magpie') {
           updateMagpieSection();
           if (!magpieLoadedFromDaemon) refreshMagpieFromDaemon();
+
         }
         const chipsMounted = document.getElementById('ag-s-ssh-chips');
         if (chipsMounted) chipsMounted.__ag_html = chipsHtml;
@@ -5372,6 +5397,19 @@
             return;
           }
 
+          const retryAgyBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-s-retry-agy') : null;
+          if (retryAgyBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (!refreshingModels) {
+              // invalid_model needs a fresh `agy models` list to switch away from
+              // the dead id; transient worker errors retry without the slow fetch.
+              const needModelList = uiState.agyStatus.errorCode === 'invalid_model';
+              fetchSettingsState({ includeModels: needModelList, refreshModels: true });
+            }
+            return;
+          }
+
           const seg = ev.target && ev.target.closest ? ev.target.closest('.ag-s-seg-btn[data-seg]') : null;
           if (seg) {
             const field = seg.getAttribute('data-seg');
@@ -5391,8 +5429,6 @@
             if (parts.length === 2 && rawVal !== null && rawVal !== '') {
               const val =
                 spec === 'flow.maxContinuations' ||
-                spec === 'flow.compactThresholdPct' ||
-                spec === 'flow.compactKeepTailTokens' ||
                 spec === 'autoTitle.turnInterval' ||
                 spec === 'autoTitle.minIntervalMin'
                   ? Number(rawVal)

@@ -11,6 +11,8 @@ import vm from 'node:vm';
 import crypto from 'node:crypto';
 import {
   extractCredentialEmail,
+  extractCredentialMeta,
+  createCredentialVault,
   shortCredentialHash,
   buildUnifiedOAuthTokenTopicBase64,
   parseUnifiedOAuthTokenTopicBase64,
@@ -64,6 +66,39 @@ test('credential-vault extracts email from nested token JSON and computes stable
   assert.equal(extractCredentialEmail(JSON.stringify({ token: inner })), 'usera@example.com');
   assert.equal(shortCredentialHash(raw).length, 12);
   assert.equal(shortCredentialHash(raw), shortCredentialHash(raw));
+});
+
+test('conflicting credential metadata rejects archive and restore before touching the vault', () => {
+  const savedOwner = 'saved@example.com';
+  const jwt = 'fixture.' + Buffer.from(JSON.stringify({ email: 'other@example.com' })).toString('base64url') + '.fixture';
+  const refreshToken = 'fixture-refresh';
+  const raw = JSON.stringify({ auth_method: 'oauth', id_token_email: savedOwner, token: { id_token: jwt, refresh_token: refreshToken } });
+  const wrapped = 'go-keyring-base64:' + Buffer.from(raw).toString('base64');
+  const nested = JSON.stringify({ id_token_email: savedOwner, token: Buffer.from(JSON.stringify({ id_token: jwt, refresh_token: refreshToken })).toString('base64') });
+  const refreshHash = crypto.createHash('sha256').update(refreshToken).digest('hex').slice(0, 12);
+  for (const input of [raw, wrapped, nested]) {
+    assert.deepEqual(extractCredentialMeta(input), { email: '', refreshHash, emailConflict: true });
+    assert.equal(extractCredentialEmail(input), '');
+  }
+  assert.deepEqual(extractCredentialMeta(JSON.stringify({ id_token: jwt })), {
+    email: 'other@example.com', refreshHash: '', emailSource: 'unverified-jwt'
+  });
+  assert.equal(extractCredentialMeta('go-keyring-base64:***').email, '');
+
+  let credential = raw;
+  const vault = createCredentialVault({ platform: 'linux', runSpawn(cmd, args) {
+    if (cmd === 'which') return { status: 0 };
+    assert.equal(args[0], 'lookup', 'a rejected credential must not reach the OS write path');
+    return { status: 0, stdout: credential };
+  } });
+  assert.equal(vault.readActiveInfo().emailConflict, true);
+  for (const expectedEmail of ['', savedOwner, 'other@example.com']) {
+    assert.equal(vault.writeSavedRaw('fixture', raw, { expectedEmail }).mismatch, true);
+    assert.equal(vault.saveActiveTo('fixture', { expectedEmail }).mismatch, true);
+    assert.equal(vault.restoreToActive('fixture', { expectedEmail }).mismatch, true);
+  }
+  credential = JSON.stringify({ id_token_email: 'other@example.com', token: { refresh_token: refreshToken } });
+  assert.equal(vault.restoreToActive('fixture', { expectedEmail: savedOwner }).mismatch, true);
 });
 
 test('Protobuf state.vscdb OAuthToken and UserStatus topic round-trip cleanly', () => {
@@ -975,6 +1010,66 @@ test('get_overview and refresh_quota reconcile pendingSwitch against live LS ide
     assert.equal(refRes.overview.accounts.find((a) => a.id === 'acc_bbb').lastQuota.groups[0].fiveHour.remainingPct, 82);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('pending switches only quarantine a matching restored credential after a new desktop session settles', async (t) => {
+  for (const scenario of ['new-session', 'same-session', 'external-replacement', 'legacy-pending']) {
+    await t.test(scenario, async (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-chimera-'));
+      t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+      const file = path.join(dir, 'accounts.json');
+      const a = { id: 'acc_a', email: 'a@example.com', hash: 'aaaa', refreshHash: 'refresh-a', exists: true };
+      const b = { id: 'acc_b', email: 'b@example.com', hash: 'bbbb', refreshHash: 'refresh-b', exists: true };
+      const slots = new Map([[a.id, a], [b.id, b]]);
+      const accountRows = [a, b].map(({ id, email, hash, refreshHash }) => ({ id, email, credHash: hash, refreshHash, hasCredential: true }));
+      fs.writeFileSync(file, JSON.stringify({ activeId: a.id, accounts: accountRows }));
+      let active = a;
+      let identity = { email: a.email, hubKey: '20:3001' };
+      let clock = 1_796_000_000_000;
+      const mgr = createAccountsManager({
+        userDir: dir,
+        nowFn: () => clock,
+        lsClient: { getUserIdentity: async () => identity },
+        relaunchHost: async () => ({ ok: true, scheduled: true }),
+        vault: {
+          getCapability: () => ({ supported: true }),
+          readActiveInfo: () => active,
+          readSavedInfo: (id) => slots.get(id),
+          saveActiveTo(id) { slots.set(id, active); return { ok: true, ...active }; },
+          restoreToActive(id) { active = slots.get(id); return { ok: true, ...active }; }
+        }
+      });
+      await mgr.switchAccount(b.id);
+      if (scenario === 'legacy-pending') {
+        const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+        stored.pendingSwitch = { targetId: b.id, targetEmail: b.email, atMs: clock };
+        fs.writeFileSync(file, JSON.stringify(stored));
+      }
+      if (scenario !== 'same-session') identity = { ...identity, hubKey: '21:3002' };
+      active = scenario === 'external-replacement' ? { ...b, hash: 'external', refreshHash: 'external-refresh' } : { ...b, hash: 'rotated' };
+      clock += 14_999;
+      assert.ok((await mgr.observeLiveStatus({ identity })).pendingSwitch);
+      clock++;
+      const overview = await mgr.dispatchAction({ action: 'get_overview' });
+      const quarantine = scenario === 'new-session';
+      assert.equal(overview.pendingSwitch, null);
+      assert.equal(overview.activeId, a.id);
+      assert.equal(overview.lastSwitchMismatch.reason, quarantine ? 'desktop-chimera-credential' : 'desktop-account-mismatch');
+      assert.equal(overview.accounts.find(({ id }) => id === b.id).quarantined, quarantine);
+      assert.equal(slots.get(b.id), b);
+      if (quarantine) {
+        await assert.rejects(mgr.switchAccount(b.id), /quarantined/);
+        identity = { ...identity, email: b.email };
+        await assert.rejects(mgr.captureCurrentAccount(), /quarantined/);
+        active = { ...b, hash: 'new-b', refreshHash: 'new-refresh-b' };
+        await mgr.captureCurrentAccount();
+        const next = mgr.getOverview();
+        assert.equal(next.lastSwitchMismatch, null);
+        assert.equal(next.accounts.find(({ id }) => id === b.id).quarantined, false);
+        assert.equal(slots.get(b.id), active);
+      }
+    });
   }
 });
 

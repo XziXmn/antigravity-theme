@@ -735,6 +735,81 @@ test('invokeMagpieWithQueue retries body-timeout HTTP 400 twice before succeedin
   assert.equal(count3, 1);
 });
 
+test('Magpie retries fetch and pre-commit stream failures on the same model without cooling it', async () => {
+  const cooldownMap = new Map();
+  const res = makeMockRes();
+  let calls = 0;
+  const result = await invokeMagpieWithQueue({
+    candidates: [{ model: 'magpie/model' }, { model: 'magpie/backup' }],
+    baseUrl: 'http://127.0.0.1:3425',
+    payload: {},
+    res,
+    cooldownMap,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      if (calls === 1) throw new TypeError('fetch failed');
+      if (calls === 2) {
+        return new Response(new ReadableStream({ start(controller) { controller.error(new Error('other side closed')); } }));
+      }
+      return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n');
+    }
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.attempts.map(({ model }) => model), Array(3).fill('magpie/model'));
+  assert.equal(cooldownMap.size, 0);
+});
+
+test('Magpie reports interruption after committing output without replay or failover', async () => {
+  const res = makeMockRes();
+  const result = await invokeMagpieWithQueue({
+    candidates: [{ model: 'magpie/model' }, { model: 'magpie/backup' }],
+    baseUrl: 'http://127.0.0.1:3425',
+    payload: {},
+    res,
+    retryDelayMs: 0,
+    fetchImpl: async () => ({
+      ok: true,
+      body: (async function* () {
+        yield 'data: {"candidates":[{"content":{"parts":[{"text":"partial response"}]}}]}\n\n';
+        throw new Error('other side closed');
+      })()
+    })
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.committed, true);
+  assert.equal(result.attempts.length, 1);
+  assert.match(result.error, /other side closed/);
+  assert.equal(res.writableEnded, true);
+  assert.match(res.getText(), /partial response/);
+  assert.match(res.getText(), /"error":/);
+});
+
+test('Magpie probe retries one transient failure without retrying a rejected key', async () => {
+  let modelCalls = 0;
+  const recovered = await probeMagpieGateway({
+    baseUrl: 'http://127.0.0.1:3425',
+    fetchImpl: async (url) => {
+      if (url.endsWith('/api/hello')) return new Response('{"version":"test"}');
+      if (++modelCalls === 1) throw new TypeError('fetch failed');
+      return new Response('{"data":[{"id":"magpie/model"}]}');
+    }
+  });
+  assert.equal(recovered.reachable, true);
+  assert.equal(modelCalls, 2);
+  const rejected = await probeMagpieGateway({
+    baseUrl: 'http://127.0.0.1:3425',
+    fetchImpl: async (url) => {
+      if (url.endsWith('/api/hello')) return new Response('{}');
+      modelCalls++;
+      return new Response('{}', { status: 401 });
+    }
+  });
+  assert.equal(rejected.reachable, false);
+  assert.match(rejected.error, /Unauthorized/);
+  assert.equal(modelCalls, 3);
+});
+
 test('discoverMagpieGateway & probeMagpieGateway work with customHome & mock fetch', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mp-disc-'));
   try {
@@ -1523,6 +1598,61 @@ test('orchestratorModel overrides native Orchestrator planning turns and returns
   }
 });
 
+test('Magpie model refresh retries a disconnected upstream and never returns an unmerged success', async (t) => {
+  const variantId = `${magpieBaseKeyForModel('commandcode-plan/deepseek/deepseek-v4.1-flash')}-max`;
+  const slotMap = { [variantId]: 1018 };
+  let attempts = 0;
+  let transientFailures = 2;
+  let malformed = false;
+  const upstream = http.createServer((req, res) => {
+    attempts++;
+    if (transientFailures > 0) {
+      transientFailures--;
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(malformed ? '{' : JSON.stringify({ models: {} }));
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+
+  const { server } = createFlowProxyServer({
+    getConfig: () => ({ upstream: `http://127.0.0.1:${upstream.address().port}` }),
+    getMagpieConfig: () => ({ enabled: true }),
+    getMagpieBridge: () => ({
+      ensureCatalog: async () => {},
+      getCachedModels: () => SAMPLE_MODELS,
+      getSlotMap: () => slotMap
+    }),
+    sessionStore: createFlowSessionStore({ storePath: '' })
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const proxy = `http://127.0.0.1:${server.address().port}`;
+  const refresh = () => fetch(`${proxy}/v1internal:fetchAvailableModels`, { method: 'POST', body: '{}' });
+
+  const retried = await refresh();
+  assert.equal(retried.status, 200);
+  assert.equal(attempts, 3);
+  assert.equal((await retried.json()).models[variantId]?.model, 'MODEL_PLACEHOLDER_M1018');
+
+  malformed = true;
+  const invalid = await refresh();
+  assert.equal(invalid.status, 502);
+  assert.match((await invalid.json()).error.message, /model catalog/i);
+
+  transientFailures = 3;
+  const unavailable = await refresh();
+  assert.equal(unavailable.status, 502);
+  assert.match((await unavailable.json()).error.message, /model catalog/i);
+  assert.equal(attempts, 7);
+
+  const { recent } = await (await fetch(`${proxy}/ag-flow/diag`)).json();
+  const refreshes = recent.filter(({ route }) => route === 'magpie:fetchAvailableModels');
+  assert.deepEqual(refreshes.map(({ attempts }) => attempts), [3, 1, 3]);
+});
+
 test('a natively picked Magpie executor is rewritten to the native default before fallback', async () => {
   const seen = [];
   const upstream = http.createServer((req, res) => {
@@ -1729,4 +1859,160 @@ test('settings UI mirrors native Orchestrator settings through two-level popover
     !fnBody.includes('built.sort('),
     'buildNativeRolePickerFamilies must not reorder ag-mp-* families ahead of native ones'
   );
+});
+
+/** Turns the internal model shape back into the gateway's `/v1/models` JSON envelope. */
+function gatewayModelsPayload(models, { omit = [], reverse = false } = {}) {
+  const omitSet = new Set(omit);
+  const list = models.filter((m) => !omitSet.has(m.id));
+  if (reverse) list.reverse();
+  return {
+    data: list.map((m) => ({
+      id: m.id,
+      magpie_label: m.displayName,
+      owned_by: m.ownedBy,
+      kind: 'chat',
+      context_window: m.contextWindow,
+      max_output_tokens: m.maxOutputTokens,
+      reasoning: m.reasoning,
+      reasoning_levels: m.reasoningLevels,
+      supports_images: m.supportsImages
+    }))
+  };
+}
+
+test('a failed Magpie probe keeps the last healthy catalogue so in-flight placeholder models never vanish', async () => {
+  // The real failure this guards: a background `fetchAvailableModels` refresh ran while an agent
+  // turn was streaming against MODEL_PLACEHOLDER_M1018. The probe timed out, the gateway catalogue
+  // was replaced with [], the language server dropped every Mxxxx enum, and the turn died with
+  // `unknown model key MODEL_PLACEHOLDER_M1018: model not found`.
+  let healthy = true;
+  const fetchImpl = async (url) => {
+    if (!healthy) throw new Error('connect ECONNREFUSED 127.0.0.1:3425');
+    if (String(url).endsWith('/api/hello')) {
+      return new Response(JSON.stringify({ name: 'magpie', version: '0.1.4572' }), { status: 200 });
+    }
+    return new Response(JSON.stringify(gatewayModelsPayload(SAMPLE_MODELS)), { status: 200 });
+  };
+  const cfg = normalizeMagpieConfig({ enabled: true, syncMode: 'all' });
+  const bridge = createMagpieBridge({ getConfig: () => cfg, fetchImpl });
+
+  await bridge.probe({ force: true });
+  const healthyIndex = bridge.getCatalogIndex();
+  const healthyEnums = [...healthyIndex.variantsByEnum.keys()];
+  assert.ok(healthyEnums.length > 0, 'the healthy probe injected variants');
+  const deepseekMaxId = `${magpieBaseKeyForModel('commandcode-plan/deepseek/deepseek-v4.1-flash')}-max`;
+  const deepseekMaxEnum = healthyIndex.modelEntries[deepseekMaxId].placeholder;
+  assert.equal(healthyIndex.variantsByEnum.get(deepseekMaxEnum).variantId, deepseekMaxId);
+
+  healthy = false;
+  const failed = await bridge.probe({ force: true });
+  assert.equal(failed.reachable, false);
+
+  const status = bridge.getStatus();
+  assert.equal(status.reachable, false, 'the newest probe is still reported as unreachable');
+  assert.ok(status.error.length > 0);
+  assert.equal(bridge.getCachedModels().length, SAMPLE_MODELS.length, 'the healthy catalogue survives a failed probe');
+  assert.equal(bridge.getCatalogIndex().modelEntries[deepseekMaxId].placeholder, deepseekMaxEnum);
+
+  const injected = injectMagpieModelsIntoAvailableModels(
+    { models: {}, groupedModels: {} },
+    cfg,
+    bridge.getCachedModels(),
+    { slotMap: bridge.getSlotMap() }
+  );
+  assert.equal(injected.mutated, true);
+  assert.ok(injected.data.models[deepseekMaxId], 'the model that was mid-turn is still injected');
+  assert.equal(injected.data.models[deepseekMaxId].model, deepseekMaxEnum);
+});
+
+test('Magpie slot numbers are sticky: a reordered or partially missing /v1/models never renumbers a live variant', async () => {
+  // Slot numbers are what Antigravity resolves a running turn against. Reordering the gateway
+  // list, or one provider dropping out for a single probe, must not shift them.
+  let payload = gatewayModelsPayload(SAMPLE_MODELS);
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/api/hello')) {
+      return new Response(JSON.stringify({ name: 'magpie', version: '0.1.4572' }), { status: 200 });
+    }
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const cfg = normalizeMagpieConfig({
+    enabled: true,
+    syncMode: 'selected',
+    selectedModels: ['codex/gpt-6.2-sol', 'commandcode-plan/deepseek/deepseek-v4.1-flash']
+  });
+  const bridge = createMagpieBridge({ getConfig: () => cfg, fetchImpl });
+
+  await bridge.probe({ force: true });
+  const firstIndex = bridge.getCatalogIndex();
+  const deepseekMaxId = `${magpieBaseKeyForModel('commandcode-plan/deepseek/deepseek-v4.1-flash')}-max`;
+  const codexLowId = `${magpieBaseKeyForModel('codex/gpt-6.2-sol')}-low`;
+  const deepseekEnumBefore = firstIndex.modelEntries[deepseekMaxId].placeholder;
+  const codexEnumBefore = firstIndex.modelEntries[codexLowId].placeholder;
+
+  // Reverse the order, and drop the codex provider as if it were temporarily unavailable.
+  payload = gatewayModelsPayload(SAMPLE_MODELS, { omit: ['codex/gpt-6.2-sol'], reverse: true });
+  await bridge.probe({ force: true });
+  const secondIndex = bridge.getCatalogIndex();
+
+  assert.equal(
+    secondIndex.modelEntries[deepseekMaxId].placeholder,
+    deepseekEnumBefore,
+    'the surviving model keeps its slot number'
+  );
+  assert.equal(
+    secondIndex.modelEntries[codexLowId].placeholder,
+    codexEnumBefore,
+    'the temporarily missing selected model keeps its slot instead of handing it to another variant'
+  );
+
+  const injected = injectMagpieModelsIntoAvailableModels(
+    { models: {}, groupedModels: {} },
+    cfg,
+    bridge.getCachedModels(),
+    { slotMap: bridge.getSlotMap() }
+  );
+  assert.equal(injected.data.models[codexLowId].model, codexEnumBefore, 'a sticky model is still injected');
+  assert.equal(injected.data.models[deepseekMaxId].model, deepseekEnumBefore);
+});
+
+test('the Magpie slot map and catalogue survive a daemon restart through the disk snapshot', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mp-cache-'));
+  const cacheFile = path.join(tmp, 'magpie-catalog-cache.json');
+  try {
+    const cfg = normalizeMagpieConfig({
+      enabled: true,
+      selectedModels: ['codex/gpt-6.2-sol', 'commandcode-plan/deepseek/deepseek-v4.1-flash']
+    });
+    const liveBridge = createMagpieBridge({
+      getConfig: () => cfg,
+      cacheFile,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/hello')) {
+          return new Response(JSON.stringify({ name: 'magpie', version: '0.1.4572' }), { status: 200 });
+        }
+        return new Response(JSON.stringify(gatewayModelsPayload(SAMPLE_MODELS)), { status: 200 });
+      }
+    });
+    await liveBridge.probe({ force: true });
+    const deepseekMaxId = `${magpieBaseKeyForModel('commandcode-plan/deepseek/deepseek-v4.1-flash')}-max`;
+    const enumBefore = liveBridge.getCatalogIndex().modelEntries[deepseekMaxId].placeholder;
+    assert.ok(fs.existsSync(cacheFile), 'the snapshot is written as soon as slots are assigned');
+
+    // A fresh bridge is what the daemon does after a restart: the gateway may still be starting, so
+    // the probe fails and only the snapshot can answer.
+    const coldBridge = createMagpieBridge({
+      getConfig: () => cfg,
+      cacheFile,
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      }
+    });
+    const models = await coldBridge.ensureCatalog({ timeoutMs: 50 });
+    assert.equal(models.length, SAMPLE_MODELS.length);
+    assert.equal(coldBridge.getCatalogIndex().modelEntries[deepseekMaxId].placeholder, enumBefore);
+    assert.equal(coldBridge.getSlotMap()[deepseekMaxId], Number(enumBefore.replace('MODEL_PLACEHOLDER_M', '')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

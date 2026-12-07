@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-04T03:16:28.163Z",
+  "updatedAt": "2026-12-07T10:02:00.000Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -19,7 +19,9 @@
         "1a5322e": "Streaming TPS guard and disabled quota windows",
         "b77fd49": "Fork and snapshot usage deduplication, with parent ownership for known child sessions",
         "315b39e": "CDP fallback-port guard from PR #21",
-        "86ea1d4": "2.37+ connector, automation and popup localization (dictionary and contextual rules)."
+        "86ea1d4": "2.37+ connector, automation and popup localization (dictionary and contextual rules).",
+        "8046c13": "8046c13f4819dc98d63daaf89230fb6fdbe6dba4 — Antigravity 2.38 i18n, split-TextNode context window card, prompt-suggestion & workspace strings",
+        "04bc8d7": "04bc8d7723d92f8735ae7258a0cb9d8df897372b — Prompt suggestions worker backoff/error state hardening, narrow trigger gate, Hydrogen recommendation & settings error banner"
       }
     },
     "langpack": {
@@ -34,10 +36,10 @@
         "zh-SG": "dict/base.zh-SG.json",
         "zh-TW": "dict/base.zh-TW.json"
       },
-      "commit": "196edcfedf19a60a924fee882c82e39e74db4d96",
-      "shortCommit": "196edcf",
-      "commitDate": "2026-12-01",
-      "commitSubject": "fix(windows): support custom-drive/renamed shortcuts, per-PID exemption & NO_PROXY loopback guard",
+      "commit": "05d18657ecaf4e99d4fd695acd69f51cb1dccfe4",
+      "shortCommit": "05d1865",
+      "commitDate": "2026-12-04",
+      "commitSubject": "feat(v1.8.8): support split-TextNode Context Window card, Cloud/Environment/API Key UI & sync 15 locales (2,931 entries)",
       "dictionaryCommit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
       "selectedPatches": {
         "196edcf": "Windows shortcut matching and per-PID exemption. Existing loopback and proxy handling retained.",
@@ -97,7 +99,10 @@
       "selectedPatches": {
         "8fa9971": "Targeted read-only WAL refresh and throughput accounting",
         "3ab281d": "Suspend dashboard polling while hidden",
-        "be0cd44": "Recheck quota before switching accounts"
+        "be0cd44": "Recheck quota before switching accounts",
+        "8a2bc29": "8a2bc2917240cdbd51e16d9291fe048f0c562db9 — Account credential vault cross-account isolation & quarantine hardening",
+        "640fc59": "640fc5995e86536e2cbcea88220ce6b47fdb2586 — Windows relaunch worker double-fork detachment to survive taskkill /T /F",
+        "eebb89a": "eebb89a9d747ef1e88a5ec527f345ac9df7de1aa — Chunked CDP usage analytics replies and unchanged-version skip"
       }
     },
     "magpie": {
@@ -128,18 +133,18 @@
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3136,
-      "sha256": "a539de9f650073fb85c8eb683742f82ba87b89beca7a0cad7cc96fd05f32092c"
+      "entries": 3186,
+      "sha256": "9100b5b47a394818d94febb12512e1114e580d49ec34224f800d3b70fc50ae9b"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3118,
-      "sha256": "821bffbd14fb6b97a6967350b165def371faf07a1da3d59ded382b618d7f6c88"
+      "entries": 3169,
+      "sha256": "b474cf2bff4709ae572d766a71ba7496e21a960d0337a68d73d424922be54215"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3136,
-      "sha256": "cff56c4627c2e83b2f85b7ee866b3197799734636a650ffb77fa1dcc3c9cc098"
+      "entries": 3186,
+      "sha256": "710f2fbdf0ccc732a0cace5b334112ded1acb327a856f4accffebd2f53068d1c"
     }
   }
 }

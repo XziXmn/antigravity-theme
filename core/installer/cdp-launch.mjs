@@ -33,7 +33,7 @@ function readPackageVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.8';
+  return '1.5.9';
 }
 
 export function readHostVersionAndProcesses(channel = 'auto') {
@@ -587,7 +587,10 @@ export function scheduleWindowsDetachedRelaunch({
       cwd: workDir,
       detached: true,
       stdio: 'ignore',
-      windowsHide: true
+      windowsHide: true,
+      // Ask the worker to re-spawn itself one more time so the surviving process is a
+      // grandchild that `taskkill /T /F` on the Antigravity tree can no longer reach.
+      env: { ...process.env, AG_RELAUNCH_DETACH_SELF: '1' }
     });
     launcher.unref();
     return { scheduled: true };

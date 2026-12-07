@@ -392,133 +392,6 @@
       }
     }
 
-    const compEl = wrap.querySelector('.ag-tt-comp-status');
-    if (compEl) {
-      const nCount = Number(compEl.getAttribute('data-native-count') || 0);
-      const nPending = compEl.getAttribute('data-native-pending') === '1';
-      const nRunning = compEl.getAttribute('data-native-running') === '1';
-      const nKb = Number(compEl.getAttribute('data-native-kb') || 0);
-
-      const cache = window.__ag_flow_status_state || {};
-      const pk = paneKey === 'side' ? 'side' : 'main';
-      const proxy = cache.proxy || { running: false };
-      const asar = cache.asar || { patched: false };
-      const prefsFlow = (window.__ag_ui_prefs && window.__ag_ui_prefs.flow) || {};
-      const baseCfg = cache.compactConfig || {};
-      const bootFlow = boot.flow || {};
-      const compactEnabled = Boolean(
-        prefsFlow.compactEnabled !== undefined
-          ? prefsFlow.compactEnabled
-          : baseCfg.enabled !== undefined
-          ? baseCfg.enabled
-          : bootFlow.compactEnabled
-      );
-      const threshPct = Number(prefsFlow.compactThresholdPct || baseCfg.thresholdPct || bootFlow.compactThresholdPct || 70);
-      const tailTokens = Number(prefsFlow.compactKeepTailTokens || baseCfg.keepTailTokens || bootFlow.compactKeepTailTokens || 20000);
-      const tailK = Math.round(tailTokens / 1000) + 'k';
-      const compSt = (cache.panes && cache.panes[pk] && cache.panes[pk].compaction) || {};
-
-      const loc = I18N_LOCALE || 'zh-CN';
-      const isEn = loc === 'en';
-      const isTw = loc === 'zh-TW';
-
-      const hdrTxt = isEn ? 'Compaction' : isTw ? '壓縮狀態' : '压缩状态';
-      const nativeLbl = isEn ? 'Native' : isTw ? '原生壓縮' : '原生压缩';
-      const slideLbl = isEn ? 'Sliding' : isTw ? '滑動壓縮' : '滑动压缩';
-
-      const isHijacked = compactEnabled && proxy.running && asar.patched;
-      const isPendingHijack = compactEnabled && (!proxy.running || !asar.patched);
-      const modePillCls = isHijacked ? 'is-hijacked' : isPendingHijack ? 'is-pending' : 'is-native';
-      // This pill describes the *redirect* (is traffic going through the local relay), not the
-      // number of compactions. Saying "已接管" here while the row below read "0 次" made users think
-      // the redirect had failed. Traffic state and compaction count are now separate statements.
-      const modePillTxt = isHijacked
-        ? isEn
-          ? 'Relay Active'
-          : isTw
-          ? '流量已接管'
-          : '流量已接管'
-        : isPendingHijack
-        ? isEn
-          ? 'Relay Pending'
-          : isTw
-          ? '流量待接管'
-          : '流量待接管'
-        : isEn
-        ? 'Native'
-        : isTw
-        ? '原生模式'
-        : '原生模式';
-
-      const nativeTone = nRunning ? 'is-active' : nPending || nCount > 0 ? 'is-ready' : 'is-idle';
-      const nativeVal = nRunning
-        ? (isEn ? 'Compacting…' : isTw ? '壓縮中…' : '压缩中…')
-        : nPending
-        ? (isEn ? 'Just compacted' : isTw ? '剛完成壓縮' : '刚完成压缩') + (nKb > 0 ? ` · ${nKb} KB` : '')
-        : nCount > 0
-        ? (isEn ? `${nCount}× triggered` : isTw ? `已觸發 ${nCount} 次` : `已触发 ${nCount} 次`)
-        : (isEn ? '0× · Idle' : isTw ? '0 次 · 未觸發' : '0 次 · 未触发');
-
-      let slideTone = 'is-idle';
-      let slideVal = isEn ? 'Off' : isTw ? '未開啟' : '未开启';
-      if (compactEnabled) {
-        const cnt = Math.max(0, Number(compSt.count || 0));
-        if (compSt.inFlight) {
-          slideTone = 'is-active';
-          slideVal = isEn
-            ? `Compacting #${cnt + 1}`
-            : isTw
-            ? `壓縮中 · 第 ${cnt + 1} 次`
-            : `压缩中 · 第 ${cnt + 1} 次`;
-        } else if (!proxy.running || !asar.patched) {
-          slideTone = 'is-warn';
-          slideVal = isEn ? '0× · Needs Redirect' : isTw ? '0 次 · 需開啟接管' : '0 次 · 需开启接管';
-        } else if (compSt.active || cnt > 0) {
-          slideTone = 'is-ready';
-          const effCnt = Math.max(1, cnt);
-          slideVal = isEn
-            ? `${effCnt}× compacted`
-            : isTw
-            ? `已壓縮 ${effCnt} 次`
-            : `已压缩 ${effCnt} 次`;
-        } else {
-          slideTone = 'is-ready';
-          // Zero here means "not triggered yet", not "not connected": spell out the threshold.
-          slideVal = isEn
-            ? `0× · Below ${threshPct}%`
-            : isTw
-            ? `0 次（未達 ${threshPct}% 門檻）`
-            : `0 次（未达 ${threshPct}% 阈值）`;
-        }
-      }
-
-      const compSig = [hdrTxt, modePillCls, modePillTxt, nativeTone, nativeVal, slideTone, slideVal].join('|');
-      if (compEl.getAttribute('data-ag-comp-sig') !== compSig) {
-        compEl.setAttribute('data-ag-comp-sig', compSig);
-        compEl.innerHTML =
-          '<div class="ag-tt-comp-hdr"><span class="ag-tt-sub-hdr" style="margin-bottom:0">' +
-          escapeStatusHtml(hdrTxt) +
-          '</span><span class="ag-tt-comp-mode-pill ' +
-          modePillCls +
-          '">' +
-          escapeStatusHtml(modePillTxt) +
-          '</span></div>' +
-          '<div class="ag-tt-comp-row"><span class="ag-tt-comp-lbl"><i class="ag-tt-comp-dot ' +
-          nativeTone +
-          '"></i>' +
-          escapeStatusHtml(nativeLbl) +
-          '</span><span class="ag-tt-comp-val">' +
-          escapeStatusHtml(nativeVal) +
-          '</span></div>' +
-          '<div class="ag-tt-comp-row"><span class="ag-tt-comp-lbl"><i class="ag-tt-comp-dot ' +
-          slideTone +
-          '"></i>' +
-          escapeStatusHtml(slideLbl) +
-          '</span><span class="ag-tt-comp-val">' +
-          escapeStatusHtml(slideVal) +
-          '</span></div>';
-      }
-    }
   }
 
   window.__ag_refresh_telemetry_flow = function () {
@@ -1277,124 +1150,39 @@
     return mainPill;
   }
 
-  const compactFxByCid = Object.create(null);
+  const nativeCompactFxByCid = new Map();
+  const COMPACT_SUCCESS_MS = 4500;
 
-  function resolveCompactFxKey(cid, pk) {
-    const clean = String(cid || '').trim();
-    if (clean) return clean;
-    return '__draft__:' + (pk === 'side' ? 'side' : 'main');
+  function collectNativeCompactFx(cid, metrics, now) {
+    if (!cid || !metrics?.stats) return null;
+    const { compactingNow, pendingKind, lastCheckpointIdx = -1, compactSummaryKb } = metrics.stats;
+    const running = Boolean(compactingNow || pendingKind === 'compact');
+    const previous = nativeCompactFxByCid.get(cid);
+    let phase = previous?.phase || '';
+    let expiresAt = previous?.expiresAt || 0;
+    if (running) {
+      phase = 'running';
+      expiresAt = 0;
+    } else if (previous && lastCheckpointIdx > previous.lastCheckpointIdx) {
+      phase = 'success';
+      expiresAt = now + COMPACT_SUCCESS_MS;
+    } else if (phase === 'running' || expiresAt <= now || lastCheckpointIdx < previous.lastCheckpointIdx) {
+      phase = '';
+      expiresAt = 0;
+    }
+    const state = { phase, expiresAt, lastCheckpointIdx, compactSummaryKb };
+    nativeCompactFxByCid.delete(cid);
+    nativeCompactFxByCid.set(cid, state);
+    if (nativeCompactFxByCid.size > 64) nativeCompactFxByCid.delete(nativeCompactFxByCid.keys().next().value);
+    return phase ? state : null;
   }
 
-  function clearCompactFxForKey(key) {
-    if (!key) return;
-    const cur = compactFxByCid[key];
-    if (cur && cur.timerId) {
-      clearTimeout(cur.timerId);
-    }
-    delete compactFxByCid[key];
-  }
-
-  function isCidCurrentlyVisible(cidKey) {
-    try {
-      const panes = discoverConversationPanes();
-      for (let i = 0; i < panes.length; i += 1) {
-        if (resolveCompactFxKey(panes[i].cid, panes[i].key) === cidKey) return true;
-      }
-    } catch {}
-    return false;
-  }
-
-  function armCompactFxTimer(key, fx, ttlMs) {
-    if (!fx || !key) return;
-    if (fx.timerId) {
-      clearTimeout(fx.timerId);
-      fx.timerId = null;
-    }
-    fx.expiresAt = Date.now() + ttlMs;
-    const timerId = setTimeout(() => {
-      const cur = compactFxByCid[key];
-      if (cur && cur.timerId === timerId) {
-        delete compactFxByCid[key];
-        try { applyPendingWaitVisuals(); } catch {}
-      }
-    }, ttlMs);
-    fx.timerId = timerId;
-  }
-
-  function formatCompactTokensK(n) {
-    const v = Math.max(0, Math.round(Number(n) || 0));
-    if (v >= 1000) return Math.round(v / 1000) + 'k';
-    return String(v);
-  }
-
-  function formatCompactFxText(phase, ev) {
-    const loc = I18N_LOCALE || 'zh-CN';
-    const isEn = loc === 'en';
-    const isTw = loc === 'zh-TW';
-    if (phase === 'running') {
-      return isEn ? 'Compacting context…' : isTw ? '正在滑動壓縮上下文…' : '正在滑动压缩上下文…';
-    }
-    if (phase === 'hijack') {
-      return isEn
-        ? 'Native compaction hijacked · recent context kept'
-        : isTw
-        ? '已接管原生壓縮 · 保留近期上下文'
-        : '已接管原生压缩 · 保留近期上下文';
-    }
-    if (phase === 'rollback') {
-      const errCode = String((ev && ev.error) || '').trim();
-      if (
-        errCode === 'too_few_turns' ||
-        errCode === 'head_too_small' ||
-        errCode === 'no_safe_split_point' ||
-        errCode === 'cannot_compact'
-      ) {
-        return isEn
-          ? 'Context too short · skipped'
-          : isTw
-          ? '目前上下文較短 · 暫無需壓縮'
-          : '当前上下文较短 · 暂无需压缩';
-      }
-      if (errCode === 'no_session_snapshot' || errCode === 'no_auth_headers') {
-        return isEn
-          ? 'Send a turn first to compact'
-          : isTw
-          ? '請先傳送一輪對話後再壓縮'
-          : '请先发送一轮对话后再压缩';
-      }
-      if (/^COMPACT_HTTP_|COMPACT_INVALID_SUMMARY|COMPACT_UNEXPECTED_TOOL_CALL/i.test(errCode)) {
-        return isEn
-          ? 'Summary failed · original context kept'
-          : isTw
-          ? '摘要生成異常 · 已保留原上下文'
-          : '摘要生成异常 · 已保留原上下文';
-      }
-      if (/timeout|ETIMEDOUT/i.test(errCode)) {
-        return isEn
-          ? 'Compaction timed out · context kept'
-          : isTw
-          ? '壓縮逾時 · 已保留原上下文'
-          : '压缩超时 · 已保留原上下文';
-      }
-      return isEn
-        ? 'Compaction skipped · original context kept'
-        : isTw
-        ? '滑動壓縮已安全回滾'
-        : '滑动压缩已安全回滚';
-    }
-    const st = (ev && ev.status && typeof ev.status === 'object' ? ev.status : ev) || {};
-    const before = Number(st.beforeTokensEst || 0);
-    const after = Number(st.afterTokensEst || 0);
-    const saved = Number(st.savedTokensEst || 0);
-    if (before > 0 && saved > 0) {
-      const bStr = formatCompactTokensK(before);
-      const aStr = formatCompactTokensK(after);
-      const sStr = formatCompactTokensK(saved);
-      if (isEn) return `Compacted ${bStr}→${aStr} (-${sStr})`;
-      if (isTw) return `已壓縮 ${bStr}→${aStr}（省${sStr}）`;
-      return `已压缩 ${bStr}→${aStr}（省${sStr}）`;
-    }
-    return isEn ? 'Context compacted' : isTw ? '已完成滑動壓縮' : '已完成滑动压缩';
+  function formatNativeCompactFxText(fx) {
+    const isEn = I18N_LOCALE === 'en';
+    const isTw = I18N_LOCALE === 'zh-TW';
+    if (fx.phase === 'running') return isEn ? 'Compacting context…' : isTw ? '正在壓縮上下文…' : '正在压缩上下文…';
+    const label = isEn ? 'Context compacted' : isTw ? '已完成上下文壓縮' : '已完成上下文压缩';
+    return fx.compactSummaryKb > 0 ? label + ' · ' + fx.compactSummaryKb + ' KB' : label;
   }
 
   function resolveComposerCardEl(inputBox) {
@@ -1406,20 +1194,7 @@
     );
   }
 
-  function syncCompactFxVisualForPane(pane, pill, now) {
-    if (!pane) return;
-    const pk = pane.key === 'side' ? 'side' : 'main';
-    const cidKey = resolveCompactFxKey(pane.cid, pk);
-    let fx = compactFxByCid[cidKey] || null;
-    if (fx && fx.expiresAt && fx.expiresAt <= now) {
-      clearCompactFxForKey(cidKey);
-      fx = null;
-    }
-    if (fx && fx.deferredReveal) {
-      fx.deferredReveal = false;
-      armCompactFxTimer(cidKey, fx, fx.revealTtlMs || 4500);
-    }
-
+  function syncNativeCompactFxForPane(pane, pill, fx) {
     const card = resolveComposerCardEl(pane.inputBox);
     if (card) {
       if (fx) {
@@ -1459,27 +1234,16 @@
         const swapTxt = swapLine.querySelector('.ag-compact-swap-text');
         if (swapDot) {
           const dotCls =
-            'ag-ctx-pending-dot ' +
-            (fx.phase === 'running'
-              ? 'ag-dot-compact-running'
-              : fx.phase === 'rollback'
-              ? 'ag-dot-compact-warn'
-              : 'ag-dot-compact-success');
+            'ag-ctx-pending-dot ' + (fx.phase === 'running' ? 'ag-dot-compact-running' : 'ag-dot-compact-success');
           if (swapDot.className !== dotCls) swapDot.className = dotCls;
         }
         if (swapTxt) {
           const txtCls =
-            'ag-compact-swap-text ' +
-            (fx.phase === 'running'
-              ? 'ag-compact-shimmer'
-              : fx.phase === 'hijack'
-              ? 'ag-compact-tone-hijack'
-              : fx.phase === 'rollback'
-              ? 'ag-compact-tone-rollback'
-              : 'ag-compact-tone-success');
+            'ag-compact-swap-text ' + (fx.phase === 'running' ? 'ag-compact-shimmer' : 'ag-compact-tone-success');
           if (swapTxt.className !== txtCls) swapTxt.className = txtCls;
-          if (swapTxt.textContent !== fx.text) {
-            swapTxt.textContent = fx.text;
+          const text = formatNativeCompactFxText(fx);
+          if (swapTxt.textContent !== text) {
+            swapTxt.textContent = text;
             layoutDirty = true;
           }
         }
@@ -1492,96 +1256,6 @@
       }
     }
   }
-
-  window.__ag_on_flow_compact_fx = function (ev, pkHint) {
-    if (!ev || typeof ev !== 'object') return;
-    const pk = pkHint === 'side' ? 'side' : 'main';
-    const type = String(ev.type || '');
-    let phase = '';
-    let ttlMs = 0;
-
-    if (type === 'compact-start') {
-      phase = 'running';
-      ttlMs = 90000;
-    } else if (type === 'compact-hijack') {
-      phase = 'hijack';
-      ttlMs = 3600;
-    } else if (type === 'compact' || type === 'compaction') {
-      if (ev.ok === false) {
-        if (ev.error === 'compaction_in_flight') return;
-        phase = 'rollback';
-        ttlMs = 3600;
-      } else {
-        phase = 'success';
-        ttlMs = 4500;
-      }
-    }
-    if (!phase) return;
-
-    const key = resolveCompactFxKey(ev.cascadeId, pk);
-    const text = formatCompactFxText(phase, ev);
-    const now = Date.now();
-    const prev = compactFxByCid[key];
-    if (
-      prev &&
-      prev.phase === phase &&
-      phase !== 'running' &&
-      prev.text === text &&
-      now - Number(prev.updatedAt || 0) < 1500
-    ) {
-      return;
-    }
-
-    clearCompactFxForKey(key);
-    const fx = {
-      cid: String(ev.cascadeId || '').trim(),
-      phase,
-      text,
-      startedAt: phase === 'running' ? now : Number((prev && prev.startedAt) || now),
-      updatedAt: now,
-      deferredReveal: false,
-      revealTtlMs: ttlMs,
-      expiresAt: 0,
-      timerId: null
-    };
-    compactFxByCid[key] = fx;
-
-    if (phase === 'running' || isCidCurrentlyVisible(key)) {
-      armCompactFxTimer(key, fx, ttlMs);
-    } else {
-      fx.deferredReveal = true;
-      fx.revealTtlMs = ttlMs;
-      armCompactFxTimer(key, fx, 180000);
-    }
-    try { applyPendingWaitVisuals(); } catch {}
-  };
-
-  window.__ag_sync_flow_compact_status = function (cid, compStatus, pkHint) {
-    if (!cid || !compStatus || typeof compStatus !== 'object') return;
-    const pk = pkHint === 'side' ? 'side' : 'main';
-    const key = resolveCompactFxKey(cid, pk);
-    const cur = compactFxByCid[key] || null;
-    if (compStatus.inFlight === true) {
-      if (!cur || cur.phase !== 'running') {
-        window.__ag_on_flow_compact_fx({ type: 'compact-start', cascadeId: cid, reason: 'sync' }, pk);
-      }
-      return;
-    }
-    if (compStatus.inFlight === false && cur && cur.phase === 'running') {
-      const startedAt = Number(cur.startedAt || 0);
-      if (Number(compStatus.compactedAt || 0) >= startedAt - 2000) {
-        window.__ag_on_flow_compact_fx({ type: 'compact', cascadeId: cid, ok: true, status: compStatus }, pk);
-      } else if (compStatus.lastError && Number(compStatus.lastErrorAt || 0) >= startedAt - 2000) {
-        window.__ag_on_flow_compact_fx(
-          { type: 'compact', cascadeId: cid, ok: false, error: compStatus.lastError, status: compStatus },
-          pk
-        );
-      } else if (Date.now() - startedAt > 2500) {
-        clearCompactFxForKey(key);
-        try { applyPendingWaitVisuals(); } catch {}
-      }
-    }
-  };
 
   function applyPendingWaitVisualsForPane(pane, now) {
     const { key: paneKey, pillId, inputBox, container, cid: curCid } = pane;
@@ -1655,23 +1329,14 @@
       clearFlowRecoveryForCid(curCid);
       flowRecovery = null;
     }
-    const compactFxEntry = compactFxByCid[resolveCompactFxKey(curCid, paneKey)] || null;
-    const isCompactFxRunning = Boolean(compactFxEntry && compactFxEntry.phase === 'running');
-    const hasCompactFx = Boolean(compactFxEntry);
-    const effectiveSt =
-      isCompactFxRunning && stKind === 'idle'
-        ? Object.assign({}, st || {}, { pendingKind: 'compact' })
-        : st;
-    const effectiveWaitSec =
-      isCompactFxRunning && stKind === 'idle' && compactFxEntry.startedAt
-        ? Math.max(waitSec, Math.max(0, Math.floor((now - Number(compactFxEntry.startedAt || now)) / 1000)))
-        : waitSec;
+    const compactFx = collectNativeCompactFx(curCid, m, now);
+    const isCompactFxRunning = compactFx?.phase === 'running';
 
     const snap = computeStatusSnapshot({
       now,
-      st: effectiveSt,
+      st,
       live,
-      waitSec: effectiveWaitSec,
+      waitSec,
       unconnSec,
       lastHb: window.__ag_last_daemon_hb || 0,
       visibleSince: window.__ag_visible_since || 0,
@@ -1685,7 +1350,7 @@
     ps.lastSnap = snap;
 
     const routeVisible =
-      isMetricsRouteActive(pane) || snap.visualState === 'error' || snap.visualState === 'slow' || snap.isExecuting || hasCompactFx;
+      isMetricsRouteActive(pane) || snap.visualState === 'error' || snap.visualState === 'slow' || snap.isExecuting || Boolean(compactFx);
 
     let pill =
       (inputBox && inputBox.querySelector && inputBox.querySelector('.ag-live-metrics-pill')) ||
@@ -1761,7 +1426,7 @@
       }
     }
 
-    syncCompactFxVisualForPane(pane, pill, now);
+    syncNativeCompactFxForPane(pane, pill, compactFx);
 
     const tt = document.getElementById('ag-live-metrics-tooltip');
     if (tt && (window.__ag_tt_owner_pane || 'main') === paneKey) {

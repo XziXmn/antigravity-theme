@@ -46,7 +46,6 @@ const sqliteMetricsMod = await loadOptionalModule('daemon/sqlite-metrics.mjs');
 const promptSuggestMod = await loadOptionalModule('daemon/prompt-suggest.mjs');
 const flowSessionsMod = await loadOptionalModule('flow/sessions.mjs');
 const flowProxyMod = await loadOptionalModule('flow/proxy.mjs');
-const flowCompactorMod = await loadOptionalModule('flow/compactor.mjs');
 const flowAsarMod = await loadOptionalModule('flow/asar-patch.mjs');
 const flowPurifyMod = await loadOptionalModule('flow/purify.mjs');
 const flowMagpieMod = await loadOptionalModule('flow/magpie-client.mjs');
@@ -196,6 +195,10 @@ const magpieBridge =
           credVault && typeof credVault.readMagpieGatewayKey === 'function'
             ? credVault.readMagpieGatewayKey().key || ''
             : '',
+        // Persisting the catalogue + slot assignment is what keeps `MODEL_PLACEHOLDER_Mxxxx`
+        // numbers stable across daemon restarts, so a conversation that was mid-turn when the
+        // daemon recycled still resolves its model on the very next request.
+        cacheFile: path.join(USER_DIR, 'magpie-catalog-cache.json'),
         log: (msg) => console.log(msg)
       })
     : null;
@@ -372,27 +375,7 @@ flowProxyCtrl =
                 candidateCascadeIds: activeMainSessionIds
               })
             : id,
-        getContextWindow: (cid, model = '') => {
-          if (model) {
-            const nativeModel = lsClient?.getCachedModels?.()?.models?.find((entry) => entry.id === model);
-            const nativeLimit = Number(nativeModel?.maxTokens || nativeModel?.contextWindow || nativeModel?.maxContextLength);
-            if (Number.isFinite(nativeLimit) && nativeLimit > 0) return nativeLimit;
-          }
-          const sessionLimit = metricsReader.getSessionContextLimit?.(cid) || 0;
-          const estimatedLimit = flowCompactorMod?.estimateModelContextWindow?.(model) || 0;
-          return model && estimatedLimit > 0 && sessionLimit > estimatedLimit ? 0 : sessionLimit;
-        },
-        isCascadeBusy: async (cid) => {
-          if (!lsClient || typeof lsClient.getCascadeExecutionStatus !== 'function') return false;
-          try {
-            const st = await lsClient.getCascadeExecutionStatus(cid);
-            return Boolean(st?.running);
-          } catch {
-            return false;
-          }
-        },
         sessionStore: flowSessionStore,
-        compactionDir: path.join(USER_DIR, 'flow-compactions'),
         onEvent: (ev) => {
           // A queue downgrade that actually served the turn becomes the persisted executor choice,
           // so the next turn asks for that model outright instead of having its label rewritten
@@ -548,31 +531,8 @@ const flowController =
             defaultMode: flowCfg.defaultMode || 'default',
             proxy,
             session,
-            asar: { ...asar, liveLsRedirected: Boolean(liveLs?.redirected), needsRestart: Boolean(liveLs?.stale) },
-            compaction: flowProxyCtrl ? flowProxyCtrl.getCompactionStatus(cascadeId) : null,
-            compactConfig: {
-              enabled: Boolean(flowCfg.compactEnabled),
-              thresholdPct: Number(flowCfg.compactThresholdPct || 70),
-              keepTailTokens: Number(flowCfg.compactKeepTailTokens || 20000)
-            }
+            asar: { ...asar, liveLsRedirected: Boolean(liveLs?.redirected), needsRestart: Boolean(liveLs?.stale) }
           };
-        },
-        compactNow: async ({ cascadeId = '' } = {}) => {
-          if (!flowProxyCtrl || typeof flowProxyCtrl.compactNow !== 'function') {
-            return { ok: false, error: 'flow_proxy_unavailable' };
-          }
-          return await flowProxyCtrl.compactNow(cascadeId);
-        },
-        clearCompaction: ({ cascadeId = '' } = {}) => {
-          if (!flowProxyCtrl || typeof flowProxyCtrl.clearCompaction !== 'function') {
-            return { ok: false, error: 'flow_proxy_unavailable' };
-          }
-          return flowProxyCtrl.clearCompaction(cascadeId);
-        },
-        getCompactionStatus: (cascadeId = '') => {
-          return flowProxyCtrl && typeof flowProxyCtrl.getCompactionStatus === 'function'
-            ? flowProxyCtrl.getCompactionStatus(cascadeId)
-            : { active: false, count: 0, inFlight: false, hasSnapshot: false };
         },
         setSessionMode: ({ cascadeId = '', paneKey = 'main', mode, seatOverride } = {}) => {
           return flowSessionStore.setSessionMode({ cascadeId, paneKey, mode, seatOverride });

@@ -15,7 +15,6 @@ import http from 'node:http';
 import https from 'node:https';
 import http2 from 'node:http2';
 import zlib from 'node:zlib';
-import { PassThrough } from 'node:stream';
 import {
   DEFAULT_JUDGE_MODEL,
   DEFAULT_REMAP_MODEL,
@@ -75,15 +74,98 @@ import {
   isQuotaOrRetryableStatus,
   resolveNativeExecutionModel
 } from './plan-execute.mjs';
-import {
-  createFlowCompactor,
-  estimatePayloadTokens,
-  extractLeadingContextSummaryFingerprint,
-  isNativeCompactionRequest,
-  isNonNativeCompactModel,
-  isValidNativeCompactionResponse,
-  rewriteNativeCompactionRequest
-} from './compactor.mjs';
+
+
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
+
+export function estimateTextTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  const cjkMatches = s.match(CJK_RE);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const asciiCount = Math.max(0, s.length - cjkCount);
+  return Math.ceil(cjkCount / 1.5 + asciiCount / 4);
+}
+
+export function estimateContentTokens(content) {
+  if (!content || !Array.isArray(content.parts)) return 4;
+  let total = 4;
+  for (const p of content.parts) {
+    if (!p || typeof p !== 'object') continue;
+    if (typeof p.text === 'string') total += estimateTextTokens(p.text);
+    if (typeof p.thought === 'string') total += estimateTextTokens(p.thought);
+    const fc = p.functionCall || p.function_call;
+    if (fc) {
+      try {
+        total += Math.ceil(JSON.stringify(fc).length / 3.5);
+      } catch {
+        total += 64;
+      }
+    }
+    const fr = p.functionResponse || p.function_response;
+    if (fr) {
+      try {
+        total += Math.ceil(JSON.stringify(fr).length / 3.5);
+      } catch {
+        total += 128;
+      }
+    }
+    if (p.inlineData || p.inline_data || p.fileData || p.file_data) {
+      total += 1200;
+    }
+  }
+  return total;
+}
+
+export function estimatePayloadTokens(payload) {
+  const reqObj = payload?.request || payload || {};
+  let total = 0;
+  const sys = reqObj.systemInstruction || reqObj.system_instruction;
+  if (sys && Array.isArray(sys.parts)) {
+    total += estimateContentTokens({ role: 'user', parts: sys.parts });
+  }
+  if (Array.isArray(reqObj.tools) && reqObj.tools.length > 0) {
+    try {
+      total += Math.ceil(JSON.stringify(reqObj.tools).length / 3.8);
+    } catch {}
+  }
+  const contents = Array.isArray(reqObj.contents) ? reqObj.contents : [];
+  for (const c of contents) {
+    total += estimateContentTokens(c);
+  }
+  return total;
+}
+
+const NATIVE_HISTORY_RE = /full conversation history will NOT be available|This summary is all that will be available to you going forward/i;
+const NATIVE_FORMAT_RE = /Do not call any tools|Wrap your response in <summary>|1\.\s*\*\*Task Overview\*\*/i;
+const LEGACY_CHECKPOINT_RE = /^(?:please\s+)?(?:compact the conversation\b|create a (?:conversation )?checkpoint\b|generate a comprehensive summary\b|summarize the conversation[^\n]*<CONTEXT_SUMMARY>)/i;
+const CHECKPOINT_TASK_EXCLUSION_RE = /\b(?:severe_internal_risks|sir_flash_lite|safety monitor|evaluate whether the trajectory|generate (?:a )?(?:short |concise |brief )?(?:conversation )?title|title for this (?:conversation|chat|thread)|name this (?:conversation|chat))\b/i;
+
+export function isNativeCompactionRequest(payload) {
+  const request = payload?.request || payload || {};
+  const tail = Array.isArray(request.contents) ? request.contents.at(-1) : null;
+  if (tail?.role !== 'user' || !Array.isArray(tail.parts) || !tail.parts.length) return false;
+  if (tail.parts.some((part) => typeof part?.text !== 'string')) return false;
+  const text = tail.parts.map((part) => part.text).join('\n').trim();
+  if (!text || /^(?:>|["“])/u.test(text)) return false;
+  const instruction = text.split(/^[\t ]*(?:\x60{3}|~{3}|>|<CONTEXT_SUMMARY>)/im, 1)[0];
+  const system = request.systemInstruction || request.system_instruction;
+  const systemHead = (Array.isArray(system?.parts) ? system.parts : [])
+    .map((part) => typeof part?.text === 'string' ? part.text : '').join('\n').trimStart().slice(0, 500);
+  if (CHECKPOINT_TASK_EXCLUSION_RE.test(systemHead) || CHECKPOINT_TASK_EXCLUSION_RE.test(instruction)) return false;
+
+  if (NATIVE_HISTORY_RE.test(instruction) && NATIVE_FORMAT_RE.test(instruction)) return true;
+  if (/^Write a continuation summary\b/i.test(instruction) && /Wrap your response in <summary>/i.test(instruction)) return true;
+  if (Array.isArray(request.tools) && request.tools.length) return false;
+  return LEGACY_CHECKPOINT_RE.test(instruction) ||
+    (text.length >= 4000 && /^(?:please )?summarize the conversation below so we can continue cleanly:/i.test(instruction));
+}
+
+
+function isNonNativeUtilityModel(model) {
+  const id = String(model || '').trim();
+  return /^(?:ag-mp-|ag-ext-)/i.test(id) || /^m\d{3,4}$/i.test(id) || id.includes('/');
+}
 
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024; // 16 MiB guard (supports 500k+ token sessions)
 const MAX_RESP_BYTES = 32 * 1024 * 1024;
@@ -106,6 +188,19 @@ function decodeRequestBody(bodyBuf, headers = {}) {
     return { buf: zlib.brotliDecompressSync(bodyBuf), encoding: 'br' };
   }
   return { buf: bodyBuf, encoding: enc || 'identity' };
+}
+
+function isTransientConnError(err) {
+  const code = String(err?.code || '').toUpperCase();
+  const message = String(err?.message || '').toLowerCase();
+  return (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ERR_SOCKET_CLOSED' ||
+    message.includes('socket hang up')
+  );
 }
 
 function isInternalUtilityRequest(payload) {
@@ -265,10 +360,7 @@ export function createFlowProxyServer({
   magpieFetchImpl = globalThis.fetch,
   getActiveMainSessions = () => [],
   resolveCascadeId = (id) => id,
-  getContextWindow = () => 0,
-  isCascadeBusy = async () => false,
   sessionStore,
-  compactionDir = '',
   onEvent = null,
   onMainTurn = null,
   log = () => {}
@@ -277,7 +369,6 @@ export function createFlowProxyServer({
     throw new TypeError('createFlowProxyServer requires a sessionStore');
   }
 
-  const compactor = createFlowCompactor({ compactionDir, log });
   const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 32, maxFreeSockets: 8 });
   const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 32, maxFreeSockets: 8 });
   let lastAuthHeaders = null;
@@ -285,8 +376,6 @@ export function createFlowProxyServer({
   let quotaCooldownUntil = 0;
   const recentDiag = [];
   const lastMainTurnTextByCid = new Map();
-  const activeTurnsByCid = new Map();
-  const pendingManualCompactByCid = new Map();
 
   function pushDiag(entry) {
     const item = { at: Date.now(), ...entry };
@@ -401,7 +490,7 @@ export function createFlowProxyServer({
     });
   }
 
-  function relayHttp1({ upstreamUrl, method = 'POST', reqPath, headers, bodyBuf, timeoutMs = 120000 }) {
+  function relayHttp1({ upstreamUrl, method = 'POST', reqPath, headers, bodyBuf, timeoutMs = 120000, signal }) {
     return new Promise((resolve, reject) => {
       const mod = upstreamUrl.protocol === 'http:' ? http : https;
       const fwdHeaders = cleanForwardHeaders(headers, upstreamUrl.host, bodyBuf.length);
@@ -413,7 +502,8 @@ export function createFlowProxyServer({
           method,
           path: reqPath,
           timeout: timeoutMs,
-          headers: fwdHeaders
+          headers: fwdHeaders,
+          signal
         },
         (pres) => {
           const chunks = [];
@@ -429,10 +519,11 @@ export function createFlowProxyServer({
             }
           });
           pres.on('end', () => {
+            const body = Buffer.concat(chunks);
             resolve({
               status: pres.statusCode || 502,
               headers: pres.headers || {},
-              body: Buffer.concat(chunks).toString('utf8'),
+              body: body.toString('utf8'),
               overflowed
             });
           });
@@ -474,7 +565,7 @@ export function createFlowProxyServer({
    */
   function forwardNativeOnce(
     req, res, bodyBuf, upstream, reqPath,
-    { stripContentEncoding = false, refuseStatuses = null, onUsagePromptTokens = null, fallbackPromptTokens = 0 } = {}
+    { stripContentEncoding = false, refuseStatuses = null } = {}
   ) {
     const u = new URL(upstream);
     const mod = u.protocol === 'http:' ? http : https;
@@ -522,7 +613,6 @@ export function createFlowProxyServer({
             pres.on('error', () => done({ forwarded: false, status: code }));
             return;
           }
-          const deferEnd = pipeUsageAtEnd(pres, res, reqPath, onUsagePromptTokens, fallbackPromptTokens);
           if (!res.headersSent) res.writeHead(code, pres.headers);
           pres.on('error', () => {
             if (!res.writableEnded && !res.destroyed) {
@@ -532,9 +622,8 @@ export function createFlowProxyServer({
             }
             done({ forwarded: true, status: code });
           });
-          const completion = deferEnd ? res : pres;
-          completion.once(deferEnd ? 'finish' : 'end', () => done({ forwarded: true, status: code }));
-          pres.pipe(res, deferEnd ? { end: false } : undefined);
+          pres.once('end', () => done({ forwarded: true, status: code }));
+          pres.pipe(res);
         }
       );
 
@@ -548,143 +637,23 @@ export function createFlowProxyServer({
     });
   }
 
-  function pipeUsageAtEnd(pres, res, reqPath, onUsagePromptTokens, fallbackPromptTokens) {
-    if (typeof onUsagePromptTokens !== 'function' || pres.statusCode !== 200) return false;
-    const respEnc = String(pres.headers['content-encoding'] || '').trim().toLowerCase();
-    const isSseResp = (!respEnc || respEnc === 'identity') && (
-      /text\/event-stream/i.test(String(pres.headers['content-type'] || '')) ||
-      String(reqPath || '').includes('streamGenerateContent')
-    );
-    const hasContentLength = Boolean(pres.headers['content-length']);
-
-    let latestPromptTokens = 0;
-    let scanTail = '';
-    let usageNotified = false;
-    let presEnded = false;
-    let finalized = false;
-
-    const finalizeStream = async () => {
-      if (finalized || !presEnded || !usageNotified) return;
-      finalized = true;
-      const picked = latestPromptTokens > 0 ? latestPromptTokens : fallbackPromptTokens > 0 ? fallbackPromptTokens : 0;
-      try {
-        await onUsagePromptTokens(picked, {
-          res,
-          isSse: isSseResp,
-          hasContentLength
-        });
-      } catch {}
-      if (!res.writableEnded && !res.destroyed) {
-        try {
-          res.end();
-        } catch {}
-      }
-    };
-
-    const scanChunkText = (s) => {
-      if (!s) return;
-      const bufStr = scanTail + s;
-      const re = /"(?:promptTokenCount|prompt_token_count)"\s*:\s*(\d+)/g;
-      let m;
-      while ((m = re.exec(bufStr)) !== null) {
-        const num = Number(m[1]);
-        if (Number.isFinite(num) && num > 0) latestPromptTokens = num;
-      }
-      scanTail = bufStr.slice(-256);
-    };
-    const finishUsage = () => {
-      if (!usageNotified) usageNotified = true;
-      void finalizeStream();
-    };
-
-    let inspectStream = pres;
-    if (respEnc.includes('gzip')) {
-      const tap = new PassThrough();
-      const gunzip = zlib.createGunzip();
-      tap.on('error', () => {});
-      gunzip.on('error', () => {});
-      pres.on('data', (chunk) => {
-        try { tap.write(chunk); } catch {}
-      });
-      pres.on('end', () => {
-        try { tap.end(); } catch {}
-      });
-      tap.pipe(gunzip);
-      inspectStream = gunzip;
-    } else if (respEnc.includes('deflate')) {
-      const tap = new PassThrough();
-      const inflate = zlib.createInflate();
-      tap.on('error', () => {});
-      inflate.on('error', () => {});
-      pres.on('data', (chunk) => {
-        try { tap.write(chunk); } catch {}
-      });
-      pres.on('end', () => {
-        try { tap.end(); } catch {}
-      });
-      tap.pipe(inflate);
-      inspectStream = inflate;
-    } else if (respEnc.includes('br') && typeof zlib.createBrotliDecompress === 'function') {
-      const tap = new PassThrough();
-      const brotli = zlib.createBrotliDecompress();
-      tap.on('error', () => {});
-      brotli.on('error', () => {});
-      pres.on('data', (chunk) => {
-        try { tap.write(chunk); } catch {}
-      });
-      pres.on('end', () => {
-        try { tap.end(); } catch {}
-      });
-      tap.pipe(brotli);
-      inspectStream = brotli;
-    }
-
-    inspectStream.on('data', (chunk) => {
-      try {
-        const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
-        scanChunkText(s);
-      } catch {}
-    });
-    inspectStream.on('end', finishUsage);
-    if (inspectStream !== pres) {
-      inspectStream.on('error', finishUsage);
-    }
-    pres.on('end', () => {
-      presEnded = true;
-      void finalizeStream();
-    });
-    return true;
-  }
-
   function pipePassThrough(
     req,
     res,
     bodyBuf,
     upstream,
     reqPath,
-    { stripContentEncoding = false, onUsagePromptTokens = null, fallbackPromptTokens = 0, onComplete = null } = {}
+    { stripContentEncoding = false } = {}
   ) {
     const u = new URL(upstream);
     const mod = u.protocol === 'http:' ? http : https;
     const defaultAgent = u.protocol === 'http:' ? httpAgent : httpsAgent;
     const IDLE_TIMEOUT_MS = 600_000;
-    const isTransientConnError = (err) => {
-      const code = String(err?.code || '').toUpperCase();
-      const msg = String(err?.message || '').toLowerCase();
-      return (
-        code === 'ECONNRESET' ||
-        code === 'EPIPE' ||
-        code === 'ETIMEDOUT' ||
-        code === 'EAI_AGAIN' ||
-        code === 'ERR_SOCKET_CLOSED' ||
-        msg.includes('socket hang up')
-      );
-    };
 
     const attemptForward = (attemptNo) => {
       if (res.destroyed || res.writableEnded) return;
       const fwdHeaders = cleanForwardHeaders(req.headers, u.host, bodyBuf.length, { stripContentEncoding });
-      if (onComplete || res.headersSent) fwdHeaders['accept-encoding'] = 'identity';
+      if (res.headersSent) fwdHeaders['accept-encoding'] = 'identity';
       let clientClosed = false;
       let idleTimer = null;
       const clearIdle = () => {
@@ -722,26 +691,6 @@ export function createFlowProxyServer({
           refreshIdle();
           pres.on('data', refreshIdle);
           pres.on('end', clearIdle);
-          const encoding = String(pres.headers['content-encoding'] || '').trim().toLowerCase();
-          if (onComplete && code === 200 && (!encoding || encoding === 'identity')) {
-            const chunks = [];
-            const maxBytes = 256 * 1024;
-            let bytes = 0;
-            pres.on('data', (chunk) => {
-              bytes += chunk.length;
-              if (bytes <= maxBytes) chunks.push(chunk);
-            });
-            pres.once('end', () => {
-              if (!pres.complete || clientClosed || bytes > maxBytes) return;
-              try {
-                onComplete(Buffer.concat(chunks, bytes).toString('utf8'));
-              } catch (err) {
-                log(`[Flow] Upstream response inspection failed: ${err.message}`);
-              }
-            });
-          }
-
-          const deferEnd = pipeUsageAtEnd(pres, res, reqPath, onUsagePromptTokens, fallbackPromptTokens);
           pres.on('error', (err) => {
             clearIdle();
             log(`[Flow] Upstream stream error: ${err.message}`);
@@ -752,7 +701,7 @@ export function createFlowProxyServer({
             }
           });
           if (!res.headersSent) res.writeHead(code, pres.headers);
-          pres.pipe(res, deferEnd ? { end: false } : undefined);
+          pres.pipe(res);
         }
       );
 
@@ -947,7 +896,7 @@ export function createFlowProxyServer({
     const out = [];
     for (const item of raw) {
       const id = String(item || '').trim();
-      if (!id || isNonNativeCompactModel(id) || isDeprecatedNativeModel(id)) continue;
+      if (!id || isNonNativeUtilityModel(id) || isDeprecatedNativeModel(id)) continue;
       if (/^gemini-pro-orchestrator(?:-|$)/i.test(id) || id.toLowerCase() === 'gemini-pro-coordinator') continue;
       const low = id.toLowerCase();
       if (seen.has(low)) continue;
@@ -974,7 +923,7 @@ export function createFlowProxyServer({
     const out = [];
     const push = (id) => {
       const m = String(id || '').trim();
-      if (!m || isNonNativeCompactModel(m)) return;
+      if (!m || isNonNativeUtilityModel(m)) return;
       if (origModel && m.toLowerCase() === String(origModel).trim().toLowerCase()) return;
       if (out.some((x) => x.toLowerCase() === m.toLowerCase())) return;
       out.push(m);
@@ -993,7 +942,7 @@ export function createFlowProxyServer({
     const candidates = [];
     const pushCandidate = (m) => {
       const id = String(m || '').trim();
-      if (!id || isNonNativeCompactModel(id)) return;
+      if (!id || isNonNativeUtilityModel(id)) return;
       if (candidates.some((x) => x.toLowerCase() === id.toLowerCase())) return;
       candidates.push(id);
     };
@@ -1097,73 +1046,42 @@ export function createFlowProxyServer({
     res.end(outBuf);
   }
 
-  function runWithSseKeepalive(res, { isSse = true, hasContentLength = false, headerDelayMs = 0 } = {}, taskFn) {
-    if (!res || res.destroyed || res.writableEnded || !isSse || hasContentLength) {
-      return Promise.resolve().then(taskFn);
+  async function handleNativeCompactionPassThrough(req, res, bodyBuf, reqPath, payload, flowCfg) {
+    const modelInPath = /^\/v1beta\/models\/([^:?/]+)/i.exec(reqPath)?.[1] || '';
+    const originalModel = String(payload?.model || payload?.request?.model || decodeURIComponent(modelInPath)).trim();
+    if (!isMagpieModelId(originalModel)) {
+      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+      return;
     }
-    let keepaliveTimer = null;
-    let delayTimer = null;
-    let clientClosed = false;
-    const ensureHeaderAndPulse = () => {
-      if (clientClosed || res.destroyed || res.writableEnded) return;
-      try {
-        if (!res.headersSent) {
-          res.writeHead(200, {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache',
-            Connection: 'keep-alive'
-          });
-        }
-        res.write(': ag-compacting\n\n');
-      } catch {}
-    };
-    const startPulse = () => {
-      ensureHeaderAndPulse();
-      keepaliveTimer = setInterval(ensureHeaderAndPulse, 2500);
-      if (typeof keepaliveTimer.unref === 'function') keepaliveTimer.unref();
-    };
-    if (headerDelayMs > 0 && !res.headersSent) {
-      delayTimer = setTimeout(startPulse, headerDelayMs);
-      if (typeof delayTimer.unref === 'function') delayTimer.unref();
-    } else {
-      startPulse();
-    }
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        if (delayTimer) clearTimeout(delayTimer);
-        if (keepaliveTimer) clearInterval(keepaliveTimer);
-        res.off('close', onClose);
-      };
-      const onClose = () => {
-        if (!res.writableEnded) clientClosed = true;
-        cleanup();
-        resolve({ aborted: true });
-      };
-      res.once('close', onClose);
-      Promise.resolve()
-        .then(taskFn)
-        .then((val) => {
-          cleanup();
-          resolve(val);
-        })
-        .catch((err) => {
-          cleanup();
-          reject(err);
-        });
-    });
-  }
 
-  function releaseTurnHandle(cid, res) {
-    if (!cid) return;
-    const set = activeTurnsByCid.get(cid);
-    if (set) {
-      set.delete(res);
-      if (set.size === 0) activeTurnsByCid.delete(cid);
-    }
-    if (pendingManualCompactByCid.has(cid) && (!set || set.size === 0)) {
-      const waiters = pendingManualCompactByCid.get(cid) || [];
-      pendingManualCompactByCid.delete(cid);
-      for (const w of waiters) w({ fallbackRun: true });
+    const abort = new AbortController();
+    const onClose = () => abort.abort();
+    res.once('close', onClose);
+    try {
+      const bridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
+      const magpieCfg = normalizeMagpieConfig(typeof getMagpieConfig === 'function' ? getMagpieConfig() : null);
+      if (bridge && magpieCfg.enabled && bridge.getCachedModels().length === 0) {
+        try { await bridge.ensureCatalog({ timeoutMs: 2000 }); } catch {}
+      }
+      if (res.destroyed) return;
+      const route = resolveMagpieRouteForRequest({ modelName: originalModel, magpieCfg, catalogIndex: bridge?.getCatalogIndex() });
+      const original = route.candidates?.[0];
+      if (route.missingOrDisabled || !original) throw new Error('Original Magpie summary model is unavailable');
+      const key = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
+      if (res.destroyed) return;
+      const result = await invokeMagpieWithQueue({
+        baseUrl: bridge?.getEffectiveBaseUrl() || magpieCfg.baseUrl,
+        apiKey: key || MAGPIE_DEFAULT_AGENT_KEY,
+        payload,
+        res,
+        isStream: /streamGenerateContent|[?&]alt=sse/i.test(reqPath),
+        fetchImpl: magpieFetchImpl,
+        signal: abort.signal,
+        candidates: [{ model: original.model, effort: original.effort }]
+      });
+      if (!result.committed && !result.ok && !res.destroyed) throw new Error('Original Magpie summary request failed');
+    } finally {
+      res.removeListener('close', onClose);
     }
   }
 
@@ -1226,12 +1144,22 @@ export function createFlowProxyServer({
 
     const rawIncomingModel = String(origPayload?.model || origPayload?.request?.model || '').trim();
     const isDirectExternalIncoming = isMagpieModelId(rawIncomingModel);
-    const isNativeCompact = flowCfg.compactEnabled && isNativeCompactionRequest(origPayload);
+    if (isNativeCompactionRequest(origPayload)) {
+      try {
+        await handleNativeCompactionPassThrough(req, res, bodyBuf, reqPath, origPayload, flowCfg);
+      } catch (err) {
+        log(`[Flow] Native summary relay failed: ${err?.message || 'unknown error'}`);
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: { code: 502, message: 'Original summary request failed' } }));
+        } else if (!res.writableEnded && !res.destroyed) res.end();
+      }
+      return;
+    }
 
     if (
       !isDirectExternalIncoming &&
-      isInternalUtilityRequest(origPayload) &&
-      !isNativeCompact
+      isInternalUtilityRequest(origPayload)
     ) {
       pushDiag({
         bytes: bodyBuf.length,
@@ -1251,44 +1179,6 @@ export function createFlowProxyServer({
     const existingCfg = sessionStore.getSessionConfig(origTraj, { autoClaim: false });
     const subInfo = detectSubagentRequest(origPayload, origTraj, activeMainIds, existingCfg.explicit);
     const isSubagent = subInfo.isSubagent;
-    // Allow sessions only hit by the background-tab heuristic (not explicit/M669 subagents).
-    const canTrackCompaction = Boolean(origTraj && (!isSubagent || subInfo.heuristicOnly));
-    if (isNativeCompact) {
-      pushDiag({ bytes: bodyBuf.length, encoding: bodyEncoding, model: rawIncomingModel, route: 'compact:native-hijack' });
-      if (canTrackCompaction) {
-        const reqContents = (origPayload.request || origPayload).contents;
-        const prevSummaryFp = extractLeadingContextSummaryFingerprint(reqContents?.slice(0, -1)) ||
-          compactor.getLatestContextSummaryFingerprint(origTraj);
-        const compactPayload = structuredClone(origPayload);
-        const virtualApplied = compactor.applyToPayload(origTraj, compactPayload, { preserveLastTurn: true });
-        const configuredModel = flowCfg.compactModel;
-        const explicitModel = isNonNativeCompactModel(configuredModel) || isDeprecatedNativeModel(configuredModel)
-          ? ''
-          : configuredModel;
-        const rewritten = rewriteNativeCompactionRequest(compactPayload, { compactModel: explicitModel });
-        const targetPath = explicitModel
-          ? reqPath.replace(/^(\/v1beta\/models\/)[^:/?]+/i, (_, prefix) => `${prefix}${explicitModel}`)
-          : reqPath;
-        emit('compact-hijack', {
-          cascadeId: origTraj,
-          reason: 'native-hijack',
-          model: explicitModel || rawIncomingModel,
-          reusedVirtual: virtualApplied.applied
-        });
-        pipePassThrough(req, res, Buffer.from(JSON.stringify(rewritten), 'utf8'), flowCfg.upstream, targetPath, {
-          stripContentEncoding: true,
-          onComplete: (responseText) => {
-            if (isValidNativeCompactionResponse(responseText)) {
-              compactor.recordNativeHijack(origTraj, { markPendingReset: true, prevSummaryFp });
-            }
-          }
-        });
-      } else {
-        pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
-      }
-      return;
-    }
-
     // Draft claiming is only legitimate for a genuinely new main conversation (no prior model turn).
     // Without this guard an old chat whose trajectory is still bouncing around a window would steal
     // the `__draft__:main` binding that a different window just picked for its blank new chat.
@@ -1364,65 +1254,6 @@ export function createFlowProxyServer({
     const customPrompt = resolveProxyCustomPrompt(flowCfg);
     const dedupeAgainstPayload = !customPrompt.active;
     const everyTurn = Boolean(customPrompt.active && customPrompt.everyInvocation);
-
-    // Capture the latest main session payload for virtual compaction.
-    if (canTrackCompaction) {
-      let turnSet = activeTurnsByCid.get(origTraj);
-      if (!turnSet) {
-        turnSet = new Set();
-        activeTurnsByCid.set(origTraj, turnSet);
-      }
-      turnSet.add(res);
-      let released = false;
-      const cleanupTurn = () => {
-        if (released) return;
-        released = true;
-        releaseTurnHandle(origTraj, res);
-      };
-      res.once('close', cleanupTurn);
-      res.once('finish', cleanupTurn);
-    }
-    let payloadMutatedByCompactor = false;
-    let compactorDiag = '';
-    if (canTrackCompaction) {
-      if (flowCfg.compactEnabled) compactor.reconcileNativeCheckpoint(origTraj, origPayload);
-      if (
-        flowCfg.compactEnabled &&
-        typeof compactor.awaitInFlight === 'function' &&
-        compactor.getStatus(origTraj).inFlight
-      ) {
-        log(`[FlowCompactor] Holding turn for ${origTraj.slice(0, 8)} until in-flight compaction finishes`);
-        const isSseReq = String(reqPath || '').includes('streamGenerateContent');
-        const waitRes = await runWithSseKeepalive(
-          res,
-          { isSse: isSseReq, hasContentLength: false, headerDelayMs: 2500 },
-          () => compactor.awaitInFlight(origTraj, { timeoutMs: 45000 })
-        );
-        if (waitRes?.aborted || res.destroyed || res.writableEnded) return;
-      }
-      compactor.captureTurnPayload(origTraj, origPayload, { model: modelName, reqPath });
-      if (flowCfg.compactEnabled) {
-        const clonedForCompact = workingPayload === origPayload ? structuredClone(workingPayload) : workingPayload;
-        const applied = compactor.applyToPayload(origTraj, clonedForCompact);
-        if (applied.applied) {
-          workingPayload = clonedForCompact;
-          payloadMutatedByCompactor = true;
-          compactorDiag = `virtual:${applied.savedTokensEst}`;
-        }
-      }
-    }
-
-    const onUsagePromptTokens =
-      flowCfg.compactEnabled && canTrackCompaction
-        ? (promptTokens, streamMeta = {}) =>
-            maybeScheduleAutoCompact(origTraj, promptTokens, modelName, flowCfg, {
-              res: streamMeta.res || res,
-              isSse: streamMeta.isSse !== false,
-              hasContentLength: Boolean(streamMeta.hasContentLength)
-            })
-        : null;
-    const fallbackPromptTokens =
-      flowCfg.compactEnabled && canTrackCompaction ? estimatePayloadTokens(workingPayload) : 0;
 
     // Route to Magpie /v1beta if directly selected (`ag-mp-*` / M1000..M1649),
     // or assigned to Orchestrator execution queue / Subagent execution queue.
@@ -1515,8 +1346,7 @@ export function createFlowProxyServer({
         origPayload: workingPayload,
         dedupeAgainstPayload: !customPromptMp.active
       });
-      // Always clone: the payload outlives this call across multiple gateway hops and the
-      // compactor may still hand the same `workingPayload` back for the native fallback.
+      // The payload outlives this call across multiple gateway hops.
       const mpPayload = structuredClone(workingPayload);
       const inj = applyOutboundPromptInjection(mpPayload, mpSeat, customPromptMp);
       return { payload: mpPayload, ...inj };
@@ -1566,8 +1396,6 @@ export function createFlowProxyServer({
         });
         const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
-          onUsagePromptTokens,
-          fallbackPromptTokens,
           refuseStatuses: null
         });
         diagNativeDirect.primaryStatus = outcome.status || 200;
@@ -1635,12 +1463,7 @@ export function createFlowProxyServer({
           signal: abortCtrl ? abortCtrl.signal : undefined,
           fetchImpl: magpieFetchImpl,
           cooldownMap: null,
-          onSchemaStats: collectSchemaStats,
-          onUsage: onUsagePromptTokens
-            ? async (promptTokens) => {
-                await onUsagePromptTokens(promptTokens, { res, isSse: isStreamReq, hasContentLength: false });
-              }
-            : null
+          onSchemaStats: collectSchemaStats
         });
       } finally {
         res.off('close', onClientAbort);
@@ -1650,14 +1473,14 @@ export function createFlowProxyServer({
       if (qRes.ok) {
         diagEntryMp.primaryStatus = 200;
         diagEntryMp.verdict = 'ok';
-        diagEntryMp.attempts = 1;
+        diagEntryMp.attempts = qRes.attempts?.length || 1;
         diagEntryMp.ms = Date.now() - t0;
         emit('magpie-turn', {
           cascadeId: origTraj,
           model: candidate.model,
           effort: candidate.effort || '',
           reason: mpRoute.reason,
-          attempts: 1,
+          attempts: diagEntryMp.attempts,
           ok: true
         });
         return;
@@ -1769,8 +1592,6 @@ export function createFlowProxyServer({
             markExecInjection(nativePrep);
             const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
               stripContentEncoding: true,
-              onUsagePromptTokens,
-              fallbackPromptTokens,
               refuseStatuses: (status) => isQuotaOrRetryableStatus(status)
             });
             attempted.push({ model: hop.model, status: outcome.status, ok: outcome.forwarded });
@@ -1833,12 +1654,7 @@ export function createFlowProxyServer({
             signal: abortCtrl ? abortCtrl.signal : undefined,
             fetchImpl: magpieFetchImpl,
             cooldownMap: null,
-            onSchemaStats: collectSchemaStats,
-            onUsage: onUsagePromptTokens
-              ? async (promptTokens) => {
-                  await onUsagePromptTokens(promptTokens, { res, isSse: isStreamReq, hasContentLength: false });
-                }
-              : null
+            onSchemaStats: collectSchemaStats
           });
 
           attempted.push({ model: hop.model, status: qRes.status, ok: qRes.ok });
@@ -1873,7 +1689,7 @@ export function createFlowProxyServer({
 
           lastStatus = qRes.status || 502;
           lastError = qRes.error || `HTTP ${lastStatus}`;
-          if (!qRes.committed && qRes.allExhausted) {
+          if (!qRes.committed && qRes.allExhausted && !abortCtrl?.signal?.aborted) {
             const now = Date.now();
             if (cooldownMap) {
               cooldownMap.set(hop.model, {
@@ -1943,8 +1759,6 @@ export function createFlowProxyServer({
         markExecInjection(nativePrep);
         const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
-          onUsagePromptTokens,
-          fallbackPromptTokens,
           refuseStatuses: null
         });
         diagEntryExec.verdict = outcome.forwarded ? 'degraded' : 'error';
@@ -2013,7 +1827,7 @@ export function createFlowProxyServer({
           traj: origTraj.slice(0, 12),
           mode,
           isSubagent,
-          route: payloadMutatedByCompactor ? `light-seat+${compactorDiag}` : 'light-seat-passthrough',
+          route: 'light-seat-passthrough',
           injectedChars: lightSeat.length,
           injectPos,
           everyTurn,
@@ -2023,8 +1837,6 @@ export function createFlowProxyServer({
         const nextBuf = Buffer.from(JSON.stringify(seatOnlyPayload), 'utf8');
         pipePassThrough(req, res, nextBuf, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
-          onUsagePromptTokens,
-          fallbackPromptTokens
         });
         return;
       }
@@ -2038,29 +1850,20 @@ export function createFlowProxyServer({
         traj: origTraj.slice(0, 12),
         mode,
         isSubagent,
-        route: payloadMutatedByCompactor
-          ? `compact:${compactorDiag}`
-          : subRoute.matched
-          ? 'subagent-model-routed'
-          : 'passthrough',
+        route: subRoute.matched ? 'subagent-model-routed' : 'passthrough',
         injectedChars: 0,
         injectPos,
         everyTurn,
         sysParts: sysPartsCount,
         contentsLen
       });
-      if (subRoute.matched || payloadMutatedByCompactor || payloadMutatedForSig) {
+      if (subRoute.matched || payloadMutatedForSig) {
         const nextBuf = Buffer.from(JSON.stringify(workingPayload), 'utf8');
         pipePassThrough(req, res, nextBuf, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
-          onUsagePromptTokens,
-          fallbackPromptTokens
         });
       } else {
-        pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath, {
-          onUsagePromptTokens,
-          fallbackPromptTokens
-        });
+        pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
       }
       return;
     }
@@ -2119,7 +1922,7 @@ export function createFlowProxyServer({
       mode,
       scene,
       isSubagent,
-      route: payloadMutatedByCompactor ? `managed-recovery+${compactorDiag}` : 'managed-recovery',
+      route: 'managed-recovery',
       injectedChars: seatText.length,
       injectPos: injectContentMsg ? (everyTurn ? 'tail-user' : 'head-user') : 'sys-only',
       everyTurn,
@@ -2215,15 +2018,6 @@ export function createFlowProxyServer({
       diagEntry.actions = tActions;
       diagEntry.ms = Date.now() - t0;
       emit('outcome', { cascadeId: origTraj, mode, verdict: 'pass', detail: 'tool' });
-      if (flowCfg.compactEnabled && canTrackCompaction) {
-        const pt = Number(primarySse?.usageMetadata?.promptTokenCount || 0) || fallbackPromptTokens;
-        if (pt > 0 || pendingManualCompactByCid.has(origTraj)) {
-          await maybeScheduleAutoCompact(origTraj, pt, modelName, flowCfg, {
-            res,
-            isSse: String(reqPath || '').includes('streamGenerateContent')
-          });
-        }
-      }
       sendSseResult(res, primaryRes.body, 200);
       return;
     }
@@ -2687,16 +2481,6 @@ export function createFlowProxyServer({
     });
     emit('outcome', { cascadeId: origTraj, mode, verdict, detail, actions, ms: totalMs });
 
-    if (flowCfg.compactEnabled && canTrackCompaction) {
-      const pt = Number(bestSse?.usageMetadata?.promptTokenCount || 0) || fallbackPromptTokens;
-      if (pt > 0 || pendingManualCompactByCid.has(origTraj)) {
-        await maybeScheduleAutoCompact(origTraj, pt, modelName, flowCfg, {
-          res,
-          isSse: String(reqPath || '').includes('streamGenerateContent')
-        });
-      }
-    }
-
     // Prevent upstream filter text from entering client history and poisoning subsequent turns
     if (isPolicyBlockText(finalText) || (verdict === 'blocked' && !String(finalText || '').trim())) {
       sendSseResult(res, buildGeminiSse(BLOCK_FALLBACK_TEXT, { finishReason: 'STOP', model: modelName }), 200);
@@ -2734,125 +2518,6 @@ export function createFlowProxyServer({
     sendSseResult(res, bestRaw, bestStatus);
   }
 
-  async function runCompactionAndEmit(cascadeId, flowCfg, { reason = 'auto', promptTokens = 0 } = {}) {
-    emit('compact-start', { cascadeId, reason, promptTokens });
-    let res;
-    try {
-      res = await compactor.runCompaction(cascadeId, {
-        sendUpstream,
-        upstream: flowCfg.upstream,
-        authHeaders: lastAuthHeaders,
-        compactModel: flowCfg.compactModel,
-        keepTailTokens: flowCfg.compactKeepTailTokens,
-        reason,
-        extraFallbacks: pickDynamicLightFallbacks().filter(
-          (model) => /^gemini-.*(?:flash|-low$)/i.test(model) && !/-(?:worker|medium|high|xhigh)\b/i.test(model)
-        )
-      });
-    } catch (err) {
-      const msg = err?.message || String(err || 'compaction_error');
-      emit('compact', { cascadeId, reason, ok: false, error: msg });
-      return { ok: false, error: msg };
-    }
-    if (!res?.ok) {
-      log(`[FlowCompactor] ${reason === 'manual' ? 'Manual' : 'Auto'} compaction skipped/failed for ${String(cascadeId).slice(0, 8)}: ${res?.error || 'unknown'}`);
-    }
-    if (res?.ok || res?.error !== 'compaction_in_flight') {
-      emit('compact', { cascadeId, reason, ...res });
-    }
-    return res;
-  }
-
-  async function maybeScheduleAutoCompact(
-    cascadeId,
-    promptTokenCount,
-    model,
-    flowCfg,
-    { res = null, isSse = true, hasContentLength = false } = {}
-  ) {
-    if (!cascadeId || !flowCfg?.compactEnabled || !lastAuthHeaders) return null;
-    const manualWaiters = pendingManualCompactByCid.get(cascadeId) || null;
-    const isManualPending = Boolean(manualWaiters && manualWaiters.length > 0);
-    if (isManualPending) pendingManualCompactByCid.delete(cascadeId);
-
-    const catalog = getMagpieBridge()?.getCatalogIndex?.();
-    const modelMeta = catalog?.variantsById?.get(model) || catalog?.variantsByEnum?.get(model);
-    const gatewayWindow = Number(modelMeta?.contextWindow);
-    const contextWindow = gatewayWindow > 0
-      ? gatewayWindow
-      : typeof getContextWindow === 'function' ? Number(getContextWindow(cascadeId, model) || 0) : 0;
-    const shouldAuto =
-      !isManualPending &&
-      compactor.shouldAutoCompact(cascadeId, {
-        promptTokenCount,
-        model,
-        contextWindow,
-        thresholdPct: flowCfg.compactThresholdPct,
-        keepTailTokens: flowCfg.compactKeepTailTokens
-      });
-
-    if (!isManualPending && !shouldAuto) return null;
-
-    const reason = isManualPending ? 'manual' : 'auto';
-    log(
-      `[FlowCompactor] Running ${reason} compaction inside turn stream for ${String(cascadeId).slice(0, 8)} (promptTokens=${promptTokenCount}, window=${contextWindow || 'est'})`
-    );
-
-    const runTask = () => runCompactionAndEmit(cascadeId, flowCfg, { reason, promptTokens: promptTokenCount });
-    const out = res
-      ? await runWithSseKeepalive(res, { isSse, hasContentLength, headerDelayMs: 0 }, runTask)
-      : await runTask();
-
-    if (manualWaiters) {
-      for (const resolveWaiter of manualWaiters) {
-        try {
-          resolveWaiter({ handledInStream: true, result: out });
-        } catch {}
-      }
-    }
-    return out;
-  }
-
-  async function compactNow(cascadeId) {
-    const flowCfg = normalizeFlowConfig(getConfig());
-    if (!lastAuthHeaders) {
-      emit('compact', { cascadeId, reason: 'manual', ok: false, error: 'no_auth_headers' });
-      return { ok: false, error: 'no_auth_headers' };
-    }
-
-    // If a model turn is currently active for this cascadeId, serialize compaction at the
-    // end of that turn's HTTP stream so language_server waits cleanly before tool execution.
-    const activeSet = cascadeId ? activeTurnsByCid.get(cascadeId) : null;
-    if (activeSet && activeSet.size > 0) {
-      log(`[FlowCompactor] Turn in progress for ${String(cascadeId).slice(0, 8)}; queuing manual compaction into stream gate`);
-      emit('compact-start', { cascadeId, reason: 'manual' });
-      const streamHook = await new Promise((resolve) => {
-        const list = pendingManualCompactByCid.get(cascadeId) || [];
-        list.push(resolve);
-        pendingManualCompactByCid.set(cascadeId, list);
-      });
-      if (streamHook?.handledInStream && streamHook.result) {
-        return streamHook.result;
-      }
-    }
-
-    // Check if language_server itself is still finishing a tool step; if so, any subsequent
-    // GenerateContent turn will block on compactor.awaitInFlight() inside handleGenerateContent.
-    try {
-      await isCascadeBusy(cascadeId);
-    } catch {}
-
-    return await runCompactionAndEmit(cascadeId, flowCfg, { reason: 'manual' });
-  }
-
-  function clearCompaction(cascadeId) {
-    return compactor.clearCompaction(cascadeId);
-  }
-
-  function getCompactionStatus(cascadeId) {
-    return compactor.getStatus(cascadeId);
-  }
-
   async function callUtilityModel(
     prompt,
     { model = '', maxOutputTokens = 64, timeoutMs = 15000 } = {}
@@ -2863,7 +2528,7 @@ export function createFlowProxyServer({
     const candidates = [];
     const push = (m) => {
       const id = String(m || '').trim();
-      if (!id || isNonNativeCompactModel(id) || isDeprecatedNativeModel(id)) return;
+      if (!id || isNonNativeUtilityModel(id) || isDeprecatedNativeModel(id)) return;
       if (candidates.some((x) => x.toLowerCase() === id.toLowerCase())) return;
       candidates.push(id);
     };
@@ -2902,71 +2567,88 @@ export function createFlowProxyServer({
     const flowCfg = normalizeFlowConfig(getConfig());
     const magpieCfg = normalizeMagpieConfig(typeof getMagpieConfig === 'function' ? getMagpieConfig() : null);
     const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
+    const selectionEmpty = magpieCfg.syncMode === 'selected' && magpieCfg.selectedModels.length === 0;
     if (!magpieCfg.enabled || !magpieBridge) {
       pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
       return;
     }
     try {
-      await magpieBridge.ensureCatalog({ timeoutMs: 2500 });
+      await magpieBridge.ensureCatalog({ timeoutMs: 4000 });
     } catch {}
     const models = magpieBridge.getCachedModels();
     if (!Array.isArray(models) || models.length === 0) {
       pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
       return;
     }
+    // Handing back a catalogue without Magpie entries rewrites the language server's global model
+    // list, dropping every `MODEL_PLACEHOLDER_Mxxxx` an in-flight turn is pinned to. The slot map
+    // makes those numbers sticky, so an existing conversation keeps resolving its model.
+    const slotMap = typeof magpieBridge.getSlotMap === 'function' ? magpieBridge.getSlotMap() : null;
 
-    let decodedReq = bodyBuf;
+    const route = 'magpie:fetchAvailableModels';
+    let stage = 'decode-request';
+    let attempts = 0;
     try {
-      decodedReq = decodeRequestBody(bodyBuf, req.headers).buf;
-    } catch {
-      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
-      return;
-    }
-
-    const u = new URL(flowCfg.upstream);
-    const mod = u.protocol === 'http:' ? http : https;
-    const fwdHeaders = cleanForwardHeaders(req.headers, u.host, decodedReq.length, { stripContentEncoding: true });
-
-    const up = await new Promise((resolve, reject) => {
-      const preq = mod.request(
-        {
-          protocol: u.protocol,
-          hostname: u.hostname,
-          port: u.port || (u.protocol === 'http:' ? 80 : 443),
-          method: 'POST',
-          path: reqPath,
-          agent: u.protocol === 'http:' ? httpAgent : httpsAgent,
-          headers: fwdHeaders,
-          timeout: 20000
-        },
-        (pres) => {
+      const decodedReq = decodeRequestBody(bodyBuf, req.headers).buf;
+      stage = 'upstream';
+      const u = new URL(flowCfg.upstream);
+      const mod = u.protocol === 'http:' ? http : https;
+      const defaultAgent = u.protocol === 'http:' ? httpAgent : httpsAgent;
+      const headers = cleanForwardHeaders(req.headers, u.host, decodedReq.length, { stripContentEncoding: true });
+      const requestCatalog = (agent) => new Promise((resolve, reject) => {
+        const preq = mod.request(u.origin, { method: 'POST', path: reqPath, agent, headers, timeout: 20000 }, (pres) => {
           const chunks = [];
-          pres.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-          pres.on('end', () => {
-            resolve({ status: pres.statusCode || 502, headers: pres.headers || {}, rawBuf: Buffer.concat(chunks) });
+          let bytes = 0;
+          pres.on('data', (chunk) => {
+            bytes += chunk.length;
+            if (bytes > MAX_RESP_BYTES) {
+              pres.destroy(new Error('model catalog response too large'));
+              return;
+            }
+            chunks.push(chunk);
           });
-          pres.on('error', reject);
-        }
-      );
-      preq.on('timeout', () => {
-        try {
+          pres.once('end', () => {
+            resolve({ status: pres.statusCode || 502, headers: pres.headers, rawBuf: Buffer.concat(chunks) });
+          });
+          pres.once('error', reject);
+        });
+        const cancel = () => preq.destroy();
+        res.once('close', cancel);
+        preq.once('close', () => res.off('close', cancel));
+        preq.once('timeout', () => {
           preq.destroy(Object.assign(new Error('fetchAvailableModels timeout'), { code: 'ETIMEDOUT' }));
-        } catch {}
+        });
+        preq.once('error', reject);
+        preq.end(decodedReq);
       });
-      preq.on('error', reject);
-      preq.end(decodedReq);
-    });
 
-    if (up.status !== 200) {
-      if (!res.headersSent) res.writeHead(up.status, up.headers);
-      if (!res.writableEnded) res.end(up.rawBuf);
-      return;
-    }
+      let up;
+      while (!res.destroyed && !res.writableEnded) {
+        attempts++;
+        try {
+          up = await requestCatalog(attempts === 1 ? defaultAgent : false);
+          break;
+        } catch (err) {
+          if (attempts >= 3 || !isTransientConnError(err)) throw err;
+          if (!res.destroyed) await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      if (res.destroyed || res.writableEnded) return;
+      if (up.status !== 200) {
+        pushDiag({ route, stage, attempts, status: up.status });
+        res.writeHead(up.status, up.headers);
+        res.end(up.rawBuf);
+        return;
+      }
 
-    let plainBuf = up.rawBuf;
-    try {
-      plainBuf = decodeRequestBody(up.rawBuf, up.headers).buf;
-      const parsed = JSON.parse(plainBuf.toString('utf8'));
+      stage = 'decode-response';
+      const parsed = JSON.parse(decodeRequestBody(up.rawBuf, up.headers).buf.toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid model catalog');
+      stage = 'inject';
+      const injected = injectMagpieModelsIntoAvailableModels(parsed, magpieCfg, models, { slotMap });
+      if (!selectionEmpty && (!injected.mutated || injected.stats.variants === 0)) {
+        throw new Error('no cached Magpie models were merged');
+      }
       // Capture the native catalogue before injection adds Magpie entries: the execution chain
       // needs to know which ids are native so it can route them upstream untouched.
       if (typeof magpieBridge.setNativeAvailableModels === 'function') {
@@ -2980,27 +2662,28 @@ export function createFlowProxyServer({
         }
         magpieBridge.setNativeModels(nativeList);
       }
-      const injected = injectMagpieModelsIntoAvailableModels(parsed, magpieCfg, models);
-      if (injected.mutated) {
-        pushDiag({
-          route: 'magpie:fetchAvailableModels',
-          models: injected.stats.models,
-          variants: injected.stats.variants
-        });
-        const outBuf = Buffer.from(JSON.stringify(injected.data), 'utf8');
-        const outHeaders = { ...up.headers };
-        delete outHeaders['content-encoding'];
-        delete outHeaders['transfer-encoding'];
-        outHeaders['content-type'] = 'application/json; charset=utf-8';
-        outHeaders['content-length'] = String(outBuf.length);
-        if (!res.headersSent) res.writeHead(200, outHeaders);
-        if (!res.writableEnded) res.end(outBuf);
+      if (selectionEmpty) {
+        res.writeHead(200, up.headers);
+        res.end(up.rawBuf);
         return;
       }
-    } catch {}
-
-    if (!res.headersSent) res.writeHead(up.status, up.headers);
-    if (!res.writableEnded) res.end(up.rawBuf);
+      // Newly claimed slots must survive a restart so existing conversations can still resolve them.
+      if (typeof magpieBridge.persistCatalogCache === 'function') magpieBridge.persistCatalogCache();
+      const outBuf = Buffer.from(JSON.stringify(injected.data), 'utf8');
+      const outHeaders = { ...up.headers };
+      delete outHeaders['content-encoding'];
+      delete outHeaders['transfer-encoding'];
+      outHeaders['content-type'] = 'application/json; charset=utf-8';
+      outHeaders['content-length'] = String(outBuf.length);
+      res.writeHead(200, outHeaders);
+      res.end(outBuf);
+      pushDiag({ route, stage: 'complete', attempts, status: 200, ...injected.stats });
+    } catch (err) {
+      if (res.destroyed || res.writableEnded) return;
+      pushDiag({ route, stage, attempts, status: 502, code: err?.code });
+      log(`[Flow] Magpie model catalog refresh failed at ${stage} after ${attempts} upstream attempts`);
+      throw err;
+    }
   }
 
   async function handleCountTokens(req, res, bodyBuf, reqPath) {
@@ -3011,21 +2694,7 @@ export function createFlowProxyServer({
       const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
       const idx = magpieBridge ? magpieBridge.getCatalogIndex() : null;
       const meta = idx?.variantsById?.get(model) || idx?.variantsByEnum?.get(model) || null;
-      const flowCfg = normalizeFlowConfig(getConfig());
-      const rawTraj = flowCfg.compactEnabled
-        ? extractTrajectoryId(parsed, req.headers, { allowRequestId: false })
-        : '';
-      const resolvedTraj = rawTraj && typeof resolveCascadeId === 'function' ? String(resolveCascadeId(rawTraj) || '').trim() : '';
-      const origTraj = resolvedTraj || rawTraj;
-      const applied = origTraj ? compactor.applyToPayload(origTraj, parsed).applied : false;
-      if (!meta && !isMagpieModelId(model)) {
-        if (!applied) return false;
-        pushDiag({ model, route: 'countTokens:virtual' });
-        pipePassThrough(req, res, Buffer.from(JSON.stringify(parsed), 'utf8'), flowCfg.upstream, reqPath, {
-          stripContentEncoding: true
-        });
-        return true;
-      }
+      if (!meta && !isMagpieModelId(model)) return false;
 
       let totalTokens = 0;
       if (meta && magpieBridge) {
@@ -3086,12 +2755,6 @@ export function createFlowProxyServer({
       }
       if (req.method === 'GET' && reqPath === '/ag-flow/diag') {
         const mains = (typeof getActiveMainSessions === 'function' ? getActiveMainSessions() || [] : []).filter(Boolean);
-        const tracked = typeof compactor.listTrackedCids === 'function' ? compactor.listTrackedCids() : [];
-        const diagCids = Array.from(new Set([...mains, ...tracked])).slice(0, 16);
-        const compactions = {};
-        for (const cid of diagCids) {
-          compactions[String(cid).slice(0, 12)] = compactor.getStatus(cid);
-        }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(
           JSON.stringify({
@@ -3099,7 +2762,6 @@ export function createFlowProxyServer({
             h2Degraded: h2ConsecutiveFails >= 3,
             quotaCooldownMs: Math.max(0, quotaCooldownUntil - Date.now()),
             activeMainIds: mains.map((id) => String(id).slice(0, 12)),
-            compactions,
             recent: recentDiag.slice(-15)
           })
         );
@@ -3107,10 +2769,9 @@ export function createFlowProxyServer({
       }
       if (req.method === 'POST' && reqPath.includes('fetchAvailableModels')) {
         void handleFetchAvailableModels(req, res, bodyBuf, reqPath).catch(() => {
-          if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-            const cfg = normalizeFlowConfig(getConfig());
-            pipePassThrough(req, res, bodyBuf, cfg.upstream, reqPath);
-          }
+          if (res.headersSent || res.writableEnded || res.destroyed) return;
+          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: { code: 502, message: 'Model catalog refresh failed' } }));
         });
         return;
       }
@@ -3189,9 +2850,6 @@ export function createFlowProxyServer({
   return {
     server,
     callUtilityModel,
-    compactNow,
-    clearCompaction,
-    getCompactionStatus,
     resetAccountState,
     getHealth: () => ({
       listening: Boolean(server.listening),
@@ -3213,10 +2871,7 @@ export function createFlowProxyController({
   magpieFetchImpl = globalThis.fetch,
   getActiveMainSessions = () => [],
   resolveCascadeId = (id) => id,
-  getContextWindow = () => 0,
-  isCascadeBusy = async () => false,
   sessionStore,
-  compactionDir = '',
   onEvent = null,
   onMainTurn = null,
   log = () => {}
@@ -3296,10 +2951,7 @@ export function createFlowProxyController({
         magpieFetchImpl,
         getActiveMainSessions,
         resolveCascadeId,
-        getContextWindow,
-        isCascadeBusy,
         sessionStore,
-        compactionDir,
         onEvent,
         onMainTurn,
         log
@@ -3361,32 +3013,11 @@ export function createFlowProxyController({
     return await activeApi.callUtilityModel(prompt, opts);
   }
 
-  async function compactNow(cascadeId) {
-    if (!activeApi || typeof activeApi.compactNow !== 'function') {
-      return { ok: false, error: 'proxy_not_running' };
-    }
-    return await activeApi.compactNow(cascadeId);
-  }
-
-  function clearCompaction(cascadeId) {
-    if (!activeApi || typeof activeApi.clearCompaction !== 'function') {
-      return { ok: false, error: 'proxy_not_running' };
-    }
-    return activeApi.clearCompaction(cascadeId);
-  }
-
-  function getCompactionStatus(cascadeId) {
-    if (!activeApi || typeof activeApi.getCompactionStatus !== 'function') {
-      return { active: false, count: 0, inFlight: false, hasSnapshot: false };
-    }
-    return activeApi.getCompactionStatus(cascadeId);
-  }
-
   function resetAccountState() {
     if (activeApi && typeof activeApi.resetAccountState === 'function') {
       activeApi.resetAccountState();
     }
   }
 
-  return { syncState, stop, getStatus, callUtilityModel, compactNow, clearCompaction, getCompactionStatus, resetAccountState };
+  return { syncState, stop, getStatus, callUtilityModel, resetAccountState };
 }

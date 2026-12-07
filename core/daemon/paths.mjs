@@ -54,10 +54,6 @@ let DEFAULT_FLOW_CONFIG = {
   writingSeat: '',
   engineeringSeat: '',
   fullSeat: '',
-  compactEnabled: false,
-  compactThresholdPct: 70,
-  compactKeepTailTokens: 20000,
-  compactModel: '',
   autoPatchAsar: true
 };
 const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-hydrogen-low';
@@ -154,7 +150,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.8';
+  return '1.5.9';
 }
 
 export const BASE_VERSION = readBaseVersion();
@@ -395,8 +391,7 @@ export function migrateDeprecatedConfigModels(rawCfg) {
 
   const flowDefaults = {
     judgeModel: DEFAULT_FLOW_CONFIG.judgeModel,
-    remapTargetModel: DEFAULT_FLOW_CONFIG.remapTargetModel,
-    compactModel: DEFAULT_FLOW_CONFIG.compactModel
+    remapTargetModel: DEFAULT_FLOW_CONFIG.remapTargetModel
   };
   for (const [field, value] of Object.entries(flowDefaults)) {
     if (!isDeprecatedNativeModel(source.flow?.[field])) continue;

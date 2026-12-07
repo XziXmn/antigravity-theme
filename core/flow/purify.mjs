@@ -212,8 +212,10 @@ export function injectSystemSeat(parsed, seatText, rung = '') {
 // Antigravity's own runtime messages ride the same <SYSTEM_MESSAGE> envelope. They are real
 // conversation payload (subagent tasks, background-task completions, plan reviews, browser facts),
 // never our injected seat, so they must survive every strip pass untouched.
+// `Plan mode is off` matters as much as `is on`: that block carries the approved plan and the
+// instruction to execute it. Treating it as our own seat would delete the turn's actual work order.
 const HOST_RUNTIME_SYSTEM_MSG_RE =
-  /^\s*\[(?:Message|plan review|BROWSER_HOST_FACTS|Timer|Cron|Subagent)\b|\btimestamp=\S+[\s\S]{0,160}\bsender=|\bBROWSER_HOST_FACTS\b|Plan mode is on:\s*this turn runs on the planning model/i;
+  /^\s*\[(?:Message|plan review|BROWSER_HOST_FACTS|Timer|Cron|Subagent)\b|\btimestamp=\S+[\s\S]{0,160}\bsender=|\bBROWSER_HOST_FACTS\b|Plan mode is (?:on|off):\s*this turn runs on the (?:planning|execution) model/i;
 
 export function isHostRuntimeSystemMessage(innerText) {
   const s = String(innerText || '').trim();

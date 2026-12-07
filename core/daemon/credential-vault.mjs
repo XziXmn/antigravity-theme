@@ -22,47 +22,66 @@ export const MAGPIE_KEY_ACCOUNT = 'gateway';
 
 const ACCOUNT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const CRED_EMAIL_RE = /^[^\s@"\\]+@[^\s@"\\]+\.[^\s@"\\]+$/;
+const GO_KEYRING_B64_PREFIX = 'go-keyring-base64:';
+const MAX_UNWRAP_DEPTH = 2;
 
 export function normalizeCredEmail(email) {
   const value = String(email || '').trim().toLowerCase();
   return CRED_EMAIL_RE.test(value) ? value : '';
 }
 
-/**
- * Extracts id_token_email (or nested base64 token email) from a credential JSON payload.
- */
+export function extractCredentialMeta(bufferOrText) {
+  const explicit = new Set();
+  const claims = new Set();
+  let refreshHash = '';
+
+  function readEncoded(encoded, depth) {
+    if (depth >= MAX_UNWRAP_DEPTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return;
+    const decoded = Buffer.from(encoded, 'base64');
+    try {
+      const canonical = decoded.toString('base64');
+      if (decoded.length && (encoded === canonical || encoded === canonical.replace(/=+$/, ''))) {
+        read(decoded, depth + 1);
+      }
+    } finally {
+      decoded.fill(0);
+    }
+  }
+
+  function read(value, depth) {
+    const text = String(value || '').trim();
+    if (text.startsWith(GO_KEYRING_B64_PREFIX)) {
+      readEncoded(text.slice(GO_KEYRING_B64_PREFIX.length), depth);
+      return;
+    }
+    if (!text.startsWith('{')) return;
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { return; }
+    const token = parsed.token;
+    for (const source of [parsed, token]) {
+      if (!source || typeof source !== 'object') continue;
+      for (const entry of [source.id_token_email, source.email]) {
+        const email = normalizeCredEmail(entry);
+        if (email) explicit.add(email);
+      }
+      const claim = decodeJwtEmail(source.id_token);
+      if (claim) claims.add(claim);
+    }
+    const refresh = typeof token?.refresh_token === 'string' && token.refresh_token || parsed.refresh_token;
+    if (!refreshHash && typeof refresh === 'string' && refresh) {
+      refreshHash = crypto.createHash('sha256').update(refresh).digest('hex').slice(0, 12);
+    }
+    if (typeof token === 'string') readEncoded(token.trim(), depth);
+  }
+
+  read(bufferOrText, 0);
+  if (new Set([...explicit, ...claims]).size > 1) return { email: '', refreshHash, emailConflict: true };
+  const email = explicit.values().next().value || claims.values().next().value || '';
+  return { email, refreshHash, ...(email && !explicit.size ? { emailSource: 'unverified-jwt' } : {}) };
+}
+
 export function extractCredentialEmail(bufferOrText) {
-  if (!bufferOrText) return '';
-  try {
-    const text = Buffer.isBuffer(bufferOrText) ? bufferOrText.toString('utf8') : String(bufferOrText);
-    const trimmed = text.trim();
-    if (!trimmed.startsWith('{')) return '';
-    const parsed = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== 'object') return '';
-    const direct = normalizeCredEmail(parsed.id_token_email || parsed.email);
-    if (direct) return direct;
-    if (typeof parsed.id_token === 'string' && parsed.id_token.includes('.')) {
-      const jwtEmail = decodeJwtEmail(parsed.id_token);
-      if (jwtEmail) return jwtEmail;
-    }
-    if (parsed.token && typeof parsed.token === 'object') {
-      const nested = normalizeCredEmail(parsed.token.id_token_email || parsed.token.email);
-      if (nested) return nested;
-      if (typeof parsed.token.id_token === 'string' && parsed.token.id_token.includes('.')) {
-        const jwtEmail = decodeJwtEmail(parsed.token.id_token);
-        if (jwtEmail) return jwtEmail;
-      }
-    }
-    if (typeof parsed.token === 'string' && parsed.token) {
-      const inner = Buffer.from(parsed.token, 'base64');
-      try {
-        return extractCredentialEmail(inner);
-      } finally {
-        inner.fill(0);
-      }
-    }
-  } catch {}
-  return '';
+  return extractCredentialMeta(bufferOrText).email;
 }
 
 export function decodeJwtEmail(idToken) {
@@ -71,8 +90,9 @@ export function decodeJwtEmail(idToken) {
     const parts = idToken.split('.');
     if (parts.length < 2) return '';
     const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const json = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
-    return normalizeCredEmail(json?.email);
+    const decoded = Buffer.from(b64, 'base64');
+    try { return normalizeCredEmail(JSON.parse(decoded.toString('utf8'))?.email); }
+    finally { decoded.fill(0); }
   } catch {
     return '';
   }
@@ -141,7 +161,9 @@ function mismatchResult(actualEmail, expectedEmail) {
     mismatch: true,
     actualEmail,
     expectedEmail,
-    error: `Active credential belongs to ${actualEmail}, expected ${expectedEmail}`
+    error: actualEmail && expectedEmail
+      ? `Active credential belongs to ${actualEmail}, expected ${expectedEmail}`
+      : 'Credential identity conflict; the credential was not written'
   };
 }
 
@@ -582,13 +604,13 @@ if ($act -eq 'read') {
   return JSON.parse(line);
 }
 
-export function createCredentialVault({ platform = process.platform } = {}) {
+export function createCredentialVault({ platform = process.platform, runSpawn = spawnSync } = {}) {
   let linuxSecretToolCached = null;
 
   function hasLinuxSecretTool() {
     if (linuxSecretToolCached !== null) return linuxSecretToolCached;
     try {
-      const r = spawnSync('which', ['secret-tool'], { encoding: 'utf8', timeout: 2000 });
+      const r = runSpawn('which', ['secret-tool'], { encoding: 'utf8', timeout: 2000 });
       linuxSecretToolCached = r.status === 0;
     } catch {
       linuxSecretToolCached = false;
@@ -630,7 +652,7 @@ export function createCredentialVault({ platform = process.platform } = {}) {
     }
     if (platform === 'linux') {
       const { service, account } = splitPosixTarget(target);
-      const r = spawnSync('secret-tool', ['lookup', 'service', service, 'account', account], {
+      const r = runSpawn('secret-tool', ['lookup', 'service', service, 'account', account], {
         encoding: 'utf8',
         timeout: 4000
       });
@@ -661,7 +683,7 @@ export function createCredentialVault({ platform = process.platform } = {}) {
     }
     if (platform === 'linux') {
       const { service, account } = splitPosixTarget(target);
-      const r = spawnSync('secret-tool', ['store', `--label=${target}`, 'service', service, 'account', account], {
+      const r = runSpawn('secret-tool', ['store', `--label=${target}`, 'service', service, 'account', account], {
         input: text,
         encoding: 'utf8',
         timeout: 4000
@@ -684,7 +706,7 @@ export function createCredentialVault({ platform = process.platform } = {}) {
     }
     if (platform === 'linux') {
       const { service, account } = splitPosixTarget(target);
-      spawnSync('secret-tool', ['clear', 'service', service, 'account', account], { timeout: 4000 });
+      runSpawn('secret-tool', ['clear', 'service', service, 'account', account], { timeout: 4000 });
     }
   }
 
@@ -693,7 +715,7 @@ export function createCredentialVault({ platform = process.platform } = {}) {
     if (!res.exists || !res.raw) return { exists: false, email: '', hash: '' };
     return {
       exists: true,
-      email: extractCredentialEmail(res.raw),
+      ...extractCredentialMeta(res.raw),
       hash: shortCredentialHash(res.raw)
     };
   }
@@ -709,26 +731,26 @@ export function createCredentialVault({ platform = process.platform } = {}) {
     readSavedInfo: (accountId) => readInfo(vaultTargetFor(accountId)),
     readSavedRaw: (accountId) => readTargetRaw(vaultTargetFor(accountId)),
     writeSavedRaw(accountId, rawText, { expectedEmail = '' } = {}) {
-      const actualEmail = extractCredentialEmail(rawText);
+      const meta = extractCredentialMeta(rawText);
       const exp = normalizeCredEmail(expectedEmail);
-      if (exp && actualEmail && actualEmail !== exp) {
-        return mismatchResult(actualEmail, exp);
+      if (meta.emailConflict || (exp && meta.email && meta.email !== exp)) {
+        return mismatchResult(meta.email, exp);
       }
       writeTargetRaw(vaultTargetFor(accountId), rawText, accountId);
-      return { ok: true, email: actualEmail || exp, hash: shortCredentialHash(rawText) };
+      return { ok: true, ...meta, email: meta.email || exp, hash: shortCredentialHash(rawText) };
     },
     saveActiveTo(accountId, { expectedEmail = '' } = {}) {
       const active = readTargetRaw(ACTIVE_TARGET);
       if (!active.exists || !active.raw) {
         return { ok: false, missing: true, error: 'Active system credential not found' };
       }
-      const actualEmail = extractCredentialEmail(active.raw);
+      const meta = extractCredentialMeta(active.raw);
       const exp = normalizeCredEmail(expectedEmail);
-      if (exp && actualEmail && actualEmail !== exp) {
-        return mismatchResult(actualEmail, exp);
+      if (meta.emailConflict || (exp && meta.email && meta.email !== exp)) {
+        return mismatchResult(meta.email, exp);
       }
       writeTargetRaw(vaultTargetFor(accountId), active.raw, accountId);
-      return { ok: true, email: actualEmail, hash: shortCredentialHash(active.raw) };
+      return { ok: true, ...meta, hash: shortCredentialHash(active.raw) };
     },
     restoreToActive(accountId, { expectedEmail = '' } = {}) {
       const saved = readTargetRaw(vaultTargetFor(accountId));
@@ -737,25 +759,25 @@ export function createCredentialVault({ platform = process.platform } = {}) {
       }
       const normalized = normalizeCredentialPayloadForHost(saved.raw);
       const effectiveRaw = normalized.raw;
+      const meta = extractCredentialMeta(effectiveRaw);
+      const exp = normalizeCredEmail(expectedEmail);
+      if (meta.emailConflict || (exp && meta.email && meta.email !== exp)) {
+        return mismatchResult(meta.email, exp);
+      }
       if (normalized.changed) {
         try {
           writeTargetRaw(vaultTargetFor(accountId), effectiveRaw, accountId);
         } catch {}
       }
-      const actualEmail = extractCredentialEmail(effectiveRaw);
-      const exp = normalizeCredEmail(expectedEmail);
-      if (exp && actualEmail && actualEmail !== exp) {
-        return mismatchResult(actualEmail, exp);
-      }
       writeTargetRaw(ACTIVE_TARGET, effectiveRaw, ACTIVE_USERNAME);
-      return { ok: true, email: actualEmail || exp, hash: shortCredentialHash(effectiveRaw), raw: effectiveRaw };
+      return { ok: true, ...meta, email: meta.email || exp, hash: shortCredentialHash(effectiveRaw), raw: effectiveRaw };
     },
     repairLegacyCredentials(accountIds = []) {
       const cap = getCapability();
       if (!cap.supported) return { repaired: 0 };
       let repaired = 0;
       const active = readTargetRaw(ACTIVE_TARGET);
-      if (active.exists && active.raw) {
+      if (active.exists && active.raw && !extractCredentialMeta(active.raw).emailConflict) {
         const norm = normalizeCredentialPayloadForHost(active.raw);
         if (norm.changed) {
           try {
@@ -768,7 +790,7 @@ export function createCredentialVault({ platform = process.platform } = {}) {
         if (!ACCOUNT_ID_RE.test(String(id || ''))) continue;
         const t = vaultTargetFor(id);
         const saved = readTargetRaw(t);
-        if (!saved.exists || !saved.raw) continue;
+        if (!saved.exists || !saved.raw || extractCredentialMeta(saved.raw).emailConflict) continue;
         const norm = normalizeCredentialPayloadForHost(saved.raw);
         if (norm.changed) {
           try {

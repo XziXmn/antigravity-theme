@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -23,6 +24,93 @@ export const ALLOWED_EXTERNAL_LINKS = Object.freeze({
   github: 'https://github.com/XziXmn/antigravity-theme',
   feedback: 'https://github.com/XziXmn/antigravity-theme/issues'
 });
+
+/**
+ * A single Runtime.evaluate reply carrying an entire large dashboard payload can
+ * stall or drop the CDP socket. Above this many UTF-16 code units we split the
+ * JSON text and stream it through a chunk receiver on the page side.
+ */
+export const CDP_REPLY_CHUNK_CHARS = 4 * 1024 * 1024;
+
+function escapeJsStringLiteral(text) {
+  // JSON.stringify already escapes quotes/backslashes; U+2028/U+2029 are only a hazard
+  // for older JS parsers, so escape them explicitly for the injected expression.
+  return String(text).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+function splitJsonForChunks(serialized, limit) {
+  const chunks = [];
+  for (let offset = 0; offset < serialized.length; ) {
+    let end = Math.min(offset + limit, serialized.length);
+    if (end < serialized.length) {
+      const lastCode = serialized.charCodeAt(end - 1);
+      const nextCode = serialized.charCodeAt(end);
+      // Never split a surrogate pair: a lone high surrogate would decode as U+FFFD.
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff && nextCode >= 0xdc00 && nextCode <= 0xdfff) end += 1;
+    }
+    chunks.push(serialized.slice(offset, end));
+    offset = end;
+  }
+  return chunks;
+}
+
+/**
+ * Invokes `window[callbackName](reqId, payload)` inside the page, transparently
+ * chunking oversized payloads through `window[chunkCallbackName](reqId, index, total, chunk)`.
+ * Returns `{ chunked, chunks, aborted }`; the receiver can answer `'abort'` to stop the stream.
+ */
+export async function evalChunkedCallback(
+  send,
+  { callbackName, chunkCallbackName, reqId, payload, chunkChars = CDP_REPLY_CHUNK_CHARS } = {}
+) {
+  const limit = Number.isInteger(chunkChars) && chunkChars > 0 ? chunkChars : CDP_REPLY_CHUNK_CHARS;
+  const idJson = JSON.stringify(String(reqId || ''));
+  let serialized;
+  try {
+    serialized = JSON.stringify(payload);
+  } catch (err) {
+    serialized = JSON.stringify({ ok: false, error: err?.message || 'serialization failed' });
+  }
+  if (serialized === undefined) serialized = 'null';
+
+  if (serialized.length <= limit) {
+    await send('Runtime.evaluate', {
+      expression: `if (typeof window.${callbackName} === 'function') { window.${callbackName}(${idJson}, ${escapeJsStringLiteral(
+        serialized
+      )}); }`,
+      returnByValue: false
+    });
+    return { chunked: false, chunks: 1, aborted: false };
+  }
+
+  const chunks = splitJsonForChunks(serialized, limit);
+  let sentAny = false;
+  try {
+    for (let i = 0; i < chunks.length; i += 1) {
+      const res = await send('Runtime.evaluate', {
+        expression: `typeof window.${chunkCallbackName} === 'function' ? window.${chunkCallbackName}(${idJson}, ${i}, ${
+          chunks.length
+        }, ${escapeJsStringLiteral(JSON.stringify(chunks[i]))}) : 'abort'`,
+        returnByValue: true
+      });
+      sentAny = true;
+      if (res?.result?.value === 'abort') return { chunked: true, chunks: i + 1, aborted: true };
+    }
+    return { chunked: true, chunks: chunks.length, aborted: false };
+  } catch (err) {
+    if (sentAny) {
+      try {
+        await send('Runtime.evaluate', {
+          expression: `typeof window.${chunkCallbackName} === 'function' && window.${chunkCallbackName}(${idJson}, -1, 0, "")`,
+          returnByValue: true
+        });
+      } catch {
+        // Best-effort cleanup: the renderer context or the socket may already be gone.
+      }
+    }
+    throw err;
+  }
+}
 
 const BACKEND_ONLY_CONFIG_KEYS = new Set([
   'customSystemPrompt',
@@ -452,14 +540,6 @@ export function createCdpManager({
   if (flowController && typeof flowController.setEventListener === 'function') {
     flowController.setEventListener((ev) => {
       void broadcastFlowEvent(ev);
-      if (ev && (ev.type === 'compact-start' || ev.type === 'compact' || ev.type === 'compact-cleared')) {
-        triggerFastWatch(12000);
-        for (const entry of attachedTargets.values()) {
-          if (entry.hostConfirmed && !entry.isSwarmIframe && typeof entry.syncMetricsForSession === 'function') {
-            void entry.syncMetricsForSession(true);
-          }
-        }
-      }
     });
   }
   let superseded = false;
@@ -596,6 +676,8 @@ export function createCdpManager({
         let hostConfirmed = isSwarmIframe;
         let currentTargetUrl = target.url || '';
         const pendingCallbacks = new Map();
+        // Recent dashboard digests (bounded LRU) powering the "unchanged" fast path.
+        const analyticsDataVersions = new Map();
 
         const parseCascadeIdList = (raw) => {
           const out = [];
@@ -772,14 +854,7 @@ export function createCdpManager({
             rawSig = rawSig || 'empty';
             const isRemote = Boolean(remoteSource?.sig && typeof remoteSource.openDb === 'function');
             const lsSig = prev.pendingActive && !isRemote ? getLsLogSig(endpoint.lsLogFile) : '';
-            const flowCompaction =
-              flowController && typeof flowController.getCompactionStatus === 'function'
-                ? flowController.getCompactionStatus(cid)
-                : null;
-            const flowCompSig = flowCompaction
-              ? `${flowCompaction.active ? 1 : 0}:${flowCompaction.inFlight ? 1 : 0}:${flowCompaction.count || 0}:${flowCompaction.compactedAt || 0}:${flowCompaction.afterTokensEst || 0}`
-              : '';
-            const sessionKey = `${cid}@${rawSig}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|ly:${activeConfig.telemetryLayout}:${activeConfig.telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}${flowCompSig ? `|fc:${flowCompSig}` : ''}`;
+            const sessionKey = `${cid}@${rawSig}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|ly:${activeConfig.telemetryLayout}:${activeConfig.telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
             if (!force && sessionKey === prev.hash) continue;
 
             const payload = metricsReader.parseConversationMetrics(
@@ -791,15 +866,11 @@ export function createCdpManager({
                     rawDbSig: remoteSource.sig,
                     openDb: remoteSource.openDb,
                     lsLogFile: '',
-                    lsSig: '',
-                    flowCompaction,
-                    flowCompSig
+                    lsSig: ''
                   }
                 : {
                     lsLogFile: endpoint.lsLogFile,
-                    lsSig,
-                    flowCompaction,
-                    flowCompSig
+                    lsSig
                   }
             );
             if (!payload || payload.transientError) {
@@ -929,7 +1000,6 @@ export function createCdpManager({
             await send('Runtime.addBinding', { name: '__agFlowSetSessionMode' });
             await send('Runtime.addBinding', { name: '__agFlowAsarAction' });
             await send('Runtime.addBinding', { name: '__agFlowScanHotWords' });
-            await send('Runtime.addBinding', { name: '__agFlowCompactAction' });
             await send('Runtime.addBinding', { name: '__agGetQuotaStatus' });
             await send('Runtime.addBinding', { name: '__agRefreshConversationTitle' });
             await send('Runtime.addBinding', { name: '__agAccountsAction' });
@@ -1326,45 +1396,6 @@ export function createCdpManager({
               })();
               return;
             }
-            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowCompactAction') {
-              if (isSwarmIframe || !hostConfirmed) return;
-              let req = {};
-              try {
-                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
-              } catch {}
-              const reqId = String(req?.reqId || '');
-              const action = String(req?.action || 'status').trim();
-              const cid = String(req?.cascadeId || '').trim() || lastFocusedCascadeId || activeCascadeIds[0] || '';
-              void (async () => {
-                let out = { ok: false, error: 'flow_module_unavailable' };
-                try {
-                  if (!flowController) {
-                    out = { ok: false, error: 'flow_module_unavailable' };
-                  } else if (action === 'compact') {
-                    out = await flowController.compactNow({ cascadeId: cid });
-                  } else if (action === 'revert') {
-                    out = flowController.clearCompaction({ cascadeId: cid });
-                  } else {
-                    out = { ok: true, status: flowController.getCompactionStatus(cid) };
-                  }
-                } catch (err) {
-                  out = { ok: false, error: err?.message || String(err || 'compact_action_failed') };
-                }
-                if (ws.readyState === WebSocket.OPEN) {
-                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-                  try {
-                    await send('Runtime.evaluate', {
-                      expression: `if (typeof window.__ag_on_flow_compact_response === 'function') { window.__ag_on_flow_compact_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
-                      returnByValue: false
-                    });
-                  } catch {}
-                }
-                if (action === 'compact' || action === 'revert') {
-                  void syncMetricsForSession(true);
-                }
-              })();
-              return;
-            }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agGetQuotaStatus') {
               if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
@@ -1429,27 +1460,61 @@ export function createCdpManager({
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
               } catch {}
               const reqId = String(req?.reqId || '');
+              const normRange = String(req?.range || 'month');
+              const normAccount = String(req?.account || 'all');
+              const normSource = String(req?.source || 'all');
+              const normHeatmapDays = Number(req?.heatmapDays) || 365;
+              const forceAnalytics = Boolean(req?.force);
               void (async () => {
                 let out = { ok: false, error: 'usage analytics unavailable' };
                 if (usageAnalytics && typeof usageAnalytics.getDashboardData === 'function') {
                   try {
                     out = usageAnalytics.getDashboardData({
-                      range: req?.range || 'month',
-                      account: req?.account || 'all',
-                      source: req?.source || 'all',
-                      heatmapDays: req?.heatmapDays || 365,
-                      force: Boolean(req?.force)
+                      range: normRange,
+                      account: normAccount,
+                      source: normSource,
+                      heatmapDays: normHeatmapDays,
+                      force: forceAnalytics
                     });
                   } catch (err) {
                     out = { ok: false, error: err?.message || String(err || 'usage analytics failed') };
                   }
                 }
-                if (ws.readyState === WebSocket.OPEN) {
-                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                let reply = out;
+                if (out && out.ok) {
                   try {
-                    await send('Runtime.evaluate', {
-                      expression: `if (typeof window.__ag_on_usage_analytics === 'function') { window.__ag_on_usage_analytics(${JSON.stringify(reqId)}, ${payloadJson}); }`,
-                      returnByValue: false
+                    const digest = createHash('sha256')
+                      .update(JSON.stringify(out))
+                      .digest('hex')
+                      .slice(0, 24);
+                    // LRU of recent digests so an unchanged poll can answer with a stub
+                    // instead of resending the whole dashboard payload.
+                    analyticsDataVersions.delete(digest);
+                    analyticsDataVersions.set(digest, Date.now());
+                    while (analyticsDataVersions.size > 16) {
+                      analyticsDataVersions.delete(analyticsDataVersions.keys().next().value);
+                    }
+                    if (
+                      !forceAnalytics &&
+                      typeof req?.knownDataVersion === 'string' &&
+                      req.knownDataVersion &&
+                      req.knownDataVersion === digest
+                    ) {
+                      reply = { ok: true, unchanged: true, dataVersion: digest };
+                    } else {
+                      reply = { ...out, dataVersion: digest };
+                    }
+                  } catch {
+                    reply = out;
+                  }
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  try {
+                    await evalChunkedCallback(send, {
+                      callbackName: '__ag_on_usage_analytics',
+                      chunkCallbackName: '__ag_on_usage_analytics_chunk',
+                      reqId,
+                      payload: reply
                     });
                   } catch {}
                 }
@@ -1515,11 +1580,6 @@ export function createCdpManager({
                   try {
                     bundleCtrl.rebuildBundleIfNeeded(true);
                   } catch {}
-                  if (promptSuggester && typeof promptSuggester.syncState === 'function') {
-                    try {
-                      promptSuggester.syncState();
-                    } catch {}
-                  }
                   if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {
                     try {
                       const stCfg = bundleCtrl.getState().activeConfig;
@@ -1539,6 +1599,18 @@ export function createCdpManager({
                   }
                 }
                 const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
+                // An explicit model refresh or a forced bundle reload is the user
+                // asking for a fresh worker; clear the halted-backoff state so the
+                // retry button actually restarts agy. Plain status polling keeps it.
+                if (
+                  (refreshModels || forceReload) &&
+                  promptSuggester &&
+                  typeof promptSuggester.syncState === 'function'
+                ) {
+                  try {
+                    promptSuggester.syncState({ refreshBin: true, resetError: true });
+                  } catch {}
+                }
                 const agyStatus =
                   promptSuggester && typeof promptSuggester.getStatus === 'function'
                     ? promptSuggester.getStatus()
@@ -1609,7 +1681,16 @@ export function createCdpManager({
                     : { ok: false, error: 'updateUserConfig unavailable' };
                 if (writeRes.ok) {
                   if (promptSuggester && typeof promptSuggester.syncState === 'function') {
-                    promptSuggester.syncState();
+                    const shouldResetAgy =
+                      Boolean(
+                        patch?.modules && Object.prototype.hasOwnProperty.call(patch.modules, 'promptSuggestions')
+                      ) ||
+                      Object.prototype.hasOwnProperty.call(patch || {}, 'promptSuggestionModel') ||
+                      Object.prototype.hasOwnProperty.call(patch || {}, 'enabled');
+                    promptSuggester.syncState({
+                      refreshBin: Boolean(patch?.modules?.promptSuggestions || patch?.enabled),
+                      resetError: Boolean(shouldResetAgy)
+                    });
                   }
                   const { activeConfig } = bundleCtrl.getState();
                   if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {

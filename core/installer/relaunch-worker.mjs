@@ -293,18 +293,77 @@ export function runWindowsRelaunchJob(job) {
   }
 }
 
-const isDirectMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-if (isDirectMain) {
-  const jobPath = process.argv[2];
-  if (!jobPath) process.exit(1);
+export async function runRelaunchWorkerCli(
+  scriptPath,
+  {
+    jobPath,
+    platform = process.platform,
+    env = process.env,
+    execPath = process.execPath,
+    spawnProcess = spawn,
+    runJob = runWindowsRelaunchJob,
+    exitProcess = process.exit
+  } = {}
+) {
+  if (!jobPath) {
+    exitProcess(1);
+    return { ok: false, error: 'missing_job_path' };
+  }
+
+  // Layer 2 of the Windows double-detach: the launcher already spawned this worker
+  // detached from the Electron tree, but Antigravity 2.38+ runs `taskkill /T /F` on its own
+  // process tree during relaunch. Re-spawning into a grandchild (with the marker stripped so
+  // it cannot recurse) puts the real work outside the reach of that tree kill.
+  const detachSelf = env.AG_RELAUNCH_DETACH_SELF === '1' || env.AGY_RELAUNCH_DETACH_SELF === '1';
+  if (platform === 'win32' && detachSelf) {
+    const childEnv = { ...env };
+    delete childEnv.AG_RELAUNCH_DETACH_SELF;
+    delete childEnv.AGY_RELAUNCH_DETACH_SELF;
+    try {
+      const child = spawnProcess(execPath, ['--disable-warning=ExperimentalWarning', scriptPath, jobPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: childEnv
+      });
+      if (child && Number(child.pid) > 0) {
+        try {
+          child.unref?.();
+        } catch {}
+        exitProcess(0);
+        return { ok: true, detached: true, pid: child.pid };
+      }
+    } catch {
+      // Spawn refused (AV, EMFILE, or a shimmed execPath): fall through to inline execution.
+    }
+  }
+
+  let job = null;
   try {
-    const job = JSON.parse(stripUtf8Bom(fs.readFileSync(jobPath, 'utf8')));
-    const res = runWindowsRelaunchJob(job);
+    job = JSON.parse(stripUtf8Bom(fs.readFileSync(jobPath, 'utf8')));
+  } catch (err) {
     try {
       fs.rmSync(jobPath, { force: true });
     } catch {}
-    process.exit(res.ok ? 0 : 1);
-  } catch (err) {
-    process.exit(1);
+    exitProcess(1);
+    return { ok: false, error: err?.message || 'invalid_job_file' };
   }
+
+  let res;
+  try {
+    res = await runJob(job);
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err || 'relaunch failed') };
+  } finally {
+    try {
+      fs.rmSync(jobPath, { force: true });
+    } catch {}
+  }
+  exitProcess(res?.ok ? 0 : 1);
+  return res;
+}
+
+const isDirectMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectMain) {
+  await runRelaunchWorkerCli(fileURLToPath(import.meta.url), { jobPath: process.argv[2] });
 }

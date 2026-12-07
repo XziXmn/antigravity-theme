@@ -921,39 +921,6 @@
   gap: 3px;
 }
 
-#ag-live-metrics-tooltip .ag-tt-comp-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 1px;
-}
-
-#ag-live-metrics-tooltip .ag-tt-comp-mode-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 9px !important;
-  font-weight: 600 !important;
-  line-height: 1.35 !important;
-  white-space: nowrap;
-}
-
-#ag-live-metrics-tooltip .ag-tt-comp-mode-pill.is-hijacked {
-  color: #059669 !important;
-  background-color: rgba(16, 185, 129, 0.13) !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-comp-mode-pill.is-pending {
-  color: #D97706 !important;
-  background-color: rgba(245, 158, 11, 0.14) !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-comp-mode-pill.is-native {
-  color: var(--ag-tt-ink-3) !important;
-  background-color: var(--ag-tt-chip-bg) !important;
-}
-
 #ag-live-metrics-tooltip .ag-tt-comp-row {
   display: flex;
   align-items: center;
@@ -999,10 +966,6 @@
 #ag-live-metrics-tooltip .ag-tt-comp-dot.is-active {
   background-color: var(--ag-tt-brand);
   box-shadow: 0 0 0 2px rgba(43, 127, 255, 0.22);
-}
-
-#ag-live-metrics-tooltip .ag-tt-comp-dot.is-warn {
-  background-color: #F59E0B;
 }
 
 #ag-live-metrics-tooltip .ag-tt-footer {
@@ -1842,18 +1805,6 @@
   box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 18px rgba(5, 150, 105, 0.16) !important;
 }
 
-[id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="hijack"],
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="hijack"] {
-  border-color: rgba(43, 127, 255, 0.52) !important;
-  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 16px rgba(43, 127, 255, 0.16) !important;
-}
-
-[id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="rollback"],
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="rollback"] {
-  border-color: rgba(217, 119, 6, 0.55) !important;
-  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 16px rgba(217, 119, 6, 0.16) !important;
-}
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card .ag-composer-compact-rim::before,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card .ag-composer-compact-rim::before {
   background: conic-gradient(
@@ -1875,18 +1826,6 @@
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"] {
   border-color: rgba(52, 211, 153, 0.52) !important;
   box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 20px rgba(52, 211, 153, 0.20) !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="hijack"],
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="hijack"] {
-  border-color: rgba(96, 165, 250, 0.52) !important;
-  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 18px rgba(96, 165, 250, 0.20) !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="rollback"],
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="rollback"] {
-  border-color: rgba(251, 191, 36, 0.55) !important;
-  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 18px rgba(251, 191, 36, 0.18) !important;
 }
 
 /* Bottom Pill In-Place Swap */
@@ -1960,13 +1899,6 @@
   color: #60A5FA !important;
 }
 
-:is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-compact-tone-rollback {
-  color: #D97706 !important;
-  font-weight: 600 !important;
-}
-:is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-compact-tone-rollback {
-  color: #FBBF24 !important;
-}
 
 #antigravity\.agentSidePanelInputBox :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-compact-running,
 :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-compact-running {
@@ -1982,12 +1914,6 @@
   animation: none !important;
 }
 
-#antigravity\.agentSidePanelInputBox :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-compact-warn,
-:is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-compact-warn {
-  background-color: #D97706 !important;
-  box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.24);
-  animation: none !important;
-}
 
 @keyframes ag-compact-rim-spin {
   from { transform: rotate(0deg); }

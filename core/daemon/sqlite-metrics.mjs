@@ -223,9 +223,7 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
     const telemetryCacheMode = cfg.telemetryCacheMode === 'step' ? 'step' : 'session';
     const lsLogFile = extraOpts && typeof extraOpts.lsLogFile === 'string' ? extraOpts.lsLogFile : '';
     const lsSig = extraOpts && typeof extraOpts.lsSig === 'string' ? extraOpts.lsSig : '';
-    const flowCompaction = extraOpts && typeof extraOpts.flowCompaction === 'object' ? extraOpts.flowCompaction : null;
-    const flowCompSig = extraOpts && typeof extraOpts.flowCompSig === 'string' ? extraOpts.flowCompSig : '';
-    const sig = `${rawDbSig}|lim:${manualLim}:${fallbackLim}|ly:${telemetryLayout}:${telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}${flowCompSig ? `|fc:${flowCompSig}` : ''}`;
+    const sig = `${rawDbSig}|lim:${manualLim}:${fallbackLim}|ly:${telemetryLayout}:${telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
 
     const cached = metricsCache.get(dbPath);
     if (cached && cached.sig === sig) {
@@ -487,25 +485,16 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const sessionCacheRate = totalPrompt > 0 ? ((totalCache / totalPrompt) * 100).toFixed(1) : '0.0';
       const remainCtx = Math.max(0, contextLimitTokens - last.ctx);
       const limitKStr = formatContextLimitLabel(contextLimitTokens);
-      const nativeCompactedPending = Boolean(
+      const compactedPending = Boolean(
         lastCheckpoint &&
           (last.maxStepIdx >= 0 ? lastCheckpoint.idx > last.maxStepIdx : lastCheckpoint.cpMetaIdx > last.idx)
       );
       const compactSummaryKb =
-        nativeCompactedPending && lastCheckpoint && lastCheckpoint.summaryBytes > 0
+        compactedPending && lastCheckpoint && lastCheckpoint.summaryBytes > 0
           ? Number((lastCheckpoint.summaryBytes / 1024).toFixed(1))
           : 0;
       const activeCompactRow = activeStepRows.find((r) => r.step_type === 23) || null;
-      const nativeCompactingNow = Boolean(activeCompactRow);
-      const flowCompactedAt = Number(flowCompaction?.compactedAt || 0);
-      const flowCompactedPending = Boolean(
-        flowCompaction?.active && flowCompactedAt > 0 && (!lastReqTsMs || flowCompactedAt > lastReqTsMs)
-      );
-      const flowCompactingNow = Boolean(flowCompaction?.inFlight);
-      const compactedPending = nativeCompactedPending || flowCompactedPending;
-      const compactingNow = nativeCompactingNow || flowCompactingNow;
-      const flowAfterTokensEst = flowCompactedPending ? Math.max(0, Number(flowCompaction?.afterTokensEst || 0)) : 0;
-      const flowSavedTokensEst = flowCompactedPending ? Math.max(0, Number(flowCompaction?.savedTokensEst || 0)) : 0;
+      const compactingNow = Boolean(activeCompactRow);
       const nonUserActive = activeStepRows.filter(
         (r) => r.step_type !== 14 && (last.maxStepIdx < 0 || r.idx > last.maxStepIdx)
       );
@@ -619,7 +608,7 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         last,
         contextLimitTokens,
         compactedPending,
-        flowAfterTokensEst > 0 ? flowAfterTokensEst : lastCheckpoint?.summaryTokens || 0,
+        lastCheckpoint?.summaryTokens || 0,
         valid
       );
       const compactedEstTokens = compactedPending && ctxBreakdown?.usedTokens > 0 ? ctxBreakdown.usedTokens : 0;
@@ -700,12 +689,8 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         limitKStr,
         remainCtx,
         compactedPending,
-        nativeCompactedPending,
-        nativeCompactingNow,
-        flowCompactedPending,
         compactedEstPct,
         compactedEstTokens,
-        flowSavedTokensEst,
         compactSummaryKb,
         compactingNow,
         generatingPending,
@@ -778,6 +763,8 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           ctxPct,
           ctxClass,
           compactedPending,
+          compactionCount: multiModels.compactions,
+          lastCheckpointIdx: lastCheckpoint?.idx ?? -1,
           compactSummaryKb,
           compactingNow,
           generatingPending,

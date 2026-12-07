@@ -203,7 +203,7 @@ test('saved config migrates retired native models and preserves custom and curre
   const original = structuredClone(saved);
   const { config, changed, migrated } = migrateDeprecatedConfigModels(saved);
   assert.equal(changed, true);
-  assert.equal(migrated.length, 5);
+  assert.equal(migrated.length, 4);
   assert.deepEqual(saved, original);
   assert.deepEqual(config, {
     promptSuggestionModel: 'gemini-4-hydrogen-low',
@@ -211,7 +211,7 @@ test('saved config migrates retired native models and preserves custom and curre
       judgeModel: 'gemini-4-hydrogen-low',
       remapTargetModel: 'claude-sonnet-5-5-medium',
       remapEnabled: false,
-      compactModel: '',
+      compactModel: saved.flow.compactModel,
       compactEnabled: true
     },
     subagentRouting: { enabled: true, allowedModels: saved.subagentRouting.allowedModels.slice(2) }
@@ -439,7 +439,15 @@ test('60-i18n-engine localizes Antigravity labels, connector dialogs and browser
     ['Claude Opus 4.6, resets in 4h 30m', 'Claude Opus 4.6，4 小时 30 分钟后重置', quotaPanel],
     ['Claude Opus 4.6, resets in 4h 30m', 'Claude Opus 4.6, resets in 4h 30m'],
     ['42% used', '42% 已用', contextPanel],
-    ['120.5K of 1M tokens', '120.5K / 1M tokens', contextPanel]
+    ['120.5K of 1M tokens', '120.5K / 1M tokens', contextPanel],
+    ['Repo', '仓库', 'customize-group-by'],
+    ['Repo', '仓库', 'customize-group-by-option-repo'],
+    ['Repo', 'Repo'],
+    ['Cloud Project (feature/a)', '云端项目 (feature/a)'],
+    ['Remote Project (main)', '远程项目 (main)'],
+    ['Sign in to GitHub (Cloud)', '登录 GitHub（云端）'],
+    ['Sign in to GitHub (Remote)', '登录 GitHub（远程）'],
+    ['No server is listening on port 8080 inside the cloud workspace. Start it, or ask the agent to, then retry.', '云端工作区内的 8080 端口当前没有服务在监听。请先启动服务（或让智能体启动），然后重试。']
   ];
   const panelNodes = panelText.map(([nodeValue, , testId]) => {
     const parentElement = mkEl();
@@ -449,7 +457,8 @@ test('60-i18n-engine localizes Antigravity labels, connector dialogs and browser
   const panelLabels = [
     ['Context window 42% full', '上下文窗口已用 42%'],
     ['Context window about 78% full, compacted since the last response', '上下文窗口约已用 78%（自上次回复后已压缩）'],
-    ['42% of the context window used', '上下文窗口已使用 42%']
+    ['42% of the context window used', '上下文窗口已使用 42%'],
+    ['Where the agent runs, current: Cloud', '智能体运行位置，当前：云端']
   ];
   const panelLabelEls = panelLabels.map(([label]) => mkEl({ 'aria-label': label }));
   const allWalkNodes = [...attrEls, ...textNodes, ...panelLabelEls, ...panelNodes];
@@ -1448,12 +1457,7 @@ test('native Orchestrator preference writes both the native enum and the Magpie 
   assert.match(settingsSrc, /for \(const delay of \[1500, 3500, 7000, 12000, 20000, 35000\]\)/);
   assert.match(settingsSrc, /hasMagpieInFrontendStore/);
 
-  // Traffic redirect state and compaction count must read as two different facts; the old pill
-  // said "已接管" over a row that said "0 次", which looked like a broken redirect.
-  assert.ok(telemetrySrc.includes('流量已接管'));
-  assert.ok(telemetrySrc.includes('流量待接管'));
-  assert.ok(telemetrySrc.includes('未达 ${threshPct}% 阈值'));
-  assert.ok(!telemetrySrc.includes("? (isEn ? 'Hijacked' : '已接管')"));
+  assert.doesNotMatch(settingsSrc, /ag-s-flow-compact-model|flow\.compact(?:Enabled|ThresholdPct|KeepTailTokens)/);
 });
 
 test('Orchestrator preference mirrors both ways and execution-chain fallbacks rewrite the stored executor', async () => {
@@ -1643,4 +1647,26 @@ test('Native picker thinking efforts sort Low->Medium->High->Extra High and excl
 
   // Guard against cold-start empty userStatus overwriting populated store
   assert.match(settingsSrc, /nextCmc\.length === 0 && prevCmc\.length > 0/);
+});
+
+
+test('native compaction animation follows new completed checkpoints and expires', () => {
+  const source = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
+  const sandbox = {};
+  vm.runInNewContext([
+    'const nativeCompactFxByCid = new Map();',
+    'const COMPACT_SUCCESS_MS = 4500;',
+    extractFunctionBody(source, 'collectNativeCompactFx'),
+    'this.collect = collectNativeCompactFx;'
+  ].join('\n'), sandbox);
+  const state = (lastCheckpointIdx, compactingNow = false) => ({ stats: { lastCheckpointIdx, compactingNow } });
+  assert.equal(sandbox.collect('main', state(7), 10), null);
+  assert.equal(sandbox.collect('main', state(7, true), 20).phase, 'running');
+  assert.equal(sandbox.collect('side', state(11), 20), null);
+  assert.equal(sandbox.collect('main', state(8), 40).phase, 'success');
+  assert.equal(sandbox.collect('main', state(8), 4540), null);
+  assert.equal(sandbox.collect('main', state(8, true), 4550).phase, 'running');
+  assert.equal(sandbox.collect('main', state(8), 4560), null);
+  assert.equal(sandbox.collect('side', state(12), 4570).phase, 'success');
+  assert.doesNotMatch(source, /摘要增强|__ag_on_flow_compact_fx/);
 });

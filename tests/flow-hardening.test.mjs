@@ -475,6 +475,14 @@ const HOST_PLAN_BLOCK =
   '<report>\n执行阶段的 4 步全部完成并验证通过。\n</report>\n' +
   '</SYSTEM_MESSAGE>';
 
+// Leaving plan mode hands over the approved plan itself. It is the turn's work order, so it must
+// survive every strip pass exactly like the `is on` review block does.
+const HOST_PLAN_OFF_BLOCK =
+  '<SYSTEM_MESSAGE>\n' +
+  'Plan mode is off: this turn runs on the execution model. Carry out the plan below now.\n\n' +
+  '<plan>\nStep 1: run verification.\n</plan>\n' +
+  '</SYSTEM_MESSAGE>';
+
 const HOST_BROWSER_BLOCK =
   '<SYSTEM_MESSAGE>\n' +
   '[BROWSER_HOST_FACTS]\nstep-end tab origins visited: https://example.com\n' +
@@ -494,6 +502,7 @@ test('stripProxySystemMessages preserves native Antigravity [Message], [plan rev
         { role: 'user', parts: [{ text: INJECTED_SEAT_BLOCK + '\n\n' + HOST_MESSAGE_BLOCK }] },
         { role: 'model', parts: [{ text: '收到' }] },
         { role: 'user', parts: [{ text: HOST_PLAN_BLOCK }] },
+        { role: 'user', parts: [{ text: HOST_PLAN_OFF_BLOCK }] },
         { role: 'user', parts: [{ text: HOST_BROWSER_BLOCK }] }
       ]
     }
@@ -509,6 +518,8 @@ test('stripProxySystemMessages preserves native Antigravity [Message], [plan rev
   assert.equal(text.includes('content=在吗？你是谁？'), true);
   assert.equal(text.includes('[plan review] Plan mode is on'), true);
   assert.equal(text.includes('执行阶段的 4 步全部完成并验证通过。'), true);
+  assert.equal(text.includes('Plan mode is off: this turn runs on the execution model.'), true);
+  assert.equal(text.includes('Step 1: run verification.'), true, 'the approved plan itself must survive');
   assert.equal(text.includes('[BROWSER_HOST_FACTS]'), true);
   for (const turn of parsed.request.contents) {
     assert.ok(turn.parts.length > 0, 'no turn may be emptied out');
@@ -560,11 +571,16 @@ test('injectProxySystemMessage keeps the native [Message] prompt intact on a sub
 test('hasProxySystemMessage distinguishes host runtime envelopes from injected seats', () => {
   assert.equal(hasProxySystemMessage(HOST_MESSAGE_BLOCK), false);
   assert.equal(hasProxySystemMessage(HOST_PLAN_BLOCK), false);
+  assert.equal(hasProxySystemMessage(HOST_PLAN_OFF_BLOCK), false);
   assert.equal(hasProxySystemMessage(HOST_BROWSER_BLOCK), false);
   assert.equal(hasProxySystemMessage(INJECTED_SEAT_BLOCK), true);
   assert.equal(hasProxySystemMessage(INJECTED_SEAT_BLOCK, SEAT_TEXT.slice(0, 12)), true);
   assert.equal(hasProxySystemMessage(HOST_MESSAGE_BLOCK, SEAT_TEXT.slice(0, 12)), false);
   assert.equal(isHostRuntimeSystemMessage('[Message] timestamp=1 sender=a'), true);
+  assert.equal(
+    isHostRuntimeSystemMessage('Plan mode is off: this turn runs on the execution model.\n<plan>x</plan>'),
+    true
+  );
   assert.equal(isHostRuntimeSystemMessage(SEAT_TEXT), false);
 });
 

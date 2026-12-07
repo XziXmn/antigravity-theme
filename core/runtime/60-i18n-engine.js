@@ -142,8 +142,17 @@
           ariaNoProject: '未關聯專案',
           ariaLocCur: '代理執行位置，目前：',
           ariaThisComputer: '本機',
+          ariaCloud: '雲端',
           ariaRemote: '遠端',
           ariaVersion: '版本 ',
+          ctxGroupRepo: '倉庫',
+          surfaceProject: (surface, branch) => (surface === 'Cloud' ? '雲端' : '遠端') + '專案 (' + branch + ')',
+          signInSurface: (name, surface) => '登入 ' + name + '（' + (surface === 'Cloud' ? '雲端' : '遠端') + '）',
+          noServerPort: (port, surface) =>
+            (surface === 'Cloud' ? '雲端' : '遠端') +
+            '工作區內的 ' +
+            port +
+            ' 埠目前沒有服務在監聽。請先啟動服務（或讓代理啟動），然後重試。',
           ctxPlanDialog: '訂閱方案',
           ctxGlobalDefault: '全域預設',
           ctxPermDefault: '預設',
@@ -368,8 +377,20 @@
           ariaNoProject: '未关联项目',
           ariaLocCur: (IS_SG ? 'Agent' : '智能体') + '运行位置，当前：',
           ariaThisComputer: '本机',
+          ariaCloud: '云端',
           ariaRemote: '远程',
           ariaVersion: '版本 ',
+          ctxGroupRepo: '仓库',
+          surfaceProject: (surface, branch) => (surface === 'Cloud' ? '云端' : '远程') + '项目 (' + branch + ')',
+          signInSurface: (name, surface) =>
+            '登录 ' + name + '（' + (surface === 'Cloud' ? '云端' : '远程') + '）',
+          noServerPort: (port, surface) =>
+            (surface === 'Cloud' ? '云端' : '远程') +
+            '工作区内的 ' +
+            port +
+            ' 端口当前没有服务在监听。请先启动服务（或让' +
+            (IS_SG ? 'Agent' : '智能体') +
+            '启动），然后重试。',
           ctxPlanDialog: '订阅套餐',
           ctxGlobalDefault: '全局默认',
           ctxPermDefault: '默认',
@@ -678,6 +699,9 @@
     const RE_TOOLS = /^(\d+)\s+tools?$/i;
     const RE_TOOLS_SIGN_IN = /^(\d+)\s+tools?\s*·\s*sign in for more$/i;
     const RE_NO_CONNECTORS_MATCH = /^No connectors match\s+[“"](.+)[”"]$/i;
+    const RE_NO_SERVER_PORT = /^No server is listening on port\s+(\d+)\s+inside the\s+(cloud|remote)\s+workspace\. Start it, or ask the agent to, then retry\.?$/i;
+    const RE_SURFACE_PROJECT_BRANCH = /^(Cloud|Remote)\s+Project\s*\((.+)\)$/;
+    const RE_SIGN_IN_SURFACE = /^Sign in to\s+(.+?)\s*\((Cloud|Remote)\)$/;
     const RE_IMPORT_CHROME_COOKIES = /^Import cookies from Chrome\s*\((\d+)\)$/i;
     const RE_CLEARING_COOKIES_FOR = /^Clearing cookies and site data for\s+(.+)$/i;
     const RE_COULDNT_DELETE_COOKIES_FOR = /^Couldn['’]t delete cookies for\s+(.+)$/i;
@@ -960,6 +984,10 @@
 
     function resolveContextualDictTranslation(trimmed, contextEl, baseVal, isAttr) {
       if (!contextEl || !contextEl.closest) return baseVal;
+      if (trimmed === 'Repo') {
+        return contextEl.closest('[data-testid="customize-group-by"]') ||
+          contextEl.closest('[data-testid="customize-group-by-option-repo"]') ? L.ctxGroupRepo : null;
+      }
       const isTruncatedTooltipMirror =
         Boolean(isAttr) &&
         typeof contextEl.textContent === 'string' &&
@@ -1192,6 +1220,8 @@
 
       const firstUpper = trimmed[0].toUpperCase();
       if (firstUpper === 'S') {
+        const mSignIn = trimmed.match(RE_SIGN_IN_SURFACE);
+        if (mSignIn) return replaceTrimmed(raw, trimmed, L.signInSurface(mSignIn[1].trim(), mSignIn[2]));
         if (RE_SEE_ALL.test(trimmed)) return raw.replace(RE_SEE_ALL, L.seeAll + ' ($1)');
         const mSeeMoreSkills = trimmed.match(RE_SEE_N_MORE_SKILLS);
         if (mSeeMoreSkills) return raw.replace(trimmed, () => L.dynSeeNMoreSkills(mSeeMoreSkills[1]));
@@ -1224,6 +1254,8 @@
         const mPlugIn = trimmed.match(RE_PLUGINS_IN_X);
         if (mPlugIn) return raw.replace(trimmed, () => L.dynPluginsIn(lookupTermOrSelf(mPlugIn[1])));
       } else if (firstUpper === 'C') {
+        const mCloudProject = trimmed.match(RE_SURFACE_PROJECT_BRANCH);
+        if (mCloudProject) return replaceTrimmed(raw, trimmed, L.surfaceProject(mCloudProject[1], mCloudProject[2].trim()));
         const mContext = trimmed.match(RE_ARIA_CONTEXT_WINDOW);
         if (mContext) {
           const label = mContext[1] || mContext[3] ? L.ariaContextWindowCompacted : L.ariaContextWindowFull;
@@ -1248,6 +1280,8 @@
           return replaceTrimmed(raw, trimmed, L.swarmFrom(mSwarmFrom[1]));
         }
       } else if (firstUpper === 'N') {
+        const mPort = trimmed.match(RE_NO_SERVER_PORT);
+        if (mPort) return replaceTrimmed(raw, trimmed, L.noServerPort(mPort[1], mPort[2].toLowerCase() === 'cloud' ? 'Cloud' : 'Remote'));
         const mNoConnectors = trimmed.match(RE_NO_CONNECTORS_MATCH);
         if (mNoConnectors) return replaceTrimmed(raw, trimmed, L.noConnectorsMatch(mNoConnectors[1]));
       } else if (firstUpper === 'O') {
@@ -1303,6 +1337,8 @@
           if (mLoadEarlier) return replaceTrimmed(raw, trimmed, L.swarmLoadingEarlier(mLoadEarlier[1]));
         }
         if (firstUpper === 'R') {
+          const mRemoteProject = trimmed.match(RE_SURFACE_PROJECT_BRANCH);
+          if (mRemoteProject) return replaceTrimmed(raw, trimmed, L.surfaceProject(mRemoteProject[1], mRemoteProject[2].trim()));
           const mRenderFile = trimmed.match(RE_SWARM_RENDERING_FILE);
           if (mRenderFile) return replaceTrimmed(raw, trimmed, L.swarmRenderingFile(mRenderFile[1]));
           const mRemRecent = trimmed.match(RE_REMOVE_FROM_RECENT);
@@ -1672,10 +1708,13 @@
       const mLoc = atrim.match(RE_ARIA_LOCATION);
       if (mLoc) {
         const locName = mLoc[1].trim();
+        const locLow = locName.toLowerCase();
         const mappedLoc =
-          locName.toLowerCase() === 'this computer'
+          locLow === 'this computer'
             ? L.ariaThisComputer
-            : locName.toLowerCase() === 'remote'
+            : locLow === 'cloud'
+            ? L.ariaCloud
+            : locLow === 'remote'
             ? L.ariaRemote
             : lookupRawDict(locName) || locName;
         return L.ariaLocCur + mappedLoc;

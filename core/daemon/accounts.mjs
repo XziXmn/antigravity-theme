@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { normalizeCredEmail, syncDesktopAndCliCredentials, clearDesktopOAuthState } from './credential-vault.mjs';
+import { normalizeCredEmail, extractCredentialMeta, shortCredentialHash, syncDesktopAndCliCredentials, clearDesktopOAuthState } from './credential-vault.mjs';
 import {
   parseOAuthTokenPayload,
   startLoopbackOAuthFlow,
@@ -33,6 +33,7 @@ const QUOTA_SAMPLE_MAX_AGE_MS = 90 * 24 * 3600 * 1000;
 const AUTO_SWITCH_COOLDOWN_MS = 120 * 1000;
 const SAMPLE_MIN_GAP_MS = 5 * 60 * 1000;
 const PENDING_SWITCH_TTL_MS = 5 * 60 * 1000;
+const DESKTOP_AUTH_SETTLE_MS = 15_000;
 /** Cool-down after an HTTP 429 from the CloudCode control plane. */
 const REMOTE_RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 /** Cool-down after a generic (network / 5xx) remote quota failure. */
@@ -65,7 +66,38 @@ function sanitizePendingSwitch(raw, nowMs = Date.now()) {
   if (!targetId || !targetEmail || !Number.isFinite(atMs) || nowMs - atMs >= PENDING_SWITCH_TTL_MS) {
     return null;
   }
-  return { targetId, targetEmail, atMs };
+  return {
+    targetId, targetEmail, atMs,
+    fromLsKey: String(raw.fromLsKey || ''),
+    restoredHash: String(raw.restoredHash || ''),
+    restoredRefreshHash: String(raw.restoredRefreshHash || '')
+  };
+}
+
+function hashesCollide(aHash, aRefresh, bHash, bRefresh) {
+  return Boolean((aHash && bHash && aHash === bHash) || (aRefresh && bRefresh && aRefresh === bRefresh));
+}
+
+function quarantineAccountCredential(account, info) {
+  account.quarantined = true;
+  account.hasCredential = false;
+  account.invalidCredHash = account.credHash || info.hash || '';
+  account.invalidRefreshHash = info.refreshHash || account.refreshHash || '';
+}
+
+function validateReplacementCredential(account, info) {
+  if (!account?.quarantined) return;
+  if (info.emailConflict || info.emailSource === 'unverified-jwt' || normalizeCredEmail(info.email) !== account.email ||
+      !(info.hash || info.refreshHash) ||
+      hashesCollide(account.invalidCredHash, account.invalidRefreshHash, info.hash, info.refreshHash)) {
+    throw new Error('Account credential is quarantined. Sign in again to replace it.');
+  }
+}
+
+function unquarantineAccount(account) {
+  account.quarantined = false;
+  account.invalidCredHash = '';
+  account.invalidRefreshHash = '';
 }
 
 function readOnboardingState(appStoragePath = '') {
@@ -274,6 +306,11 @@ export function createAccountsManager({
           .filter((a) => a && typeof a.id === 'string')
           .map((a) => ({
             ...a,
+            quarantined: Boolean(a.quarantined),
+            hasCredential: Boolean(a.hasCredential && !a.quarantined),
+            refreshHash: String(a.refreshHash || ''),
+            invalidCredHash: String(a.invalidCredHash || ''),
+            invalidRefreshHash: String(a.invalidRefreshHash || ''),
             deviceProfile: normalizeDeviceProfile(a.deviceProfile),
             deviceHistory: sanitizeDeviceHistory(a.deviceHistory)
           }))
@@ -284,6 +321,7 @@ export function createAccountsManager({
       privacyMask: Boolean(raw.privacyMask),
       pendingNativeLogin: Boolean(raw.pendingNativeLogin),
       pendingSwitch: sanitizePendingSwitch(raw.pendingSwitch, nowFn()),
+      lastSwitchMismatch: raw.lastSwitchMismatch && typeof raw.lastSwitchMismatch === 'object' ? raw.lastSwitchMismatch : null,
       lastAutoSwitchAtMs: Number(raw.lastAutoSwitchAtMs) || 0,
       autoSwitch: normalizeAutoSwitch(raw.autoSwitch),
       accounts
@@ -348,7 +386,7 @@ export function createAccountsManager({
     }
   }
 
-  function upsertAccountRecord(store, { email, alias = '', planName = '', credHash = '', hasCredential = false, quota = null, quotaSource = '' }) {
+  function upsertAccountRecord(store, { email, alias = '', planName = '', credHash = '', refreshHash = '', hasCredential = false, quota = null, quotaSource = '' }) {
     const norm = normalizeCredEmail(email);
     if (!norm) throw new Error('Valid email is required');
     const ts = nowFn();
@@ -363,6 +401,8 @@ export function createAccountsManager({
         disabled: false,
         hasCredential: Boolean(hasCredential),
         credHash: String(credHash || ''),
+        refreshHash: String(refreshHash || ''),
+        quarantined: false,
         quotaSource: quotaSource || '',
         lastQuota: quota || null,
         addedAt: ts,
@@ -373,7 +413,10 @@ export function createAccountsManager({
       if (alias) acct.alias = String(alias).trim().slice(0, 40);
       if (planName) acct.planName = String(planName).trim();
       if (credHash) acct.credHash = String(credHash);
-      if (hasCredential) acct.hasCredential = true;
+      if (hasCredential) {
+        acct.hasCredential = true;
+        acct.refreshHash = String(refreshHash || '');
+      }
       if (quota) acct.lastQuota = preserveUnexpiredQuotaWindows(quota, acct.lastQuota, nowFn());
       if (quotaSource) acct.quotaSource = quotaSource;
       acct.updatedAt = ts;
@@ -422,6 +465,47 @@ export function createAccountsManager({
     return { quota: { ...quota, groups, buckets }, changed };
   }
 
+  function evaluatePendingSwitch(store, { liveEmail, liveLsKey, now, activeInfo }) {
+    const pending = sanitizePendingSwitch(store.pendingSwitch, now);
+    if (!pending) return '';
+    const target = store.accounts.find((a) => a.id === pending.targetId);
+    if (liveEmail === pending.targetEmail) {
+      if (activeInfo.emailConflict) return 'waiting';
+      if (target) {
+        if (target.quarantined) {
+          try { validateReplacementCredential(target, activeInfo); } catch { return 'waiting'; }
+          unquarantineAccount(target);
+          target.hasCredential = true;
+          target.credHash = activeInfo.hash || '';
+        }
+        if (activeInfo.email === liveEmail && !activeInfo.emailConflict && activeInfo.refreshHash) {
+          target.refreshHash = activeInfo.refreshHash;
+        }
+        store.activeId = target.id;
+        target.lastUsedAtMs = now;
+        target.updatedAt = now;
+      }
+      store.pendingSwitch = null;
+      store.lastSwitchMismatch = null;
+      return 'confirmed';
+    }
+    if (now - pending.atMs < DESKTOP_AUTH_SETTLE_MS) return 'waiting';
+
+    const newSession = pending.fromLsKey && liveLsKey && pending.fromLsKey !== liveLsKey;
+    const quarantined = Boolean(target && newSession && activeInfo.exists && !activeInfo.emailConflict &&
+      activeInfo.emailSource !== 'unverified-jwt' && normalizeCredEmail(activeInfo.email) === pending.targetEmail &&
+      hashesCollide(pending.restoredHash || target.credHash, pending.restoredRefreshHash || target.refreshHash,
+        activeInfo.hash, activeInfo.refreshHash));
+    if (quarantined) quarantineAccountCredential(target, activeInfo);
+    store.activeId = store.accounts.find((a) => normalizeCredEmail(a.email) === liveEmail)?.id || '';
+    store.pendingSwitch = null;
+    store.lastSwitchMismatch = {
+      reason: quarantined ? 'desktop-chimera-credential' : 'desktop-account-mismatch',
+      expectedEmail: pending.targetEmail, actualEmail: liveEmail, quarantined, atMs: now
+    };
+    return 'mismatch';
+  }
+
   async function reconcileWithLiveIdentity({ force = false } = {}) {
     if (!lsClient || typeof lsClient.getUserIdentity !== 'function') return '';
     const identity = await lsClient.getUserIdentity({ force }).catch(() => null);
@@ -433,39 +517,38 @@ export function createAccountsManager({
     const pending = sanitizePendingSwitch(store.pendingSwitch, now);
 
     if (pending) {
-      if (liveEmail !== pending.targetEmail) {
-        return '';
-      }
-      store.pendingSwitch = null;
-      const acct =
-        store.accounts.find((a) => normalizeCredEmail(a.email) === liveEmail) ||
-        store.accounts.find((a) => a.id === pending.targetId) ||
-        null;
-      if (acct) {
-        store.activeId = acct.id;
-        acct.lastUsedAtMs = now;
-        acct.updatedAt = now;
-        if (typeof lsClient.getQuotaStatus === 'function') {
-          const q = await lsClient.getQuotaStatus({ force: true }).catch(() => null);
-          const qEmail = normalizeCredEmail(q?.accountEmail || '');
-          if (q && q.ok && (!qEmail || qEmail === liveEmail)) {
-            acct.lastQuota = preserveUnexpiredQuotaWindows(q, acct.lastQuota, nowFn());
-            acct.quotaSource = 'local-ls';
-            if (isLiveHealthyQuota(q)) clearRemoteHalt(acct);
-            acct.onboardingAccepted = true;
-            if (q.planName) acct.planName = q.planName;
-            recordQuotaSamples(liveEmail, q);
-          }
-        }
+      const activeInfo = vault?.getCapability().supported ? vault.readActiveInfo() : {};
+      const result = evaluatePendingSwitch(store, {
+        liveEmail, liveLsKey: String(identity?.hubKey || identity?.hubPid || ''), now, activeInfo
+      });
+      if (result === 'waiting') return '';
+      const acct = store.accounts.find((a) => a.id === store.activeId);
+      if (result === 'confirmed' && acct && !acct.quarantined) {
         try {
-          const cap = vault ? vault.getCapability() : { supported: false };
-          if (cap.supported && vault.readActiveInfo().email !== liveEmail) {
+          if (vault?.getCapability().supported && !activeInfo.emailConflict && activeInfo.email !== liveEmail) {
             vault.restoreToActive(acct.id, { expectedEmail: acct.email });
           }
         } catch {}
       }
       saveStore(store);
-      appendTimeline(liveEmail);
+      if (result === 'confirmed') {
+        appendTimeline(liveEmail);
+        if (acct && typeof lsClient.getQuotaStatus === 'function') {
+          const q = await lsClient.getQuotaStatus({ force: true }).catch(() => null);
+          const qEmail = normalizeCredEmail(q?.accountEmail);
+          const latest = loadStore();
+          const confirmed = latest.accounts.find((a) => a.id === acct.id);
+          if (confirmed && latest.activeId === acct.id && !latest.pendingSwitch && q?.ok && (!qEmail || qEmail === liveEmail)) {
+            confirmed.lastQuota = preserveUnexpiredQuotaWindows(q, confirmed.lastQuota, nowFn());
+            confirmed.quotaSource = 'local-ls';
+            confirmed.onboardingAccepted = true;
+            if (isLiveHealthyQuota(q)) clearRemoteHalt(confirmed);
+            if (q.planName) confirmed.planName = q.planName;
+            saveStore(latest);
+            recordQuotaSamples(liveEmail, q);
+          }
+        }
+      }
       return liveEmail;
     }
 
@@ -538,6 +621,7 @@ export function createAccountsManager({
       privacyMask: store.privacyMask,
       pendingNativeLogin: store.pendingNativeLogin,
       pendingSwitch,
+      lastSwitchMismatch: store.lastSwitchMismatch,
       autoSwitch: store.autoSwitch,
       vaultCapability: cap,
       oauthInProgress,
@@ -565,6 +649,7 @@ export function createAccountsManager({
 
     const store = loadStore();
     const existing = store.accounts.find((a) => normalizeCredEmail(a.email) === email);
+    validateReplacementCredential(existing, activeInfo);
     const targetId = existing ? existing.id : `acc_${crypto.createHash('sha1').update(email).digest('hex').slice(0, 10)}`;
 
     const backup = vault.saveActiveTo(targetId, { expectedEmail: email });
@@ -583,10 +668,13 @@ export function createAccountsManager({
       alias,
       planName: identity?.planName || quota?.planName || '',
       credHash: backup.hash,
+      refreshHash: backup.refreshHash || activeInfo.refreshHash,
       hasCredential: true,
       quota: quota && quota.ok ? quota : null,
       quotaSource: quota && quota.ok ? 'local-ls' : ''
     });
+    if (existing?.quarantined) unquarantineAccount(acct);
+    if (store.lastSwitchMismatch?.expectedEmail === email) store.lastSwitchMismatch = null;
     if (isLiveHealthyQuota(quota)) clearRemoteHalt(acct);
     const ensured = ensureAccountDeviceProfile(store, acct, { preferCaptureIfUnique: true });
     if (ensured.created && ensured.source === 'auto_generated') {
@@ -662,7 +750,7 @@ export function createAccountsManager({
       return { ok: true, id: acct.id, source: 'cached', offline: true, cooldown: true, remoteAttempted: false };
     }
 
-    if (!pending && !isCurrent && allowRemote && vault && typeof vault.readSavedRaw === 'function') {
+    if (!pending && !isCurrent && allowRemote && !acct.quarantined && vault && typeof vault.readSavedRaw === 'function') {
       const saved = vault.readSavedRaw(acct.id);
       if (saved?.exists && saved.raw) {
         const parsed = parseOAuthTokenPayload(saved.raw);
@@ -684,7 +772,10 @@ export function createAccountsManager({
             if (remoteRes.refreshedCredJson && typeof vault.writeSavedRaw === 'function') {
               try {
                 const wr = vault.writeSavedRaw(acct.id, remoteRes.refreshedCredJson, { expectedEmail: acct.email });
-                if (wr?.ok && wr.hash) acct.credHash = wr.hash;
+                if (wr?.ok && wr.hash) {
+                  acct.credHash = wr.hash;
+                  if (wr.refreshHash) acct.refreshHash = wr.refreshHash;
+                }
               } catch {}
             }
             recordQuotaSamples(norm, remoteRes.quota);
@@ -766,10 +857,13 @@ export function createAccountsManager({
     const cap = vault ? vault.getCapability() : { supported: false, reason: 'vault unavailable' };
     if (!cap.supported) throw new Error(cap.reason || 'OS credential vault unsupported');
 
+    const fromIdentity = await lsClient?.getUserIdentity?.({ force: false })?.catch(() => null);
+    const fromLsKey = String(fromIdentity?.hubKey || fromIdentity?.hubPid || '');
     const store = loadStore();
     const target = store.accounts.find((a) => a.id === accountId);
     if (!target) throw new Error('Account not found');
     if (target.disabled) throw new Error('Account is disabled');
+    if (target.quarantined) throw new Error('Account credential is quarantined. Sign in again to replace it.');
 
     const ts = nowFn();
     if (auto && ts - store.lastAutoSwitchAtMs < AUTO_SWITCH_COOLDOWN_MS) {
@@ -778,22 +872,28 @@ export function createAccountsManager({
 
     const current = store.accounts.find((a) => a.id === store.activeId);
     const hasPending = Boolean(sanitizePendingSwitch(store.pendingSwitch, ts));
-    if (current && current.id !== target.id && !hasPending) {
+    if (current && current.id !== target.id && !hasPending && !current.quarantined) {
       const backup = vault.saveActiveTo(current.id, { expectedEmail: current.email });
       if (backup.ok) {
         current.hasCredential = true;
         current.credHash = backup.hash;
+        current.refreshHash = backup.refreshHash || '';
       }
     }
 
     const savedInfo = typeof vault.readSavedInfo === 'function' ? vault.readSavedInfo(target.id) : null;
     if (savedInfo && savedInfo.exists) {
+      if (savedInfo.emailConflict) {
+        quarantineAccountCredential(target, savedInfo);
+        saveStore(store);
+        throw new Error('Account credential is quarantined. Sign in again to replace it.');
+      }
       if (savedInfo.email && normalizeCredEmail(savedInfo.email) !== normalizeCredEmail(target.email)) {
         target.hasCredential = false;
         saveStore(store);
         throw new Error(`Saved credential belongs to ${savedInfo.email}, not ${target.email}`);
       }
-      if (current && current.id !== target.id && current.credHash && savedInfo.hash && savedInfo.hash === current.credHash) {
+      if (current && current.id !== target.id && hashesCollide(current.credHash, current.refreshHash, savedInfo.hash, savedInfo.refreshHash)) {
         target.hasCredential = false;
         saveStore(store);
         throw new Error('Saved credential duplicates active account; please re-add target account');
@@ -817,6 +917,7 @@ export function createAccountsManager({
 
     target.hasCredential = true;
     target.credHash = restored.hash;
+    target.refreshHash = restored.refreshHash || savedInfo?.refreshHash || '';
     target.lastUsedAtMs = ts;
     target.updatedAt = ts;
     const ensuredDevice = ensureAccountDeviceProfile(store, target, { preferCaptureIfUnique: false });
@@ -828,8 +929,12 @@ export function createAccountsManager({
     store.pendingSwitch = {
       targetId: target.id,
       targetEmail: normalizeCredEmail(target.email),
-      atMs: ts
+      atMs: ts,
+      fromLsKey,
+      restoredHash: target.credHash,
+      restoredRefreshHash: target.refreshHash
     };
+    store.lastSwitchMismatch = null;
     if (auto) store.lastAutoSwitchAtMs = ts;
     saveStore(store);
     appendTimeline(target.email, ts);
@@ -916,18 +1021,22 @@ export function createAccountsManager({
       });
       if (!res.email) throw new Error('Could not determine Google account email');
       const store = loadStore();
-      const id =
-        store.accounts.find((a) => normalizeCredEmail(a.email) === res.email)?.id ||
-        `acc_${crypto.createHash('sha1').update(res.email).digest('hex').slice(0, 10)}`;
+      const existing = store.accounts.find((a) => normalizeCredEmail(a.email) === res.email);
+      const meta = extractCredentialMeta(res.credJson);
+      validateReplacementCredential(existing, { ...meta, hash: shortCredentialHash(res.credJson) });
+      const id = existing?.id || `acc_${crypto.createHash('sha1').update(res.email).digest('hex').slice(0, 10)}`;
       const saved = vault.writeSavedRaw(id, res.credJson, { expectedEmail: res.email });
       if (!saved.ok) throw new Error(saved.error || 'Failed to store credential');
 
       const acct = upsertAccountRecord(store, {
         email: res.email,
         credHash: saved.hash,
+        refreshHash: saved.refreshHash || meta.refreshHash,
         hasCredential: true,
         quotaSource: 'cached'
       });
+      if (existing?.quarantined) unquarantineAccount(acct);
+      if (store.lastSwitchMismatch?.expectedEmail === res.email) store.lastSwitchMismatch = null;
       ensureAccountDeviceProfile(store, acct, { preferCaptureIfUnique: false });
       saveStore(store);
       return { ok: true, account: acct, overview: getOverview() };
@@ -947,18 +1056,16 @@ export function createAccountsManager({
     }
 
     const store = loadStore();
-    const current = store.accounts.find((a) => a.id === store.activeId);
     const activeInfo = vault.readActiveInfo();
-    if (activeInfo.exists && activeInfo.email) {
-      const targetId =
-        current?.id ||
-        store.accounts.find((a) => normalizeCredEmail(a.email) === activeInfo.email)?.id ||
-        `acc_${crypto.createHash('sha1').update(activeInfo.email).digest('hex').slice(0, 10)}`;
+    const owner = store.accounts.find((a) => normalizeCredEmail(a.email) === activeInfo.email);
+    if (activeInfo.exists && activeInfo.email && !activeInfo.emailConflict && !owner?.quarantined) {
+      const targetId = owner?.id || `acc_${crypto.createHash('sha1').update(activeInfo.email).digest('hex').slice(0, 10)}`;
       const backup = vault.saveActiveTo(targetId, { expectedEmail: activeInfo.email });
       if (backup.ok) {
         const prevAcct = upsertAccountRecord(store, {
           email: activeInfo.email,
           credHash: backup.hash,
+          refreshHash: backup.refreshHash || activeInfo.refreshHash,
           hasCredential: true
         });
         ensureAccountDeviceProfile(store, prevAcct, { preferCaptureIfUnique: true });
@@ -1005,14 +1112,18 @@ export function createAccountsManager({
     let changed = false;
     const pending = sanitizePendingSwitch(store.pendingSwitch, now);
     if (pending) {
-      if (email === pending.targetEmail) {
-        store.pendingSwitch = null;
-        saveStore(store);
-        changed = true;
-      } else {
-        // Old Antigravity process is still alive before restart completes; ignore stale identity/quota writes
+      if (!normalizeCredEmail(identity?.email)) {
         return { ok: true, skipped: true, changed: false, pendingSwitch: pending };
       }
+      const result = evaluatePendingSwitch(store, {
+        liveEmail: email, liveLsKey: String(identity?.hubKey || identity?.hubPid || ''), now, activeInfo
+      });
+      if (result === 'waiting') return { ok: true, skipped: true, changed: false, pendingSwitch: pending };
+      saveStore(store);
+      if (result === 'mismatch') {
+        return { ok: true, skipped: true, changed: true, switchMismatch: store.lastSwitchMismatch, overview: getOverview({ liveEmail: email }) };
+      }
+      changed = true;
     }
 
     const quotaEmail = normalizeCredEmail(quota?.accountEmail);

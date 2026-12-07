@@ -13,7 +13,7 @@ import {
 } from '../core/shared.mjs';
 import { evaluateColdStartDecision, isActiveWalForProcess } from '../core/daemon/cdp-relaunch.mjs';
 import { resolveCdpStatus } from '../core/installer/env.mjs';
-import { buildCleanLaunchEnv, cleanupStaleHubFiles, isRunInBackgroundEnabled } from '../core/installer/relaunch-worker.mjs';
+import { buildCleanLaunchEnv, cleanupStaleHubFiles, isRunInBackgroundEnabled, runRelaunchWorkerCli } from '../core/installer/relaunch-worker.mjs';
 
 test('parsePosixEtimeSeconds parses SS, MM:SS, HH:MM:SS, and D-HH:MM:SS accurately', () => {
   assert.equal(parsePosixEtimeSeconds('09'), 9);
@@ -245,7 +245,9 @@ test('buildCleanLaunchEnv removes inherited session variables and preserves auth
     antigravity_project_id: 'proj-456',
     ANTIGRAVITY_SERVER_CSRF_TOKEN: 'test-token',
     AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP: '1',
-    AGY_BROWSER_ACTIVE_PORT_FILE: 'C:\\tmp\\DevToolsActivePort'
+    AGY_BROWSER_ACTIVE_PORT_FILE: 'C:\\tmp\\DevToolsActivePort',
+    AG_RELAUNCH_DETACH_SELF: '1',
+    agy_relaunch_detach_self: '1'
   };
   const clean = buildCleanLaunchEnv(dirty);
   assert.equal(clean.APPDATA, dirty.APPDATA);
@@ -260,7 +262,9 @@ test('buildCleanLaunchEnv removes inherited session variables and preserves auth
     'ANTIGRAVITY_CONVERSATION_ID',
     'antigravity_project_id',
     'ANTIGRAVITY_SERVER_CSRF_TOKEN',
-    'AGY_BROWSER_ACTIVE_PORT_FILE'
+    'AGY_BROWSER_ACTIVE_PORT_FILE',
+    'AG_RELAUNCH_DETACH_SELF',
+    'agy_relaunch_detach_self'
   ]) {
     assert.equal(Object.hasOwn(clean, k), false, `Expected ${k} to be stripped`);
   }

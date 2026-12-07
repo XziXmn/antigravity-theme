@@ -7,10 +7,15 @@
  * execution-queue failover with automatic quota cooldowns.
  */
 
+import http from 'node:http';
+import https from 'node:https';
+
 export const SKIP_THOUGHT_SIGNATURE = 'skip_thought_signature_validator';
 const USER_AGENT_HEADER = 'antigravity-theme/1.4.5';
 const MIN_COOLDOWN_MS = 15_000;
 const MAX_COOLDOWN_MS = 1_800_000;
+const TRANSPORT_IDLE_MS = 600_000;
+const SSE_KEEPALIVE_MS = 15_000;
 
 const FAILOVER_BODY_RE =
   /quota|rate[_ -]?limit|resource[_ -]?exhausted|insufficient[_ -]?quota|credit|balance|billing|usage[_ -]?limit|limit[_ -]?exceeded|capacity|overloaded|no available|all accounts|cooldown|temporarily unavailable/i;
@@ -18,11 +23,11 @@ const FAILOVER_BODY_RE =
 // Upstream gateways (such as Command Code Plan) sometimes return HTTP 400 when a large
 // request body stalls in transit. Retry those locally before failing over to native.
 const TRANSIENT_REQUEST_BODY_RE =
-  /request body did not arrive in time|body.*timed?\s*out|timed?\s*out.*body|econnreset|socket hang up/i;
+  /request body did not arrive in time|body.*timed?\s*out|timed?\s*out.*body|econnreset|socket hang up|fetch failed|other side closed|und_err_socket|epipe|etimedout|econnrefused|headers? timeout|body timeout|network error|stream read error|premature close/i;
 
 export function isTransientRequestError(status, bodyText = '') {
   const code = Number(status || 0);
-  if (code !== 0 && code !== 400 && code !== 408) return false;
+  if (![0, 400, 408, 502, 503, 504].includes(code)) return false;
   return TRANSIENT_REQUEST_BODY_RE.test(String(bodyText || ''));
 }
 
@@ -306,6 +311,44 @@ async function* iterateBodyLines(body) {
   }
 }
 
+function sendMagpieHttpRequest(url, { method, headers, body, signal }) {
+  const target = new URL(url);
+  const transport = target.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const request = transport.request(target, {
+      method,
+      headers: { ...headers, 'Content-Length': Buffer.byteLength(body), 'Accept-Encoding': 'identity' },
+      signal,
+      agent: false,
+      timeout: TRANSPORT_IDLE_MS
+    }, (incoming) => {
+      // Cancellation may reach the socket before the caller can start reading the response.
+      incoming.on('error', () => {});
+      const status = incoming.statusCode || 502;
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(incoming.headers)) {
+        if (value !== undefined) responseHeaders.set(key, Array.isArray(value) ? value.join(', ') : value);
+      }
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: responseHeaders,
+        body: incoming,
+        async text() {
+          const chunks = [];
+          for await (const chunk of incoming) chunks.push(chunk);
+          return Buffer.concat(chunks).toString('utf8');
+        }
+      });
+    });
+    request.once('error', reject);
+    request.once('timeout', () => {
+      request.destroy(Object.assign(new Error('Magpie transport idle timeout'), { code: 'ETIMEDOUT' }));
+    });
+    request.end(body);
+  });
+}
+
 export async function invokeMagpieModel({
   baseUrl,
   apiKey,
@@ -328,7 +371,10 @@ export async function invokeMagpieModel({
 
   let resp;
   try {
-    resp = await fetchImpl(url, {
+    const hostname = new URL(url).hostname;
+    const isLoopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
+    const transport = fetchImpl === globalThis.fetch && isLoopback ? sendMagpieHttpRequest : fetchImpl;
+    resp = await transport(url, {
       method: 'POST',
       headers: buildAuthHeaders(apiKey),
       body: JSON.stringify(bodyObj),
@@ -338,6 +384,7 @@ export async function invokeMagpieModel({
     return {
       ok: false,
       retryable: !signal?.aborted,
+      transientRetryable: !signal?.aborted,
       status: 0,
       reason: err?.message || 'network error',
       committed: false
@@ -370,7 +417,14 @@ export async function invokeMagpieModel({
     try {
       rawText = await resp.text();
     } catch (err) {
-      return { ok: false, retryable: true, status: 0, reason: err?.message || 'read error', committed: false };
+      return {
+        ok: false,
+        retryable: !signal?.aborted,
+        transientRetryable: !signal?.aborted,
+        status: 0,
+        reason: err?.message || 'read error',
+        committed: false
+      };
     }
     let parsed = null;
     try {
@@ -420,6 +474,8 @@ export async function invokeMagpieModel({
   let committed = false;
   let usageReported = false;
   let dataLines = [];
+  let keepalive = null;
+  let streamFailure = null;
 
   const ensureSseHead = () => {
     if (committed) return;
@@ -430,6 +486,10 @@ export async function invokeMagpieModel({
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive'
       });
+      keepalive = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write(': ag-keepalive\n\n');
+      }, SSE_KEEPALIVE_MS);
+      keepalive.unref();
     }
   };
 
@@ -451,6 +511,7 @@ export async function invokeMagpieModel({
           preCommitError: {
             ok: false,
             retryable: isQuotaOrFailoverError(inlineErr.code || 502, inlineErr.raw),
+            transientRetryable: isTransientRequestError(inlineErr.code || 502, inlineErr.raw),
             status: inlineErr.code || 502,
             reason: inlineErr.message,
             retryAfterMs: parseRetryAfterMs(resp.headers),
@@ -458,6 +519,7 @@ export async function invokeMagpieModel({
           }
         };
       }
+      streamFailure = { ok: false, committed: true, status: inlineErr.code || 502, reason: inlineErr.message };
       if (res && !res.destroyed && !res.writableEnded) {
         res.write(`data: ${JSON.stringify({ error: parsed.error })}\n\n`);
       }
@@ -521,13 +583,21 @@ export async function invokeMagpieModel({
       return {
         ok: false,
         retryable: !signal?.aborted,
+        transientRetryable: !signal?.aborted,
         status: 0,
         reason: err?.message || 'stream read error',
         committed: false
       };
     }
+    streamFailure = { ok: false, committed: true, status: 502, reason: err?.message || 'stream interrupted' };
+    if (!signal?.aborted && res && !res.destroyed && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ error: { code: 502, message: 'Magpie stream interrupted' } })}\n\n`);
+    }
+  } finally {
+    if (keepalive) clearInterval(keepalive);
   }
 
+  if (signal?.aborted) return { ok: false, status: 0, reason: 'client cancelled', committed };
   if (!committed) {
     return {
       ok: false,
@@ -540,7 +610,7 @@ export async function invokeMagpieModel({
   if (res && !res.destroyed && !res.writableEnded) {
     res.end();
   }
-  return { ok: true, status: 200, committed: true };
+  return streamFailure || { ok: true, status: 200, committed: true };
 }
 
 export async function invokeMagpieWithQueue({
@@ -636,7 +706,7 @@ export async function invokeMagpieWithQueue({
     lastError = result.reason || `HTTP ${result.status || 502}`;
     lastStatus = result.status || 502;
 
-    if (!result.committed && result.retryable) {
+    if (!signal?.aborted && !result.committed && result.retryable) {
       const waitMs = result.retryAfterMs || cooldownMs;
       const cooldownUntil = nowFn() + waitMs;
       if (cooldownMap) {

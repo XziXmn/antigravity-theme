@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { createFlowProxyController, createFlowProxyServer, detectSubagentRequest } from '../core/flow/proxy.mjs';
-import { createMagpieBridge } from '../core/flow/magpie-client.mjs';
+import { buildMagpieCatalogIndex, createMagpieBridge } from '../core/flow/magpie-client.mjs';
 import { createLanguageServerClient } from '../core/daemon/ls-client.mjs';
 import { createFlowSessionStore } from '../core/flow/sessions.mjs';
 import { buildGeminiSse, extractSseText } from '../core/flow/purify.mjs';
@@ -596,231 +596,85 @@ test('synthetic SSE omits unavailable usage and keeps measured usage', () => {
   assert.deepEqual(extractSseText(buildGeminiSse('回复', { usageMetadata })).usageMetadata, usageMetadata);
 });
 
-test('flow proxy resolves trajectory_id to cascade_id, extracts promptTokenCount from gzip SSE, auto-compacts in default mode, and applies virtual compaction to generation and counting', async () => {
-  const captured = [];
-  let checkpointStatus = 200;
-  const checkpointSummary = 'The native checkpoint records the verified work and the next test to run.';
-  let checkpointBody = '';
-  const cascadeId = '88888888-8888-4888-8888-888888888888';
-  const trajectoryId = '99999999-9999-4999-8999-999999999999';
-
-  const mockUpstream = http.createServer((req, res) => {
+test('native checkpoints preserve the original request and model', async (t) => {
+  const nativeModel = 'gemini-4-hydrogen-medium';
+  const gatewayModel = 'vendor/main';
+  const magpieCfg = { enabled: true, baseUrl: 'http://127.0.0.1:3425', executorQueue: ['vendor/worker'] };
+  const models = [{ id: gatewayModel }, { id: 'vendor/worker' }];
+  const catalog = buildMagpieCatalogIndex(models, magpieCfg);
+  const placeholder = [...catalog.variantsById.values()].find(({ model }) => model === gatewayModel).placeholder;
+  const bridge = {
+    getCachedModels: () => models,
+    getCatalogIndex: () => catalog,
+    getEffectiveBaseUrl: () => magpieCfg.baseUrl
+  };
+  const summary = 'The selected model produced a complete checkpoint.';
+  const originalBody = buildGeminiSse(summary, { finishReason: 'STOP' });
+  const nativeCalls = [];
+  const magpieCalls = [];
+  const mainTurns = [];
+  const upstream = http.createServer((req, res) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
-      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      captured.push(parsed);
-      if (req.url.includes('countTokens')) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ totalTokens: parsed.request.contents.length }));
-        return;
-      }
-      const checkpointText = parsed.request.contents.at(-1).parts[0].text;
-      if (checkpointText === 'Create a conversation checkpoint.') {
-        res.writeHead(checkpointStatus, { 'Content-Type': 'text/event-stream' });
-        res.end(checkpointBody);
-        return;
-      }
-      const isSummaryCall = String(parsed?.requestId || '').startsWith('ag-codex-compact-');
-      if (isSummaryCall) {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.end(
-          buildGeminiSse(
-            '## 当前目标与用户约束\n已完成前序阶段排查与构建。\n## 已验证事实与完成进度\n已验证 core/flow/compactor.mjs 与 core/flow/proxy.mjs 链路正常。',
-            { finishReason: 'STOP' }
-          )
-        );
-        return;
-      }
-      const ssePayload = buildGeminiSse('已确认收到。', {
-        finishReason: 'STOP',
-        usageMetadata: { promptTokenCount: 430000, candidatesTokenCount: 32 }
-      });
-      const gz = zlib.gzipSync(Buffer.from(ssePayload, 'utf8'));
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Content-Encoding': 'gzip' });
-      res.end(gz);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      nativeCalls.push(raw);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(originalBody);
     });
   });
-
-  const upPort = await listenServer(mockUpstream);
-  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
-  const compactEvents = [];
-  const proxyApi = createFlowProxyServer({
-    getConfig: () => ({
-      upstream: `http://127.0.0.1:${upPort}`,
-      defaultMode: 'default',
-      compactEnabled: true,
-      compactThresholdPct: 80,
-      compactKeepTailTokens: 200
-    }),
-    getActiveMainSessions: () => [cascadeId],
-    resolveCascadeId: (id) => (id === trajectoryId ? cascadeId : id),
-    getContextWindow: (cid) => (cid === cascadeId ? 512000 : 0),
-    sessionStore: store,
-    onEvent: (ev) => {
-      if (ev?.type === 'compact') compactEvents.push(ev);
+  const upPort = await listenServer(upstream);
+  t.after(() => closeServer(upstream));
+  const api = createFlowProxyServer({
+    getConfig: () => ({ upstream: 'http://127.0.0.1:' + upPort, remapEnabled: true, remapTargetModel: 'gemini-other' }),
+    getMagpieConfig: () => magpieCfg,
+    getMagpieBridge: () => bridge,
+    getMagpieApiKey: () => 'test-key',
+    sessionStore: createFlowSessionStore({ storePath: '' }),
+    onMainTurn: (turn) => mainTurns.push(turn),
+    magpieFetchImpl: async (url, { body }) => {
+      magpieCalls.push({ url, body: JSON.parse(body) });
+      if (url.includes('countTokens')) return new Response('unavailable', { status: 400 });
+      const data = { candidates: [{ content: { parts: [{ text: summary }] }, finishReason: 'STOP' }] };
+      return new Response('data: ' + JSON.stringify(data) + '\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
     }
   });
-  const proxyPort = await listenServer(proxyApi.server);
+  const port = await listenServer(api.server);
+  t.after(() => closeServer(api.server));
+  const contents = [
+    { role: 'user', parts: [{ text: 'Detailed history '.repeat(2000) }] },
+    { role: 'model', parts: [{ text: 'Earlier answer' }] },
+    { role: 'user', parts: [{ text: 'Write a continuation summary. Wrap your response in <summary> tags.' }] }
+  ];
+  const request = {
+    labels: { trajectory_id: '99999999-9999-4999-8999-999999999999' },
+    systemInstruction: { parts: [{ text: 'Continue helping with the project.' }] },
+    tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+    contents
+  };
+  const streamPath = '/v1internal:streamGenerateContent?alt=sse';
+  const post = (body, route = streamPath) => httpPost(port, route, body, { authorization: 'Bearer checkpoint-test' });
+  const raw = JSON.stringify({ model: nativeModel, request }, null, 2);
+  assert.deepEqual(await post(raw), { status: 200, body: originalBody });
+  assert.deepEqual(nativeCalls, [raw]);
+  assert.deepEqual(mainTurns, []);
 
-  try {
-    const big = 'Detailed context '.repeat(350);
-    const contents = [
-      { role: 'user', parts: [{ text: 'U0 ' + big }] },
-      { role: 'model', parts: [{ text: 'M0 ' + big }] },
-      { role: 'user', parts: [{ text: 'U1 ' + big }] },
-      { role: 'model', parts: [{ text: 'M1 ' + big }] },
-      { role: 'user', parts: [{ text: 'U2 intermediate question' }] },
-      { role: 'model', parts: [{ text: 'M2 intermediate reply' }] },
-      { role: 'user', parts: [{ text: 'U3 latest question' }] }
-    ];
+  const external = await post({ model: placeholder, request });
+  assert.equal(external.status, 200);
+  assert.equal(extractSseText(external.body).text, summary);
+  assert.ok(magpieCalls.at(-1).url.includes(gatewayModel));
+  assert.deepEqual(magpieCalls.at(-1).body.contents, contents);
+  assert.deepEqual(magpieCalls.at(-1).body.tools, request.tools);
+  assert.deepEqual(mainTurns, []);
+  assert.deepEqual(nativeCalls, [raw]);
 
-    const r1 = await httpPost(
-      proxyPort,
-      '/v1internal:streamGenerateContent?alt=sse',
-      {
-        model: 'gemini-4-hydrogen-medium',
-        request: {
-          labels: { trajectory_id: trajectoryId },
-          contents
-        }
-      },
-      { authorization: 'Bearer test-token' }
-    );
-    assert.equal(r1.status, 200);
+  const counted = await post({ model: placeholder, request }, '/v1internal:countTokens');
+  assert.equal(counted.status, 200);
+  assert.ok(JSON.parse(counted.body).totalTokens > 5000);
 
-    // Wait briefly for background async compaction to complete
-    for (let i = 0; i < 40; i += 1) {
-      if (proxyApi.getCompactionStatus(cascadeId).count >= 1) break;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    const st = proxyApi.getCompactionStatus(cascadeId);
-    assert.equal(st.active, true, 'auto compaction should trigger and persist under resolved cascadeId');
-    assert.equal(st.count, 1);
-    assert.equal(compactEvents.length, 1);
-    const slidingSummaryRequest = captured.find((payload) =>
-      String(payload.requestId || '').startsWith('ag-codex-compact-')
-    );
-    assert.equal(slidingSummaryRequest?.model, 'gemini-4-hydrogen-low');
-
-    // Next turn from IDE should have virtual compaction applied
-    captured.length = 0;
-    const nextContents = [
-      ...contents,
-      { role: 'model', parts: [{ text: '已确认收到。' }] },
-      { role: 'user', parts: [{ text: 'U3 continue' }] }
-    ];
-    const r2 = await httpPost(
-      proxyPort,
-      '/v1internal:streamGenerateContent?alt=sse',
-      {
-        model: 'gemini-4-hydrogen-medium',
-        request: {
-          labels: { trajectory_id: trajectoryId },
-          contents: nextContents
-        }
-      },
-      { authorization: 'Bearer test-token' }
-    );
-    assert.equal(r2.status, 200);
-    assert.equal(captured.length, 1);
-    const outboundContents = captured[0].request.contents;
-    assert.ok(outboundContents.length < nextContents.length, 'virtual compaction should shrink outbound contents');
-    assert.ok(
-      outboundContents[0].parts[0].text.includes('[CODEX_VIRTUAL_COMPACTION_V1]'),
-      'outbound compacted history should carry CODEX_VIRTUAL_COMPACTION_V1 handoff'
-    );
-
-    const count = (model, labels, contents = nextContents) => httpPost(proxyPort, '/v1internal:countTokens', {
-      model, request: { labels, contents }
-    });
-    const sameSession = { trajectory_id: trajectoryId };
-    const nativeCount = await count('gemini-4-hydrogen-medium', sameSession);
-    assert.equal(nativeCount.status, 200);
-    assert.equal(JSON.parse(nativeCount.body).totalTokens, outboundContents.length);
-    assert.deepEqual(captured.at(-1).request.contents, outboundContents);
-
-    for (const labels of [undefined, { trajectory_id: 'other-session' }]) {
-      const unmodified = await count('gemini-4-hydrogen-medium', labels);
-      assert.equal(JSON.parse(unmodified.body).totalTokens, nextContents.length);
-      assert.deepEqual(captured.at(-1).request.contents, nextContents);
-    }
-
-    const magpieModel = 'ag-mp-4f6b490ff8-high';
-    const virtualMagpie = await count(magpieModel, sameSession);
-    const unchangedMagpie = await count(magpieModel, undefined);
-    assert.equal(virtualMagpie.status, 200);
-    assert.equal(unchangedMagpie.status, 200);
-    assert.ok(JSON.parse(virtualMagpie.body).totalTokens < JSON.parse(unchangedMagpie.body).totalTokens);
-
-    store.setSessionMode({ cascadeId, mode: 'full' });
-    const checkpointContents = [
-      ...nextContents,
-      { role: 'user', parts: [{ text: 'Create a conversation checkpoint.' }] }
-    ];
-    const sendCheckpoint = () => httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
-      model: 'gemini-4-hydrogen-medium',
-      request: { labels: sameSession, contents: checkpointContents }
-    });
-    for (const [status, body] of [
-      [500, 'upstream error'],
-      [200, buildGeminiSse(checkpointSummary, { finishReason: 'MAX_TOKENS' })],
-      [200, 'data: {"error":{"message":"stream failed"}}\n\n']
-    ]) {
-      checkpointStatus = status;
-      checkpointBody = body;
-      assert.equal((await sendCheckpoint()).status, status);
-      const failed = proxyApi.getCompactionStatus(cascadeId);
-      assert.equal(failed.virtualActive, true);
-      assert.equal(failed.pendingNativeReset, false);
-      assert.equal(failed.turnsCount, nextContents.length);
-      assert.equal(JSON.parse((await count('gemini-4-hydrogen-medium', sameSession)).body).totalTokens, outboundContents.length);
-    }
-
-    checkpointStatus = 200;
-    checkpointBody = buildGeminiSse(checkpointSummary);
-    const nativeCheckpoint = await sendCheckpoint();
-    assert.equal(nativeCheckpoint.status, 200);
-    assert.equal(nativeCheckpoint.body, checkpointBody);
-    assert.equal(compactEvents.length, 1);
-    const checkpointRequest = captured.at(-1);
-    assert.equal(checkpointRequest.model, 'gemini-4-hydrogen-medium');
-    assert.equal(checkpointRequest.request.systemInstruction, undefined);
-    const upstreamContents = checkpointRequest.request.contents;
-    assert.ok(upstreamContents.length < checkpointContents.length);
-    assert.match(upstreamContents[0].parts[0].text, /CODEX_VIRTUAL_COMPACTION_V1/);
-    assert.equal(upstreamContents.at(-1).parts[0].text, 'Create a conversation checkpoint.');
-    assert.match(upstreamContents.at(-1).parts.at(-1).text, /Codex 精简压缩规范/);
-    assert.equal(proxyApi.getCompactionStatus(cascadeId).pendingNativeReset, true);
-    assert.equal(proxyApi.getCompactionStatus(cascadeId).turnsCount, nextContents.length);
-    assert.equal(JSON.parse((await count('gemini-4-hydrogen-medium', sameSession)).body).totalTokens, outboundContents.length);
-
-    const adopted = [
-      { role: 'user', parts: [{ text: `<CONTEXT_SUMMARY>\n${checkpointSummary}\n</CONTEXT_SUMMARY>` }] },
-      ...nextContents.slice(-2)
-    ];
-    assert.equal(JSON.parse((await count('gemini-4-hydrogen-medium', sameSession, adopted)).body).totalTokens, adopted.length);
-    assert.deepEqual(captured.at(-1).request.contents, adopted);
-    const adoptedStatus = proxyApi.getCompactionStatus(cascadeId);
-    assert.equal(adoptedStatus.virtualActive, false);
-    assert.equal(adoptedStatus.pendingNativeReset, false);
-    assert.equal(adoptedStatus.hasSnapshot, false);
-    assert.equal(adoptedStatus.hijackCount, 1);
-    assert.equal(adoptedStatus.count, 2);
-    assert.equal(JSON.parse((await count('gemini-4-hydrogen-medium', sameSession)).body).totalTokens, nextContents.length);
-
-    store.setSessionMode({ cascadeId, mode: 'default' });
-    const nextTurn = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
-      model: 'gemini-4-hydrogen-medium',
-      request: { labels: sameSession, contents: adopted }
-    }, { authorization: 'Bearer test-token' });
-    assert.equal(nextTurn.status, 200);
-    assert.deepEqual(captured.at(-1).request.contents, adopted);
-    assert.equal(proxyApi.getCompactionStatus(cascadeId).turnsCount, adopted.length);
-  } finally {
-    await closeServer(proxyApi.server);
-    await closeServer(mockUpstream);
-  }
+  const unavailable = await post({ model: 'MODEL_PLACEHOLDER_M1649', request });
+  assert.equal(unavailable.status, 502);
+  assert.deepEqual(nativeCalls, [raw]);
 });
 
 test('detectSubagentRequest ignores built-in <subagents> tool docs on active main sessions, and pipePassThrough hardens timeouts & retries transient socket reset', async () => {

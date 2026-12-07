@@ -70,6 +70,8 @@
     banner: null,
     overview: null,
     analytics: null,
+    analyticsQueryKey: '',
+    analyticsDataVersion: '',
     range: VALID_POP_RANGES.includes(savedPopPrefs.range) ? savedPopPrefs.range : 'month',
     sourceFilter: VALID_POP_SOURCES.includes(savedPopPrefs.sourceFilter) ? savedPopPrefs.sourceFilter : 'all',
     accountFilter: '__current__', // default: active account; user can switch to 'all' or specific email
@@ -639,6 +641,10 @@
   const pendingAnalyticsReqs = new Map();
   const pendingReqTimers = new Set();
 
+  // Chunked CDP replies: large dashboard payloads arrive as (reqId, index, total, chunk).
+  const MAX_ANALYTICS_CHUNKS = 512;
+  const analyticsReceiveChunks = new Map();
+
   window.__ag_on_accounts_response = function (reqId, payload) {
     const entry = pendingAccountsReqs.get(reqId);
     if (entry) {
@@ -652,6 +658,7 @@
   };
 
   window.__ag_on_usage_analytics = function (reqId, payload) {
+    analyticsReceiveChunks.delete(reqId);
     const entry = pendingAnalyticsReqs.get(reqId);
     if (entry) {
       pendingAnalyticsReqs.delete(reqId);
@@ -660,6 +667,53 @@
       ui.analytics = payload;
       if (ui.popoverOpen) renderUsagePopover();
     }
+  };
+
+  window.__ag_on_usage_analytics_chunk = function (reqId, index, total, chunk) {
+    // Late frames for a request that already settled (or never existed) are ignored
+    // silently: nothing is waiting on them, so there is no error to report.
+    if (!pendingAnalyticsReqs.has(reqId)) {
+      analyticsReceiveChunks.delete(reqId);
+      return 'abort';
+    }
+    // Anything else that is not a well-formed data frame settles the waiting promise
+    // with an error instead of leaving it to hang until the 30s watchdog. That
+    // includes a negative index, which the sender only uses as a cleanup frame after
+    // it already gave up on the stream.
+    if (
+      !Number.isInteger(index) ||
+      !Number.isInteger(total) ||
+      index < 0 ||
+      total <= 0 ||
+      total > MAX_ANALYTICS_CHUNKS ||
+      index >= total ||
+      typeof chunk !== 'string'
+    ) {
+      analyticsReceiveChunks.delete(reqId);
+      window.__ag_on_usage_analytics(reqId, { ok: false, error: 'Invalid analytics chunk' });
+      return 'abort';
+    }
+    let slot = analyticsReceiveChunks.get(reqId);
+    if (!slot || slot.total !== total) {
+      slot = { total, received: 0, parts: new Array(total) };
+      analyticsReceiveChunks.set(reqId, slot);
+    }
+    if (slot.parts[index] === undefined) {
+      slot.parts[index] = chunk;
+      slot.received += 1;
+    }
+    if (slot.received < slot.total) return 'ok';
+
+    analyticsReceiveChunks.delete(reqId);
+    let parsed = null;
+    try {
+      parsed = JSON.parse(slot.parts.join(''));
+    } catch {
+      window.__ag_on_usage_analytics(reqId, { ok: false, error: 'Failed to parse analytics chunks' });
+      return 'abort';
+    }
+    window.__ag_on_usage_analytics(reqId, parsed);
+    return 'ok';
   };
 
   function callAccounts(action, params = {}) {
@@ -701,8 +755,9 @@
       const timer = setTimeout(() => {
         pendingReqTimers.delete(timer);
         pendingAnalyticsReqs.delete(reqId);
+        analyticsReceiveChunks.delete(reqId);
         resolve({ ok: false, error: 'Request timed out' });
-      }, 20000);
+      }, 30000);
       pendingReqTimers.add(timer);
       pendingAnalyticsReqs.set(reqId, (res) => {
         clearTimeout(timer);
@@ -715,6 +770,7 @@
         clearTimeout(timer);
         pendingReqTimers.delete(timer);
         pendingAnalyticsReqs.delete(reqId);
+        analyticsReceiveChunks.delete(reqId);
         resolve({ ok: false, error: String(err?.message || err) });
       }
     });
@@ -763,7 +819,7 @@
     refreshTopbarBadge();
   }
 
-  async function refreshAnalytics(force = false, { silent = false } = {}) {
+  async function refreshAnalytics(force = false, { silent = false, skipKnownVersion = false } = {}) {
     const refreshId = ++latestAnalyticsRefresh;
     if (window.__ag_demo_mode?.analytics) {
       ui.loadingAnalytics = false;
@@ -780,17 +836,35 @@
     if (ui.accountFilter === '__current__') {
       lastResolvedCurrentAcct = getActiveAccountEmail();
     }
+    const queryKey = JSON.stringify([ui.range, effectiveAccount, ui.sourceFilter, 365]);
+    const canSendKnown =
+      !force &&
+      !skipKnownVersion &&
+      Boolean(ui.analytics) &&
+      ui.analyticsQueryKey === queryKey &&
+      Boolean(ui.analyticsDataVersion);
     const res = await callAnalytics({
       range: ui.range,
       account: effectiveAccount,
       source: ui.sourceFilter,
       heatmapDays: 365,
-      force
+      force,
+      ...(canSendKnown ? { knownDataVersion: ui.analyticsDataVersion } : {})
     });
     if (refreshId !== latestAnalyticsRefresh) return;
     ui.loadingAnalytics = false;
     if (res && res.ok) {
+      if (res.unchanged === true) {
+        if (ui.analytics && ui.analyticsQueryKey === queryKey) {
+          if (typeof res.dataVersion === 'string' && res.dataVersion) ui.analyticsDataVersion = res.dataVersion;
+          if (ui.banner?.error) ui.banner = null;
+          return;
+        }
+        if (!skipKnownVersion) return refreshAnalytics(force, { silent, skipKnownVersion: true });
+      }
       ui.analytics = res;
+      ui.analyticsQueryKey = queryKey;
+      ui.analyticsDataVersion = typeof res.dataVersion === 'string' ? res.dataVersion : '';
       if (res.summary) cacheTopbarMetrics(res.summary);
       if (ui.banner?.error) ui.banner = null;
     } else if (res && res.error && !silent) {
@@ -1608,6 +1682,20 @@
         '，等待客户端重启生效。</div>'
       : '';
 
+    const mismatch = ov?.lastSwitchMismatch;
+    const locale = getLoc();
+    const quarantinedLabel = locale === 'en' ? 'Credential quarantined' : locale === 'zh-TW' ? '憑據已隔離' : '凭据已隔离';
+    const signInAgain = locale === 'en' ? 'Sign in again' : locale === 'zh-TW' ? '重新登入' : '重新登录';
+    const mismatchLabel = mismatch?.quarantined
+      ? (locale === 'en' ? 'The target credential signed in to a different account. Sign in again to replace the quarantined credential.' :
+        locale === 'zh-TW' ? '目標憑據登入了其他帳號。請重新登入以替換已隔離的憑據。' : '目标凭据登录了其他账号。请重新登录以替换已隔离的凭据。')
+      : (locale === 'en' ? 'The desktop did not confirm the target account. Check the current login before retrying.' :
+        locale === 'zh-TW' ? '桌面端未確認目標帳號。請確認目前的登入帳號後再試。' : '桌面端未确认目标账号。请确认当前登录账号后重试。');
+    const mismatchBanner = mismatch
+      ? '<div class="ag-s-card" role="status" style="padding:10px 14px;font-size:12px;color:var(--ag-s-warn)">' +
+        esc(maskEmail(mismatch.expectedEmail, masked)) + ' · ' + esc(mismatchLabel) + '</div>'
+      : '';
+
     const planOf = (a) => {
       const p = String(a?.planName || '').toLowerCase();
       if (p.includes('ultra')) return 'ultra';
@@ -1711,13 +1799,16 @@
               : emptyQuotaHint;
 
             const syncHint = visibleGroups.length ? fmtQuotaSyncHint(a) : '';
-            const statusLabel = Object.hasOwn(s.accountStatuses, a.accountStatus) ? s.accountStatuses[a.accountStatus] : '';
+            const statusLabel = a.quarantined ? quarantinedLabel :
+              Object.hasOwn(s.accountStatuses, a.accountStatus) ? s.accountStatuses[a.accountStatus] : '';
             const recoveryButtons = [[a.validationUrl, s.verifyAccount], [a.appealUrl, s.appealAccount]]
               .filter(([url]) => Boolean(url))
               .map(([url, label]) => '<button type="button" class="ag-s-hdr-link" data-acc-act="open_url" data-acc-url="' + esc(url) + '"' + (busy ? ' disabled' : '') + '>' + esc(label) + '</button>')
               .join('');
             const verifyHint = a.accountStatus === 'verification_required' && !a.validationUrl ? s.verifyHint : '';
-            const slot1Html = !a.isActive
+            const slot1Html = a.quarantined
+              ? '<button type="button" class="ag-s-hdr-link is-primary" data-acc-act="oauth_add"' + (busy ? ' disabled' : '') + '>' + esc(signInAgain) + '</button>'
+              : !a.isActive
               ? '<button type="button" class="ag-s-hdr-link is-primary" data-acc-act="switch" data-acc-id="' + esc(a.id) + '"' + (busy ? ' disabled' : '') + '>' + esc(s.switchBtn) + '</button>'
               : '<span class="ag-acc-slot-active">' + esc(s.activeBadge) + '</span>';
             const displayEmail = maskEmail(a.email, masked);
@@ -1774,6 +1865,7 @@
     return (
       '<div class="ag-s-sections">' +
       pendingSwitchBanner +
+      mismatchBanner +
       pendingHintHtml +
       '<div>' +
       '<div class="ag-s-section-head"><span class="ag-s-section-title">' + esc(s.tabAccounts) + '</span>' +
@@ -3266,6 +3358,8 @@
     pendingReqTimers.clear();
     pendingAccountsReqs.clear();
     pendingAnalyticsReqs.clear();
+    analyticsReceiveChunks.clear();
+    try { delete window.__ag_on_usage_analytics_chunk; } catch {}
     if (syncTimer) clearTimeout(syncTimer);
     stopPopoverPolling();
     if (liveQuotaTickTimer) {
