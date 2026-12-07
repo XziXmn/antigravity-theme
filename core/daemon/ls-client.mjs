@@ -243,6 +243,23 @@ export function discoverLiveHub(opts = {}) {
   return discoverLiveHubCandidates(opts)[0] || null;
 }
 
+/**
+ * Classify one model row into a quota pool family before bucketing.
+ *
+ * Buckets are keyed by (fraction, resetTime), so an account sitting at a full 100% across every
+ * model reports one identical window for all of them. Without a family component in the key the
+ * Gemini and Claude/GPT rows collapse into a single mixed bucket, and classifyBucketName() then
+ * labels that whole bucket "Claude" because it sees a Claude label inside it. Grouping by family
+ * first keeps each pool separate even when their windows happen to match exactly.
+ */
+function classifySingleModelFamily(label = '', modelId = '') {
+  const joined = `${label} ${modelId}`.toLowerCase();
+  if (/\bgemini\b/.test(joined)) return 'gemini';
+  if (/\bclaude\b/.test(joined) || /\bgpt\b/.test(joined)) return 'claude-gpt';
+  if (/\bdeepseek\b/.test(joined)) return 'deepseek';
+  return 'other';
+}
+
 function classifyBucketName(labels = []) {
   const joined = labels.join(' | ').toLowerCase();
   const hasGemini = /\bgemini\b/.test(joined);
@@ -282,7 +299,8 @@ export function parseUserStatusQuota(rawJson, nowMs = Date.now()) {
     const resetTime = typeof qi.resetTime === 'string' ? qi.resetTime.trim() : '';
     if (!hasFraction && !resetTime) continue;
     const frac = hasFraction ? Math.max(0, Math.min(1, qi.remainingFraction)) : null;
-    const groupKey = `${frac === null ? 'na' : frac.toFixed(4)}|${resetTime}`;
+    const family = classifySingleModelFamily(label, mid);
+    const groupKey = `${family}|${frac === null ? 'na' : frac.toFixed(4)}|${resetTime}`;
     if (!grouped.has(groupKey)) {
       grouped.set(groupKey, { remainingFraction: frac, resetTime, labels: [] });
     }

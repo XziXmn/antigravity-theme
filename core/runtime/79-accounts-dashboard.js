@@ -210,6 +210,8 @@
         fpUnboundShort: 'Auto-isolate on switch',
         fpAppliedTag: 'Applied',
         fpPendingTag: 'On switch',
+        fpMismatchTag: 'Mismatch · Restart',
+        fpMismatchHint: 'Active account fingerprint differs from host storage.json. Click Device -> Apply Now and restart Antigravity to load it.',
         fpEmptyTag: 'Not initialized',
         fpUnboundTag: 'Unbound',
         fpOpsTitle: 'Fingerprint Actions',
@@ -345,6 +347,8 @@
         fpUnboundShort: '切號時自動產生獨立指紋',
         fpAppliedTag: '已生效',
         fpPendingTag: '切號生效',
+        fpMismatchTag: '指紋錯位 · 需套用重啟',
+        fpMismatchHint: '目前活躍帳號與本機 storage.json 指紋不一致，請點「指紋 → 立即套用」並重啟 Antigravity 才會真正載入。',
         fpEmptyTag: '未初始化',
         fpUnboundTag: '未綁定',
         fpOpsTitle: '指紋操作',
@@ -479,6 +483,8 @@
       fpUnboundShort: '切号时自动生成独立指纹',
       fpAppliedTag: '已生效',
       fpPendingTag: '切号生效',
+      fpMismatchTag: '指纹错位 · 需应用重启',
+      fpMismatchHint: '当前活跃账号与本机 storage.json 指纹不一致，请点「指纹 → 立即应用」并重启 Antigravity 才会真正载入。',
       fpEmptyTag: '未初始化',
       fpUnboundTag: '未绑定',
       fpOpsTitle: '指纹操作',
@@ -1716,16 +1722,20 @@
               : '<span class="ag-acc-slot-active">' + esc(s.activeBadge) + '</span>';
             const displayEmail = maskEmail(a.email, masked);
             const fp = a.deviceProfile || null;
+            // An active account whose bound fingerprint never made it onto disk keeps running on the
+            // old identity until the app restarts. Pending-on-switch wording hides that trap, so promote
+            // it to a red mismatch badge and spell the fix out in the tooltip.
+            const isFpMismatch = Boolean(a.isActive && fp && !a.deviceProfileApplied);
             const fpTip = fp
               ? `machineId: ${fp.machineId}\nmacMachineId: ${fp.macMachineId}\ndevDeviceId: ${fp.devDeviceId}\nsqmId: ${fp.sqmId}`
               : s.fpUnboundShort;
             const fpShortId = fp?.devDeviceId ? String(fp.devDeviceId).slice(0, 8) : '';
+            const fpBadgeClass = 'ag-acc-fp-badge' + (a.deviceProfileApplied ? ' is-applied' : isFpMismatch ? ' is-mismatch' : '');
+            const fpBadgeText = a.deviceProfileApplied ? s.fpAppliedTag : isFpMismatch ? s.fpMismatchTag : s.fpPendingTag;
             const fpMetaHtml = fp
-              ? '<div class="ag-acc-fp-meta" title="' + esc(fpTip) + '">' +
+              ? '<div class="ag-acc-fp-meta' + (isFpMismatch ? ' is-mismatch' : '') + '" title="' + esc(isFpMismatch ? s.fpMismatchHint + '\n\n' + fpTip : fpTip) + '">' +
                 '<span class="ag-acc-fp-label">' + esc(s.fpBoundShort) + ' · <code>' + esc(fpShortId) + '</code></span>' +
-                '<span class="ag-acc-fp-badge' + (a.deviceProfileApplied ? ' is-applied' : '') + '">' +
-                esc(a.deviceProfileApplied ? s.fpAppliedTag : s.fpPendingTag) +
-                '</span></div>'
+                '<span class="' + fpBadgeClass + '">' + esc(fpBadgeText) + '</span></div>'
               : '<div class="ag-acc-fp-meta is-unbound" title="' + esc(fpTip) + '">' +
                 '<span class="ag-acc-fp-label">' + esc(s.fpUnboundShort) + '</span></div>';
 
@@ -2180,6 +2190,9 @@
       : '';
 
     const canApply = Boolean(data?.boundProfile && !data?.isApplied);
+    // Mirror the card badge inside the dialog so the warning survives the click that opens it.
+    const modalAcct = (ui.overview?.accounts || []).find((x) => x.id === ui.deviceAccountId) || null;
+    const isModalMismatch = Boolean(modalAcct?.isActive && data?.boundProfile && !data?.isApplied);
 
     modal.innerHTML =
       '<div class="ag-fp-dialog" role="dialog" aria-modal="true">' +
@@ -2213,8 +2226,8 @@
       '<div class="ag-fp-card">' +
       '<div class="ag-fp-card-hdr">' +
       '<span class="ag-fp-card-title">' + esc(s.fpBoundTitle) + '</span>' +
-      '<span class="ag-acc-fp-badge' + (data?.isApplied ? ' is-applied' : '') + '">' +
-      esc(!data?.boundProfile ? s.fpUnboundTag : data.isApplied ? s.fpAppliedTag : s.fpPendingTag) +
+      '<span class="ag-acc-fp-badge' + (data?.isApplied ? ' is-applied' : isModalMismatch ? ' is-mismatch' : '') + '">' +
+      esc(!data?.boundProfile ? s.fpUnboundTag : data.isApplied ? s.fpAppliedTag : isModalMismatch ? s.fpMismatchTag : s.fpPendingTag) +
       '</span>' +
       '</div>' +
       '<div class="ag-fp-card-desc">' + esc(s.fpBoundDesc) + '</div>' +

@@ -646,7 +646,93 @@ test('invokeMagpieWithQueue fails over seamlessly on HTTP 429 & inline SSE error
 
   assert.equal(isQuotaOrFailoverError(429, ''), true);
   assert.equal(isQuotaOrFailoverError(400, 'insufficient_quota'), true);
+  assert.equal(isQuotaOrFailoverError(400, 'The request body did not arrive in time.'), true);
   assert.equal(isQuotaOrFailoverError(400, 'invalid json'), false);
+});
+
+test('DEFAULT_MAGPIE_CONFIG keeps empty executorQueue until user adds entries', () => {
+  assert.deepEqual(DEFAULT_MAGPIE_CONFIG.executorQueue, []);
+  assert.deepEqual(normalizeMagpieConfig({}).executorQueue, []);
+});
+
+test('invokeMagpieWithQueue retries body-timeout HTTP 400 twice before succeeding or failing over', async () => {
+  const timeoutBody = JSON.stringify({
+    error: {
+      message: 'The request body did not arrive in time.',
+      type: 'invalid_request_error',
+      code: 'invalid_request',
+      param: null
+    }
+  });
+  const okChunk = {
+    candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }]
+  };
+
+  // Case 1: succeeds on the 2nd retry (3rd attempt overall)
+  let count1 = 0;
+  const qResOk = await invokeMagpieWithQueue({
+    candidates: [{ model: 'commandcode-plan/deepseek/deepseek-v4.1-flash', effort: 'max' }],
+    baseUrl: 'http://127.0.0.1:3425',
+    apiKey: 'magpie-antigravity',
+    payload: { request: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] } },
+    res: makeMockRes(),
+    isStream: true,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      count1 += 1;
+      if (count1 <= 2) {
+        return new Response(timeoutBody, { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(`data: ${JSON.stringify(okChunk)}\n\ndata: [DONE]\n\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' }
+      });
+    }
+  });
+  assert.equal(qResOk.ok, true);
+  assert.equal(count1, 3, 'should retry twice and succeed on 3rd attempt');
+  assert.equal(qResOk.attempts.length, 3);
+
+  // Case 2: fails all 3 attempts on single-candidate queue -> allExhausted so proxy falls back to native
+  let count2 = 0;
+  const qResExhausted = await invokeMagpieWithQueue({
+    candidates: [{ model: 'commandcode-plan/deepseek/deepseek-v4.1-flash', effort: 'max' }],
+    baseUrl: 'http://127.0.0.1:3425',
+    apiKey: 'magpie-antigravity',
+    payload: { request: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] } },
+    res: makeMockRes(),
+    isStream: true,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      count2 += 1;
+      return new Response(timeoutBody, { status: 400, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  assert.equal(qResExhausted.ok, false);
+  assert.equal(qResExhausted.allExhausted, true, 'exhausting 2 retries must allow native fallback');
+  assert.equal(count2, 3, 'should attempt 1 initial + 2 retries');
+
+  // Case 3: non-transient HTTP 400 must fail immediately without retrying or failing over
+  let count3 = 0;
+  const qResBadReq = await invokeMagpieWithQueue({
+    candidates: [{ model: 'commandcode-plan/deepseek/deepseek-v4.1-flash', effort: 'max' }],
+    baseUrl: 'http://127.0.0.1:3425',
+    apiKey: 'magpie-antigravity',
+    payload: { request: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] } },
+    res: makeMockRes(),
+    isStream: true,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      count3 += 1;
+      return new Response(JSON.stringify({ error: { message: 'invalid json' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+  });
+  assert.equal(qResBadReq.ok, false);
+  assert.notEqual(qResBadReq.allExhausted, true);
+  assert.equal(count3, 1);
 });
 
 test('discoverMagpieGateway & probeMagpieGateway work with customHome & mock fetch', async () => {

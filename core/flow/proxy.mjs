@@ -1937,7 +1937,7 @@ export function createFlowProxyServer({
         // forwarding it untouched would ask Google for a model it has never heard of. Rewrite to
         // the native default executor placeholder instead; keep the client's config untouched.
         const fallbackTargetModel = isMagpieModelId(modelName)
-          ? nativeMeta?.defaultExecutor?.placeholder || nativeMeta?.defaultExecutor?.id || 'MODEL_PLACEHOLDER_M669'
+          ? nativeMeta?.defaultExecutor?.placeholder || nativeMeta?.defaultExecutor?.id || 'gemini-4-hydrogen-medium'
           : '';
         const nativePrep = prepareNativeOutbound(fallbackTargetModel);
         markExecInjection(nativePrep);

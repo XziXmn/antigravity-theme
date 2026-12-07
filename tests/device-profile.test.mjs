@@ -542,3 +542,193 @@ test('79-accounts-dashboard renders device fingerprint badge and modal interacti
     ctx.__ag_accounts_cleanup?.();
   }
 });
+
+test('accounts dashboard highlights active account fingerprint mismatch without marking inactive accounts', async () => {
+  const mkEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      id: '',
+      className: '',
+      classList: {
+        add(...names) {
+          const cur = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
+          for (const n of names) cur.add(n);
+          el.className = Array.from(cur).join(' ');
+        },
+        remove(...names) {
+          const cur = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
+          for (const n of names) cur.delete(n);
+          el.className = Array.from(cur).join(' ');
+        },
+        contains(n) {
+          return String(el.className || '').split(/\s+/).includes(n);
+        }
+      },
+      children: [],
+      parentElement: null,
+      textContent: '',
+      innerHTML: '',
+      style: {},
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') el.id = String(v);
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(ch) {
+        ch.parentElement = el;
+        el.children.push(ch);
+        return ch;
+      },
+      remove() {
+        if (!el.parentElement) return;
+        const idx = el.parentElement.children.indexOf(el);
+        if (idx >= 0) el.parentElement.children.splice(idx, 1);
+        el.parentElement = null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      closest() {
+        return null;
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      }
+    };
+    return el;
+  };
+
+  const body = mkEl('body');
+  const pane = mkEl('div');
+  pane.id = 'ag-accounts-pane';
+  body.appendChild(pane);
+  const byId = (id) => {
+    const walk = (n) => {
+      if (n.id === id) return n;
+      for (const ch of n.children) {
+        const hit = walk(ch);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    return walk(body);
+  };
+
+  const profileBound = generateDeviceProfile();
+  const profileHost = generateDeviceProfile();
+  const profileIdle = generateDeviceProfile();
+
+  const ctx = {
+    window: null,
+    document: {
+      body,
+      hidden: false,
+      addEventListener() {},
+      removeEventListener() {},
+      createElement: mkEl,
+      getElementById: byId,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    __AG_BOOT_PAYLOAD__: { enabled: true, i18nLocale: 'zh-CN' },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    }
+  };
+  ctx.window = ctx;
+  ctx.__agAccountsAction = (raw) => {
+    const req = JSON.parse(raw);
+    if (req.action === 'get_overview') {
+      ctx.__ag_on_accounts_response(req.reqId, {
+        ok: true,
+        activeId: 'acc_active',
+        accounts: [
+          {
+            id: 'acc_active',
+            email: 'active@example.com',
+            isActive: true,
+            deviceProfile: profileBound,
+            hasDeviceProfile: true,
+            deviceProfileApplied: false,
+            lastQuota: null
+          },
+          {
+            id: 'acc_idle',
+            email: 'idle@example.com',
+            isActive: false,
+            deviceProfile: profileIdle,
+            hasDeviceProfile: true,
+            deviceProfileApplied: false,
+            lastQuota: null
+          }
+        ]
+      });
+    } else if (req.action === 'get_device_profiles') {
+      ctx.__ag_on_accounts_response(req.reqId, {
+        ok: true,
+        accountId: req.accountId,
+        email: 'active@example.com',
+        currentStorage: profileHost,
+        boundProfile: profileBound,
+        baseline: profileHost,
+        isApplied: false,
+        history: []
+      });
+    } else {
+      ctx.__ag_on_accounts_response(req.reqId, { ok: true });
+    }
+  };
+
+  const code = fs.readFileSync(path.join(process.cwd(), 'core', 'runtime', '79-accounts-dashboard.js'), 'utf8');
+  vm.runInNewContext(code, ctx);
+  try {
+    ctx.__ag_on_accounts_tab_active(true, { forceMount: true });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.ok(pane.innerHTML.includes('ag-acc-fp-badge is-mismatch'), 'Active mismatch must render red mismatch badge');
+    assert.ok(pane.innerHTML.includes('指纹错位 · 需应用重启'), 'Active mismatch must render restart hint label');
+    assert.ok(pane.innerHTML.includes('切号生效'), 'Inactive account must still render pending-on-switch badge');
+    const mismatchCount = pane.innerHTML.split('ag-acc-fp-badge is-mismatch').length - 1;
+    assert.equal(mismatchCount, 1, 'Inactive account must not receive mismatch badge');
+
+    pane.dispatchEvent({
+      type: 'click',
+      target: {
+        closest: (sel) =>
+          sel === '[data-acc-act]'
+            ? {
+                getAttribute: (k) => (k === 'data-acc-act' ? 'device_fp' : k === 'data-acc-id' ? 'acc_active' : null)
+              }
+            : null
+      }
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const modal = byId('ag-device-modal');
+    assert.ok(modal, '#ag-device-modal must open for active mismatch account');
+    assert.ok(modal.innerHTML.includes('ag-acc-fp-badge is-mismatch'), 'Modal must mirror red mismatch badge for active account');
+    assert.ok(modal.innerHTML.includes('指纹错位 · 需应用重启'), 'Modal must display mismatch badge label');
+  } finally {
+    ctx.__ag_accounts_cleanup?.();
+  }
+});

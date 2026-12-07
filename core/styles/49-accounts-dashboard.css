@@ -2119,6 +2119,18 @@
   border-color: rgba(16, 185, 129, 0.28);
 }
 
+/* Active account still running on the old identity: the bound fingerprint never reached storage.json. */
+.ag-acc-fp-badge.is-mismatch {
+  color: var(--ag-s-danger, #dc2626);
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.34);
+}
+
+.ag-acc-fp-meta.is-mismatch .ag-acc-fp-label,
+.ag-acc-fp-meta.is-mismatch .ag-acc-fp-label code {
+  color: var(--ag-s-danger, #dc2626);
+}
+
 #ag-device-modal {
   --ag-fp-bg: var(--ag-s-card, #ffffff);
   --ag-fp-surface: var(--ag-s-surface, #f7f7f8);

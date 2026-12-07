@@ -93,6 +93,46 @@ test('parseUserStatusQuota aggregates model quota pools without retaining PII', 
   assert.equal(JSON.stringify(parsed).includes('secret@example.com'), false, 'must never retain user PII');
 });
 
+test('parseUserStatusQuota keeps full Gemini and Claude pools separated when sharing resetTime', () => {
+  const nowMs = Date.parse('2026-11-26T00:00:00.000Z');
+  const sharedReset = '2026-11-26T05:00:00.000Z';
+  const raw = {
+    userStatus: {
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          {
+            label: 'Gemini 4 Neon (High)',
+            modelId: 'gemini-4-neon-high',
+            quotaInfo: { remainingFraction: 1, resetTime: sharedReset }
+          },
+          {
+            label: 'Gemini 4 Hydrogen (Medium)',
+            modelId: 'gemini-4-hydrogen-medium',
+            quotaInfo: { remainingFraction: 1, resetTime: sharedReset }
+          },
+          {
+            label: 'Claude Opus 5.5 (High)',
+            modelId: 'claude-opus-5-5-high',
+            quotaInfo: { remainingFraction: 1, resetTime: sharedReset }
+          },
+          {
+            label: 'Claude Sonnet 5.5',
+            modelId: 'claude-sonnet-5-5',
+            quotaInfo: { remainingFraction: 1, resetTime: sharedReset }
+          }
+        ]
+      }
+    }
+  };
+  const parsed = parseUserStatusQuota(raw, nowMs);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.buckets.length, 2, 'must keep Gemini and Claude in separate buckets');
+  assert.equal(parsed.buckets[0].key, 'gemini');
+  assert.equal(parsed.buckets[0].modelCount, 2);
+  assert.equal(parsed.buckets[1].key, 'claude');
+  assert.equal(parsed.buckets[1].modelCount, 2);
+});
+
 test('parseQuotaSummary preserves disabled quota windows and prefers available windows', () => {
   const nowMs = Date.parse('2026-11-26T00:00:00.000Z');
   const disabled = { window: '5h', disabled: true, description: ' Weekly limit reached ', resetTime: '2026-11-25T22:00:00.000Z' };

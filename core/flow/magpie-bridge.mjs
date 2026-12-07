@@ -15,9 +15,23 @@ const MAX_COOLDOWN_MS = 1_800_000;
 const FAILOVER_BODY_RE =
   /quota|rate[_ -]?limit|resource[_ -]?exhausted|insufficient[_ -]?quota|credit|balance|billing|usage[_ -]?limit|limit[_ -]?exceeded|capacity|overloaded|no available|all accounts|cooldown|temporarily unavailable/i;
 
+// Upstream gateways (such as Command Code Plan) sometimes return HTTP 400 when a large
+// request body stalls in transit. Retry those locally before failing over to native.
+const TRANSIENT_REQUEST_BODY_RE =
+  /request body did not arrive in time|body.*timed?\s*out|timed?\s*out.*body|econnreset|socket hang up/i;
+
+export function isTransientRequestError(status, bodyText = '') {
+  const code = Number(status || 0);
+  if (code !== 0 && code !== 400 && code !== 408) return false;
+  return TRANSIENT_REQUEST_BODY_RE.test(String(bodyText || ''));
+}
+
 export function isQuotaOrFailoverError(status, bodyText = '') {
   const code = Number(status || 0);
   if (code === 0 || code === 402 || code === 429 || code === 502 || code === 503 || code === 504 || code === 529) {
+    return true;
+  }
+  if (isTransientRequestError(code, bodyText)) {
     return true;
   }
   if (code === 400 || code === 403 || code === 500) {
@@ -343,6 +357,7 @@ export async function invokeMagpieModel({
     return {
       ok: false,
       retryable: isQuotaOrFailoverError(resp.status, errText),
+      transientRetryable: isTransientRequestError(resp.status, errText),
       status: resp.status,
       reason: errMsg || `HTTP ${resp.status}`,
       retryAfterMs: parseRetryAfterMs(resp.headers),
@@ -374,6 +389,7 @@ export async function invokeMagpieModel({
       return {
         ok: false,
         retryable: isQuotaOrFailoverError(inlineErr.code || resp.status, inlineErr.raw),
+        transientRetryable: isTransientRequestError(inlineErr.code || resp.status, inlineErr.raw),
         status: inlineErr.code || resp.status,
         reason: inlineErr.message,
         retryAfterMs: parseRetryAfterMs(resp.headers),
@@ -538,6 +554,8 @@ export async function invokeMagpieWithQueue({
   fetchImpl = globalThis.fetch,
   cooldownMap = null,
   cooldownMs = 120_000,
+  transientRetries = 2,
+  retryDelayMs = 400,
   nowFn = Date.now,
   onUsage = null,
   onSchemaStats = null,
@@ -570,35 +588,51 @@ export async function invokeMagpieWithQueue({
   let lastError = '';
   let lastStatus = 502;
 
+  const maxSameModelRetries = Math.max(0, Math.min(5, Math.floor(Number(transientRetries) || 0)));
+  const baseRetryDelay = Math.max(0, Math.floor(Number(retryDelayMs) || 0));
+
   for (let i = 0; i < active.length; i++) {
     const candidate = active[i];
     const nextCandidate = active[i + 1] || null;
-    const result = await invokeMagpieModel({
-      baseUrl,
-      apiKey,
-      model: candidate.model,
-      effort: candidate.effort || '',
-      payload,
-      res,
-      isStream,
-      signal,
-      fetchImpl,
-      onUsage,
-      onSchemaStats
-    });
+    let result = null;
 
-    attempts.push({
-      model: candidate.model,
-      effort: candidate.effort || '',
-      ok: result.ok,
-      status: result.status,
-      reason: result.reason || ''
-    });
+    for (let retryIdx = 0; retryIdx <= maxSameModelRetries; retryIdx++) {
+      if (retryIdx > 0 && baseRetryDelay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, baseRetryDelay * retryIdx));
+      }
+      if (signal?.aborted) break;
 
-    if (result.ok) {
-      return { ok: true, usedCandidate: candidate, attempts, status: 200 };
+      result = await invokeMagpieModel({
+        baseUrl,
+        apiKey,
+        model: candidate.model,
+        effort: candidate.effort || '',
+        payload,
+        res,
+        isStream,
+        signal,
+        fetchImpl,
+        onUsage,
+        onSchemaStats
+      });
+
+      attempts.push({
+        model: candidate.model,
+        effort: candidate.effort || '',
+        ok: result.ok,
+        status: result.status,
+        reason: result.reason || ''
+      });
+
+      if (result.ok) {
+        return { ok: true, usedCandidate: candidate, attempts, status: 200 };
+      }
+      if (result.committed || !result.transientRetryable || signal?.aborted) {
+        break;
+      }
     }
 
+    if (!result) break;
     lastError = result.reason || `HTTP ${result.status || 502}`;
     lastStatus = result.status || 502;
 
