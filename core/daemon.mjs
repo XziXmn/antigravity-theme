@@ -50,6 +50,9 @@ const flowAsarMod = await loadOptionalModule('flow/asar-patch.mjs');
 const flowPurifyMod = await loadOptionalModule('flow/purify.mjs');
 const flowMagpieMod = await loadOptionalModule('flow/magpie-client.mjs');
 const flowMagpieBridgeMod = await loadOptionalModule('flow/magpie-bridge.mjs');
+const flowPresetsMod = await loadOptionalModule('flow/presets-loader.mjs');
+const quotaAutoResumeMod = await loadOptionalModule('daemon/quota-auto-resume.mjs');
+const taskWatchdogMod = await loadOptionalModule('daemon/task-watchdog.mjs');
 
 const parseProto = protoMod?.parseProto || null;
 const parseGenMetadataRow = protoMod?.parseGenMetadataRow || null;
@@ -95,10 +98,85 @@ const bundleCtrl = createBundleController({
   cliOpts
 });
 
+/**
+ * 会话级上下文窗口覆写表。
+ *
+ * 宿主只在 `cascadeConfig` 里读窗口上限，而同一个进程里可能同时开着十几个会话，
+ * 每个会话想要的窗口档位并不一致（一个是长文精读，一个是随手问答）。所以这里把
+ * 覆写挂在 cascadeId 上，只保留最近的 256 个，旧的自动出栈，别让一张表无限长。
+ */
+const MAX_SESSION_CONTEXT_LIMITS = 256;
+const sessionContextLimits = new Map();
+
+function normalizeSessionLimitValue(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function setSessionContextLimit(cid, value) {
+  const key = String(cid || '').trim().slice(0, 128);
+  if (!key) return 0;
+  const n = normalizeSessionLimitValue(value);
+  if (sessionContextLimits.has(key)) sessionContextLimits.delete(key);
+  if (n > 0) sessionContextLimits.set(key, n);
+  while (sessionContextLimits.size > MAX_SESSION_CONTEXT_LIMITS) {
+    const oldest = sessionContextLimits.keys().next();
+    if (oldest.done) break;
+    sessionContextLimits.delete(oldest.value);
+  }
+  return n;
+}
+
+function getSessionContextLimit(cid) {
+  const key = String(cid || '').trim();
+  if (!key) return 0;
+  return sessionContextLimits.get(key) || 0;
+}
+
+function syncSessionContextLimits(mapObj) {
+  if (!mapObj || typeof mapObj !== 'object') return 0;
+  sessionContextLimits.clear();
+  let count = 0;
+  for (const [k, v] of Object.entries(mapObj)) {
+    if (setSessionContextLimit(k, v) > 0) count++;
+  }
+  return count;
+}
+
+// 目录签名只用来判断缓存要不要作废：模型数、注入变体数、手填覆写数任何一项变了就重算。
+function getMagpieCatalogSignature() {
+  try {
+    const st = magpieBridge && typeof magpieBridge.getStatus === 'function' ? magpieBridge.getStatus() : null;
+    const cfg = bundleCtrl.getState().activeConfig?.magpie || {};
+    const overrideCount = Object.keys(cfg.modelContextOverrides || {}).length;
+    return `${st?.modelCount || 0}:${st?.injectedVariantCount || 0}:${overrideCount}`;
+  } catch {
+    return '';
+  }
+}
+
+function lookupMagpieWindowForMetrics(modelName) {
+  try {
+    if (!flowMagpieMod || typeof flowMagpieMod.lookupMagpieModelContextWindow !== 'function') return 0;
+    return (
+      flowMagpieMod.lookupMagpieModelContextWindow(modelName, {
+        catalogIndex: magpieBridge && typeof magpieBridge.getCatalogIndex === 'function' ? magpieBridge.getCatalogIndex() : null,
+        cachedModels: (magpieBridge && typeof magpieBridge.getCachedModels === 'function' && magpieBridge.getCachedModels()) || [],
+        magpieCfg: bundleCtrl.getState().activeConfig?.magpie || null
+      }) || 0
+    );
+  } catch {
+    return 0;
+  }
+}
+
 const metricsReader = sqliteMetricsMod
   ? sqliteMetricsMod.createMetricsReader({
       getDatabaseSync: () => DatabaseSync,
-      getConfig: () => bundleCtrl.getState().activeConfig
+      getConfig: () => bundleCtrl.getState().activeConfig,
+      getSessionContextLimit: (cid) => getSessionContextLimit(cid),
+      getMagpieContextWindow: (modelName) => lookupMagpieWindowForMetrics(modelName),
+      getMagpieCatalogSig: () => getMagpieCatalogSignature()
     })
   : { parseConversationMetrics: () => null };
 
@@ -323,7 +401,48 @@ function resetCrossAccountRuntimeState() {
   try {
     magpieBridge?.resetNativeState?.();
   } catch {}
+  // A different account has a different quota pool, so every pending resume would be aimed at the
+  // wrong window.
+  try {
+    quotaAutoResumeCtrl?.resetForAccountChange?.();
+  } catch {}
+  // A new account also invalidates every queued wake-up: the old session may not even be reachable.
+  try {
+    taskWatchdogCtrl?.resetForAccountChange?.();
+  } catch {}
 }
+
+/**
+ * Quota auto-resume controller.
+ *
+ * It is built before the CDP manager because the manager needs to hold a reference to it, while the
+ * controller needs a way to type into a page that only the manager can reach. That cycle is broken
+ * with one late-bound function pointer: until the manager is constructed, any resume attempt answers
+ * `bridge_not_ready` instead of throwing.
+ */
+let sendResumeToSessionFn = async () => ({ ok: false, reason: 'bridge_not_ready' });
+const quotaAutoResumeCtrl =
+  quotaAutoResumeMod && typeof quotaAutoResumeMod.createQuotaAutoResumeController === 'function'
+    ? quotaAutoResumeMod.createQuotaAutoResumeController({
+        getConfig: () => bundleCtrl.getState().activeConfig,
+        getDatabaseSync: () => DatabaseSync,
+        lsClient,
+        sendResumeToSession: (cid, text) => sendResumeToSessionFn(cid, text),
+        log: (m) => console.log(m)
+      })
+    : null;
+
+const taskWatchdogCtrl =
+  taskWatchdogMod && typeof taskWatchdogMod.createTaskWatchdogController === 'function'
+    ? taskWatchdogMod.createTaskWatchdogController({
+        getConfig: () => bundleCtrl.getState().activeConfig,
+        getDatabaseSync: () => DatabaseSync,
+        sendResumeToSession: (cid, text) => sendResumeToSessionFn(cid, text),
+        brainDir: path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
+        log: (m) => console.log(m)
+      })
+    : null;
+
 const autoTitleUpdater =
   titleUpdaterMod && lsClient && !cliOpts.runOnce
     ? titleUpdaterMod.createAutoTitleUpdater({
@@ -376,6 +495,25 @@ flowProxyCtrl =
               })
             : id,
         sessionStore: flowSessionStore,
+        // 单写者租约文件：flow-proxy 与 PreInvocation hook 只能有一个写系统提示，
+        // 两边握手就靠这个文件里的 `__lease` 条目。
+        hookStatePath: path.join(USER_DIR, '.hook-prompt-state.json'),
+        // 上下文上限的四档现状：全局档位、当前生效值、以及每个会话的单独覆盖。
+        // 诊断台拿它跟窗口标签对账，避免 UI 显示的档位和后端实际盖章不一致。
+        getContextLimitSnapshot: () => {
+          try {
+            const active = bundleCtrl.getState().activeConfig || {};
+            return {
+              // manualContextLimit 是 paths.mjs 已经派生的数值档位（auto 时为 0），
+              // 直接取它就不会在 auto 档上算出 NaN。
+              globalLimit: Number(active.manualContextLimit || 0),
+              contextLimit: active.contextLimit ?? 'auto',
+              sessionOverrides: Object.fromEntries(sessionContextLimits)
+            };
+          } catch {
+            return null;
+          }
+        },
         onEvent: (ev) => {
           // A queue downgrade that actually served the turn becomes the persisted executor choice,
           // so the next turn asks for that model outright instead of having its label rewritten
@@ -534,14 +672,43 @@ const flowController =
             asar: { ...asar, liveLsRedirected: Boolean(liveLs?.redirected), needsRestart: Boolean(liveLs?.stale) }
           };
         },
-        setSessionMode: ({ cascadeId = '', paneKey = 'main', mode, seatOverride } = {}) => {
-          return flowSessionStore.setSessionMode({ cascadeId, paneKey, mode, seatOverride });
+        setSessionMode: ({ cascadeId = '', paneKey = 'main', mode, seatOverride, personaEnabled } = {}) => {
+          return flowSessionStore.setSessionMode({ cascadeId, paneKey, mode, seatOverride, personaEnabled });
         },
         claimDraft: ({ cascadeId = '', paneKey = 'main' } = {}) => {
           return flowSessionStore.claimDraftIfNeeded(cascadeId, paneKey);
         },
-        scanHotWords: (text) => {
-          return flowPurifyMod ? flowPurifyMod.assertSeatSafe(text) : { ok: true, hot: [] };
+        scanHotWords: (text, modelFamily = '') => {
+          if (!flowPurifyMod) {
+            return { ok: true, hot: [], hits: [], level: 'ok', family: modelFamily || 'gemini-strong' };
+          }
+          // 四级分级只有新接口给得出；旧版 purify 退回二值判定，界面照样能用。
+          if (typeof flowPurifyMod.scanHotWordsForFamily === 'function') {
+            return flowPurifyMod.scanHotWordsForFamily(text, modelFamily);
+          }
+          const legacy = flowPurifyMod.assertSeatSafe(text);
+          return {
+            ok: Boolean(legacy?.ok),
+            hot: Array.isArray(legacy?.hot) ? legacy.hot : [],
+            hits: [],
+            level: legacy?.ok ? 'ok' : 'block',
+            family: modelFamily || 'gemini-strong'
+          };
+        },
+        listPresets: (filter = {}) => {
+          return flowPresetsMod?.listPresets
+            ? flowPresetsMod.listPresets(filter)
+            : { ok: false, items: [], total: 0, error: 'presets_unavailable' };
+        },
+        readPreset: (id = '') => {
+          return flowPresetsMod?.readPresetById
+            ? flowPresetsMod.readPresetById(id)
+            : { ok: false, error: 'presets_unavailable' };
+        },
+        getDoctor: () => {
+          return flowProxyCtrl && typeof flowProxyCtrl.getDoctor === 'function'
+            ? flowProxyCtrl.getDoctor()
+            : null;
         },
         applyAsarPatch: ({ allowDarwin = false } = {}) => {
           if (!flowAsarMod) return { ok: false, error: 'asar-patch module unavailable' };
@@ -754,6 +921,48 @@ function scheduleNextSync(overrideDelayMs = null) {
   }, delay);
 }
 
+/**
+ * 渲染进程与 daemon 之间的上下文窗口控制通道。
+ *
+ * 渲染进程不知道宿主那边到底读到了什么上限，daemon 也不知道用户当前点的是哪一档，
+ * 所以四档按钮一旦被点下、或设置页改了全局值，都走这个函数把两边对齐。
+ * 返回的对象会原封不动地回传给 `window.__ag_on_ctx_limit_response`。
+ */
+async function handleContextLimitAction(req) {
+  const action = String(req?.action || 'get-state').trim();
+
+  if (action === 'get-state') {
+    return {
+      ok: true,
+      globalLimit: Number(bundleCtrl.getState().activeConfig?.manualContextLimit || 0),
+      contextLimit: bundleCtrl.getState().activeConfig?.contextLimit ?? 'auto',
+      sessions: Object.fromEntries(sessionContextLimits)
+    };
+  }
+
+  if (action === 'set-session') {
+    const cid = String(req?.cascadeId || '').trim().slice(0, 128);
+    if (!cid) return { ok: false, error: 'invalid_cascade_id' };
+    const limit = setSessionContextLimit(cid, req?.limit);
+    return { ok: true, cascadeId: cid, limit };
+  }
+
+  if (action === 'sync-sessions') {
+    const count = syncSessionContextLimits(req?.sessions);
+    return { ok: true, count };
+  }
+
+  if (action === 'set-global') {
+    const limit = normalizeSessionLimitValue(req?.limit);
+    const upd = bundleCtrl.updateUserConfig({ contextLimit: limit > 0 ? limit : 'auto' });
+    // 会话覆写是相对全局档位的偏移量，全局一变就必须清掉，否则旧会话会拖着旧上限不放。
+    sessionContextLimits.clear();
+    return { ok: Boolean(upd?.ok), limit, error: upd?.ok ? '' : upd?.error || 'config_write_failed' };
+  }
+
+  return { ok: false, error: `unknown_action:${action}` };
+}
+
 const cdpManager = createCdpManager({
   bundleCtrl,
   metricsReader,
@@ -767,6 +976,11 @@ const cdpManager = createCdpManager({
   runOnce: cliOpts.runOnce,
   safeMode: cliOpts.safeMode,
   getPidLock: () => activePidLock,
+  quotaAutoResumeCtrl,
+  taskWatchdogCtrl,
+  onContextLimitAction: handleContextLimitAction,
+  getSessionContextLimit: (cid) => getSessionContextLimit(cid),
+  getMagpieCatalogSig: () => getMagpieCatalogSignature(),
   onSuperseded: () => {
     stopSyncLoop();
     process.exit(0);
@@ -775,6 +989,12 @@ const cdpManager = createCdpManager({
     if (syncTimer) scheduleNextSync(delayMs);
   }
 });
+
+// `sendResumeToSession` lives on the CDP manager, but the controller is built before it so the
+// manager can hold a reference. This late binding closes that loop without a circular import.
+if (typeof cdpManager.sendResumeToSession === 'function') {
+  sendResumeToSessionFn = cdpManager.sendResumeToSession;
+}
 
 export {
   parseProto,

@@ -46,6 +46,7 @@
         lastSteps: 0,
         lastGens: 0,
         lastStreamLen: 0,
+        slashCompacting: false,
         rowMode: '',
         layoutSig: '',
         ro: null,
@@ -640,6 +641,33 @@
           requestQuotaStatus(true);
           return;
         }
+        const ctxBtn = e.target && e.target.closest ? e.target.closest('[data-ag-ctx-limit]') : null;
+        if (ctxBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const ownerKey = window.__ag_tt_owner_pane || 'main';
+          const ownerPane = getPaneByKey(ownerKey);
+          const cid = String((ownerPane && ownerPane.cid) || (ownerKey === 'main' ? extractCascadeId() : '') || '').trim();
+          const val = Number(ctxBtn.getAttribute('data-ag-ctx-limit')) || 0;
+          if (cid && window.__ag_ctx_limit && typeof window.__ag_ctx_limit.setSessionLimit === 'function') {
+            try {
+              window.__ag_ctx_limit.setSessionLimit(cid, val);
+            } catch {}
+          }
+          const group = ctxBtn.parentNode;
+          if (group && group.querySelectorAll) {
+            const siblings = group.querySelectorAll('[data-ag-ctx-limit]');
+            for (let i = 0; i < siblings.length; i++) {
+              siblings[i].setAttribute('aria-pressed', siblings[i] === ctxBtn ? 'true' : 'false');
+            }
+          }
+          if (cid && typeof window.__agRequestMetrics === 'function') {
+            try {
+              window.__agRequestMetrics(cid);
+            } catch {}
+          }
+          return;
+        }
         const btn = e.target && e.target.closest ? e.target.closest('.ag-tt-btn-toggle') : null;
         if (!btn) return;
         e.preventDefault();
@@ -1152,21 +1180,95 @@
 
   const nativeCompactFxByCid = new Map();
   const COMPACT_SUCCESS_MS = 4500;
+  // A `/compact` slash run is observable the moment Enter lands, roughly a second before the host
+  // writes any checkpoint row. Hold an optimistic window so the rim lights instantly, and drop it
+  // again if the send never turned into real work (menu pick, cancelled prompt, failed send).
+  const slashCompactPendingByCid = new Map();
+  const SLASH_COMPACT_MAX_MS = 180000;
+  const SLASH_COMPACT_IDLE_GRACE_MS = 6000;
+  const SLASH_COMPACT_RE = /^\/compact(?:\s|$)/i;
 
-  function collectNativeCompactFx(cid, metrics, now) {
-    if (!cid || !metrics?.stats) return null;
-    const { compactingNow, pendingKind, lastCheckpointIdx = -1, compactSummaryKb } = metrics.stats;
-    const running = Boolean(compactingNow || pendingKind === 'compact');
-    const previous = nativeCompactFxByCid.get(cid);
-    let phase = previous?.phase || '';
-    let expiresAt = previous?.expiresAt || 0;
+  function readComposerPlainText(inputBox) {
+    if (!inputBox || !inputBox.querySelector) return '';
+    try {
+      const editor = inputBox.querySelector('[data-lexical-editor="true"], [contenteditable="true"], textarea');
+      if (!editor) return '';
+      if (typeof editor.value === 'string') return editor.value;
+      return editor.innerText || editor.textContent || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function armSlashCompactIfMatched(inputBox, now) {
+    const text = readComposerPlainText(inputBox).trim();
+    if (!text || !SLASH_COMPACT_RE.test(text)) return false;
+    const pane = discoverConversationPanes().find((p) => p.inputBox === inputBox);
+    const cid = pane && pane.cid ? String(pane.cid) : '';
+    if (!cid) return false;
+    const metrics = metricsByCid[cid];
+    slashCompactPendingByCid.delete(cid);
+    slashCompactPendingByCid.set(cid, {
+      startedAt: now,
+      expiresAt: now + SLASH_COMPACT_MAX_MS,
+      baselineCheckpointIdx:
+        metrics && metrics.stats && typeof metrics.stats.lastCheckpointIdx === 'number'
+          ? metrics.stats.lastCheckpointIdx
+          : -1
+    });
+    if (slashCompactPendingByCid.size > 16) {
+      slashCompactPendingByCid.delete(slashCompactPendingByCid.keys().next().value);
+    }
+    applyPendingWaitVisuals();
+    return true;
+  }
+
+  const _onCompactSlashKeydown = (e) => {
+    if (disposed || !ENABLED || !MODULES.metrics) return;
+    if (!e || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const box = t.closest('[id="' + SELECTORS.inputBoxId + '"]');
+    if (!box) return;
+    armSlashCompactIfMatched(box, Date.now());
+  };
+  const _onCompactSlashSendClick = (e) => {
+    if (disposed || !ENABLED || !MODULES.metrics) return;
+    const t = e && e.target;
+    if (!t || !t.closest) return;
+    const btn = t.closest('button[data-testid="send-button"], .agy-send-button');
+    if (!btn) return;
+    const box = btn.closest && btn.closest('[id="' + SELECTORS.inputBoxId + '"]');
+    if (!box) return;
+    armSlashCompactIfMatched(box, Date.now());
+  };
+
+  function collectNativeCompactFx(cid, metrics, now, extra = {}) {
+    const stats = metrics && metrics.stats ? metrics.stats : null;
+    const prev = cid ? nativeCompactFxByCid.get(cid) : null;
+    const extraRunning = Boolean(extra && (extra.liveCompacting || extra.slashCompacting));
+    if (!cid || (!stats && !extraRunning)) return null;
+    const {
+      compactingNow = false,
+      pendingKind = 'idle',
+      compactSummaryKb = 0
+    } = stats || {};
+    const lastCheckpointIdx =
+      stats && typeof stats.lastCheckpointIdx === 'number'
+        ? stats.lastCheckpointIdx
+        : prev && typeof prev.lastCheckpointIdx === 'number'
+        ? prev.lastCheckpointIdx
+        : -1;
+    const running = Boolean(compactingNow || pendingKind === 'compact' || extraRunning);
+    let phase = prev ? prev.phase : '';
+    let expiresAt = prev ? prev.expiresAt : 0;
     if (running) {
       phase = 'running';
       expiresAt = 0;
-    } else if (previous && lastCheckpointIdx > previous.lastCheckpointIdx) {
+    } else if (prev && lastCheckpointIdx > prev.lastCheckpointIdx) {
       phase = 'success';
       expiresAt = now + COMPACT_SUCCESS_MS;
-    } else if (phase === 'running' || expiresAt <= now || lastCheckpointIdx < previous.lastCheckpointIdx) {
+    } else if (phase === 'running' || expiresAt <= now || lastCheckpointIdx < prev.lastCheckpointIdx) {
       phase = '';
       expiresAt = 0;
     }
@@ -1194,11 +1296,12 @@
     );
   }
 
-  function syncNativeCompactFxForPane(pane, pill, fx) {
+  function syncNativeCompactFxForPane(pane, pill, fx, auroraEnabled = true) {
     const card = resolveComposerCardEl(pane.inputBox);
     if (card) {
-      if (fx) {
-        let rim = card.querySelector(':scope > .ag-composer-compact-rim');
+      const wantFx = Boolean(auroraEnabled && fx);
+      let rim = card.querySelector(':scope > .ag-composer-compact-rim');
+      if (wantFx) {
         if (!rim) {
           rim = document.createElement('div');
           rim.className = 'ag-composer-compact-rim';
@@ -1212,6 +1315,9 @@
         if (card.hasAttribute('data-ag-compact-fx')) {
           card.removeAttribute('data-ag-compact-fx');
         }
+        // Leaving the rim in the tree keeps a 2.4s conic gradient animation compositing forever on an
+        // invisible layer, so a finished or disabled effect drops the node rather than parking it.
+        if (rim && rim.parentNode) rim.parentNode.removeChild(rim);
       }
     }
 
@@ -1275,6 +1381,7 @@
       ps.lastSteps = 0;
       ps.lastGens = 0;
       ps.lastStreamLen = 0;
+      ps.slashCompacting = false;
     }
 
     const isUnconnNow = Boolean(
@@ -1324,13 +1431,42 @@
     }
 
     const waitSec = ps.waitStartMs ? Math.max(0, Math.floor((now - ps.waitStartMs) / 1000)) : 0;
+    // A `/compact` is armed on Enter/click and disarmed the moment the run proves itself (a newer
+    // finished checkpoint), hard-fails, times out, or never leaves the idle grace window at all.
+    ps.slashCompacting = false;
+    const slashPending = curCid ? slashCompactPendingByCid.get(curCid) : null;
+    if (slashPending) {
+      const lastCpIdx =
+        m && m.stats && typeof m.stats.lastCheckpointIdx === 'number' ? m.stats.lastCheckpointIdx : -1;
+      const hardError = Boolean(st && st.lastErrorMsg);
+      const idleTooLong = !activeProbe && now - slashPending.startedAt >= SLASH_COMPACT_IDLE_GRACE_MS;
+      if (
+        lastCpIdx > slashPending.baselineCheckpointIdx ||
+        now >= slashPending.expiresAt ||
+        hardError ||
+        idleTooLong
+      ) {
+        slashCompactPendingByCid.delete(curCid);
+      } else {
+        ps.slashCompacting = true;
+      }
+    }
     let flowRecovery = curCid && flowRecoveryByCid[curCid] ? flowRecoveryByCid[curCid] : null;
     if (flowRecovery && flowRecovery.expiresAt && flowRecovery.expiresAt <= now) {
       clearFlowRecoveryForCid(curCid);
       flowRecovery = null;
     }
-    const compactFx = collectNativeCompactFx(curCid, m, now);
+    const compactFx = collectNativeCompactFx(curCid, m, now, {
+      liveCompacting: Boolean(live && live.matched && live.liveCompacting),
+      slashCompacting: Boolean(ps.slashCompacting)
+    });
     const isCompactFxRunning = compactFx?.phase === 'running';
+    const auroraEnabled =
+      window.__ag_compact_aurora_fx !== undefined
+        ? Boolean(window.__ag_compact_aurora_fx)
+        : typeof COMPACT_AURORA_FX === 'undefined'
+        ? true
+        : Boolean(COMPACT_AURORA_FX);
 
     const snap = computeStatusSnapshot({
       now,
@@ -1426,7 +1562,7 @@
       }
     }
 
-    syncNativeCompactFxForPane(pane, pill, compactFx);
+    syncNativeCompactFxForPane(pane, pill, compactFx, auroraEnabled);
 
     const tt = document.getElementById('ag-live-metrics-tooltip');
     if (tt && (window.__ag_tt_owner_pane || 'main') === paneKey) {
@@ -1450,6 +1586,121 @@
   }
 
   window.__ag_refresh_wait_ui = applyPendingWaitVisuals;
+
+  // ---------------------------------------------------------------------------
+  // Quota auto-resume injection hook.
+  // The daemon cannot type into a React/Lexical composer from outside the page, so it calls this
+  // hook over CDP. Every guard here is deliberately conservative: a busy pane, a non-empty draft or
+  // a disabled send button all abort instead of clobbering whatever the user was doing.
+  // ---------------------------------------------------------------------------
+  const AUTO_RESUME_BUSY_SEL =
+    '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
+  const AUTO_RESUME_EDITOR_SEL = '[data-lexical-editor="true"], [contenteditable="true"], textarea';
+  const AUTO_RESUME_SEND_SEL = 'button[data-testid="send-button"]:not([disabled]), .agy-send-button:not([disabled])';
+
+  function findPaneByCid(cid) {
+    if (!cid) return null;
+    const panes = discoverConversationPanes();
+    for (let i = 0; i < panes.length; i++) {
+      if (panes[i] && String(panes[i].cid || '') === String(cid)) return panes[i];
+    }
+    return null;
+  }
+
+  function nextFrame() {
+    return new Promise((resolve) => setTimeout(resolve, 32));
+  }
+
+  function insertTextIntoEditor(editor, text) {
+    if (!editor) return false;
+    try {
+      editor.focus();
+    } catch (e) {}
+    if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
+      try {
+        const proto = Object.getPrototypeOf(editor);
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(editor, text);
+        else editor.value = text;
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    try {
+      const ok = editor.dispatchEvent(
+        new InputEvent('beforeinput', {
+          inputType: 'insertText',
+          data: text,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      return ok !== false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function pasteTextIntoEditor(editor, text) {
+    if (!editor || typeof DataTransfer !== 'function' || typeof ClipboardEvent !== 'function') return false;
+    try {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      editor.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  window.__ag_auto_resume_send = async function (cid, text) {
+    const body = String(text || '');
+    if (!cid || !body) return { ok: false, reason: 'invalid_args' };
+    const pane = findPaneByCid(cid);
+    if (!pane || !pane.inputBox) return { ok: false, reason: 'pane_not_visible' };
+    const box = pane.inputBox;
+
+    const container = pane.container;
+    const compactRunning =
+      Boolean(box.querySelector('[data-ag-compact-fx="running"]')) ||
+      Boolean(container && container.querySelector && container.querySelector('[data-ag-compact-fx="running"]'));
+    if (box.querySelector(AUTO_RESUME_BUSY_SEL) || compactRunning) {
+      return { ok: false, reason: 'pane_busy' };
+    }
+
+    const editor = box.querySelector(AUTO_RESUME_EDITOR_SEL);
+    if (!editor) return { ok: false, reason: 'editor_not_found' };
+    // A draft in the box belongs to the user. Never overwrite it, even to resume a stalled turn.
+    if (readComposerPlainText(box).trim().length > 0) return { ok: false, reason: 'editor_not_empty' };
+
+    insertTextIntoEditor(editor, body);
+    await nextFrame();
+    if (readComposerPlainText(box).trim().length === 0) {
+      pasteTextIntoEditor(editor, body);
+      await nextFrame();
+    }
+    if (readComposerPlainText(box).trim().length === 0) return { ok: false, reason: 'insert_failed' };
+
+    const sendBtn = box.querySelector(AUTO_RESUME_SEND_SEL);
+    if (sendBtn) {
+      try {
+        sendBtn.click();
+        return { ok: true, via: 'button' };
+      } catch (e) {}
+    }
+    try {
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })
+      );
+      return { ok: true, via: 'enter' };
+    } catch (e) {
+      return { ok: false, reason: 'insert_failed' };
+    }
+  };
 
   function extractToolbarStepMeta(tb) {
     try {
@@ -2142,6 +2393,8 @@
   document.addEventListener('click', _onDocClick, true);
   document.addEventListener('mouseover', _onTurnMouseOver, true);
   document.addEventListener('mouseout', _onTurnMouseOut, true);
+  document.addEventListener('keydown', _onCompactSlashKeydown, true);
+  document.addEventListener('click', _onCompactSlashSendClick, true);
   window.addEventListener('scroll', _onTurnScroll, true);
 
   if (MODULES.metrics) {
@@ -2178,6 +2431,7 @@
     if (window.__ag_refresh_wait_ui === applyPendingWaitVisuals) {
       window.__ag_refresh_wait_ui = null;
     }
+    window.__ag_auto_resume_send = null;
     if (window.__ag_render_metrics === renderMetricsHandler) {
       window.__ag_render_metrics = null;
     }
@@ -2202,14 +2456,16 @@
     document.removeEventListener('click', _onDocClick, true);
     document.removeEventListener('mouseover', _onTurnMouseOver, true);
     document.removeEventListener('mouseout', _onTurnMouseOut, true);
+    document.removeEventListener('keydown', _onCompactSlashKeydown, true);
+    document.removeEventListener('click', _onCompactSlashSendClick, true);
     window.removeEventListener('scroll', _onTurnScroll, true);
     clearTurnTooltipTimers();
     activeTurnBadgeEl = null;
     window.__ag_tt_pinned = false;
     window.__ag_tt_hover_opened_at = 0;
     try {
-      clearCompactFxForPane('main');
-      clearCompactFxForPane('side');
+      nativeCompactFxByCid.clear();
+      slashCompactPendingByCid.clear();
       document.querySelectorAll('.ag-composer-compact-rim, .ag-compact-swap-line').forEach((el) => el.remove());
       document.querySelectorAll('[data-ag-compact-fx]').forEach((el) => el.removeAttribute('data-ag-compact-fx'));
       document.querySelectorAll('[data-ag-compact-phase]').forEach((el) => el.removeAttribute('data-ag-compact-phase'));

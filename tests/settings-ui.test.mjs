@@ -1248,11 +1248,28 @@ test('Settings modal HTML structure: every tab panel is a direct sibling of .ag-
  * helpers can be executed for real instead of being grepped for magic strings.
  */
 function extractFunctionBody(source, name) {
-  const start = source.indexOf('function ' + name + '(');
+  let start = source.indexOf('function ' + name + '(');
   assert.ok(start >= 0, `must define ${name}()`);
+  // A default parameter value such as `extra = {}` contains braces of its own; counting from the
+  // signature would stop at that `{` and hand back half a function. Skip the whole parameter list
+  // first, then measure the real body.
+  let parenDepth = 0;
+  let bodyStart = -1;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        bodyStart = i + 1;
+        break;
+      }
+    }
+  }
+  assert.ok(bodyStart > 0, `unterminated signature for ${name}()`);
   let depth = 0;
   let seenBrace = false;
-  for (let i = start; i < source.length; i += 1) {
+  for (let i = bodyStart; i < source.length; i += 1) {
     const ch = source[i];
     if (ch === '{') {
       depth += 1;
@@ -1653,13 +1670,18 @@ test('Native picker thinking efforts sort Low->Medium->High->Extra High and excl
 test('native compaction animation follows new completed checkpoints and expires', () => {
   const source = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
   const sandbox = {};
-  vm.runInNewContext([
-    'const nativeCompactFxByCid = new Map();',
-    'const COMPACT_SUCCESS_MS = 4500;',
-    extractFunctionBody(source, 'collectNativeCompactFx'),
-    'this.collect = collectNativeCompactFx;'
-  ].join('\n'), sandbox);
-  const state = (lastCheckpointIdx, compactingNow = false) => ({ stats: { lastCheckpointIdx, compactingNow } });
+  vm.runInNewContext(
+    [
+      'const nativeCompactFxByCid = new Map();',
+      'const COMPACT_SUCCESS_MS = 4500;',
+      extractFunctionBody(source, 'collectNativeCompactFx'),
+      'this.collect = collectNativeCompactFx;'
+    ].join('\n'),
+    sandbox
+  );
+  const state = (lastCheckpointIdx, compactingNow = false) => ({
+    stats: { lastCheckpointIdx, compactingNow }
+  });
   assert.equal(sandbox.collect('main', state(7), 10), null);
   assert.equal(sandbox.collect('main', state(7, true), 20).phase, 'running');
   assert.equal(sandbox.collect('side', state(11), 20), null);
@@ -1669,4 +1691,231 @@ test('native compaction animation follows new completed checkpoints and expires'
   assert.equal(sandbox.collect('main', state(8), 4560), null);
   assert.equal(sandbox.collect('side', state(12), 4570).phase, 'success');
   assert.doesNotMatch(source, /摘要增强|__ag_on_flow_compact_fx/);
+});
+
+test('native compaction rim also lights for a live /compact before any checkpoint lands', () => {
+  const source = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
+  const sandbox = {};
+  vm.runInNewContext(
+    [
+      'const nativeCompactFxByCid = new Map();',
+      'const COMPACT_SUCCESS_MS = 4500;',
+      extractFunctionBody(source, 'collectNativeCompactFx'),
+      'this.collect = collectNativeCompactFx;'
+    ].join('\n'),
+    sandbox
+  );
+  const quiet = { stats: { lastCheckpointIdx: 3308, compactingNow: false, pendingKind: 'idle' } };
+
+  // `/compact` run: host slice says compacting while SQLite still looks idle -> glow must start.
+  assert.equal(sandbox.collect('main', quiet, 100), null);
+  assert.equal(sandbox.collect('main', quiet, 110, { liveCompacting: true }).phase, 'running');
+  // New metrics payload would otherwise clear the phase; the live flag must keep it pinned.
+  assert.equal(sandbox.collect('main', quiet, 120, { liveCompacting: true }).phase, 'running');
+
+  // Optimistic slash arm with no metrics payload at all still glows.
+  assert.equal(sandbox.collect('fresh', null, 200, { slashCompacting: true }).phase, 'running');
+  // Once the checkpoint is written, the run settles onto the success phase.
+  const settled = sandbox.collect('fresh', { stats: { lastCheckpointIdx: 3311 } }, 300);
+  assert.equal(settled.phase, 'success');
+  assert.equal(settled.lastCheckpointIdx, 3311);
+  // And it stops watching after the success window.
+  assert.equal(sandbox.collect('fresh', { stats: { lastCheckpointIdx: 3311 } }, 300 + 4500), null);
+});
+
+test('compact aurora respects the settings switch and drops the rim node instead of parking it', () => {
+  const source = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
+  assert.match(source, /function syncNativeCompactFxForPane\(pane, pill, fx, auroraEnabled = true\)/);
+  assert.match(source, /if \(rim && rim\.parentNode\) rim\.parentNode\.removeChild\(rim\)/);
+  assert.doesNotMatch(source, /clearCompactFxForPane/);
+  assert.match(source, /window\.__ag_compact_aurora_fx !== undefined/);
+
+  // The slash arm must be event-driven and must expire so a cancelled prompt cannot stick.
+  assert.match(source, /const SLASH_COMPACT_RE = \/\^\\\/compact/);
+  assert.match(source, /document\.addEventListener\('keydown', _onCompactSlashKeydown, true\)/);
+  assert.match(source, /document\.addEventListener\('click', _onCompactSlashSendClick, true\)/);
+  assert.match(source, /document\.removeEventListener\('keydown', _onCompactSlashKeydown, true\)/);
+  assert.match(source, /document\.removeEventListener\('click', _onCompactSlashSendClick, true\)/);
+  assert.match(source, /nativeCompactFxByCid\.clear\(\)/);
+  assert.match(source, /slashCompactPendingByCid\.clear\(\)/);
+});
+
+test('settings expose the compaction aurora switch and persist it through paths.mjs', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const pathsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon', 'paths.mjs'), 'utf8');
+  const headSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '00-head.js'), 'utf8');
+  const openDivs = (settingsSrc.match(/<div/g) || []).length;
+  const closeDivs = (settingsSrc.match(/<\/div>/g) || []).length;
+  assert.equal(openDivs, closeDivs, 'settings template <div> must stay balanced');
+  assert.equal(
+    (settingsSrc.match(/ id="ag-s-sw-[a-z-]+"/g) || []).length,
+    new Set(settingsSrc.match(/ id="ag-s-sw-[a-z-]+"/g) || []).size,
+    'switch ids stay unique'
+  );
+  assert.match(settingsSrc, /id="ag-s-sw-compact-fx"/);
+  assert.match(settingsSrc, /data-bind-flag="compactAuroraFx"/);
+  assert.match(settingsSrc, /syncSwitch\('ag-s-sw-compact-fx', cfg\.compactAuroraFx !== false\)/);
+  assert.match(settingsSrc, /setHidden\('ag-s-sub-metrics-compact-fx', !metricsOn\)/);
+  assert.match(settingsSrc, /compactFxLbl:/);
+  assert.match(settingsSrc, /compactFxDesc:/);
+  assert.equal((settingsSrc.match(/compactFxLbl:/g) || []).length, 3, 'all three locales define the label');
+  assert.equal((settingsSrc.match(/compactFxDesc:/g) || []).length, 3, 'all three locales define the hint');
+  assert.match(pathsSrc, /if \(typeof patch\.compactAuroraFx === 'boolean'\)/);
+  assert.match(pathsSrc, /compactAuroraFx: true/);
+  assert.match(pathsSrc, /const compactAuroraFx = userCfg\.compactAuroraFx !== false/);
+  assert.match(headSrc, /const COMPACT_AURORA_FX = boot\.compactAuroraFx !== false/);
+});
+
+/* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* Quota auto-resume (heavy-duty line)                               */
+/* ------------------------------------------------------------------ */
+
+test('quota auto-resume patches are normalized and cannot exceed their bounds', () => {
+  const patched = sanitizeConfigPatch(
+    {},
+    { quotaAutoResume: { enabled: true, delayAfterResetSec: 5000, maxPerSession: 0, promptText: '  ' } }
+  );
+  assert.equal(patched.quotaAutoResume.enabled, true);
+  assert.equal(patched.quotaAutoResume.delayAfterResetSec, 120, 'delay caps at two minutes');
+  assert.equal(patched.quotaAutoResume.maxPerSession, 1, 'per-session cap floors at one');
+  assert.ok(patched.quotaAutoResume.promptText.length > 0, 'blank prompt keeps the default text');
+
+  // A patch that only flips enabled must not wipe the tuned delay or prompt.
+  const tuned = sanitizeConfigPatch(patched, { quotaAutoResume: { enabled: false } });
+  assert.equal(tuned.quotaAutoResume.enabled, false);
+  assert.equal(tuned.quotaAutoResume.delayAfterResetSec, 120);
+  assert.equal(tuned.quotaAutoResume.maxPerSession, 1);
+
+  assert.equal(sanitizeConfigPatch({}, { quotaAutoResume: 'yes' }).quotaAutoResume, undefined);
+});
+
+test('quota resume never triggers a full reinject', () => {
+  assert.equal(patchNeedsFullReinject({ quotaAutoResume: { enabled: true } }), false);
+  assert.equal(patchNeedsFullReinject({ quotaAutoResume: { enabled: false, delayAfterResetSec: 30 } }), false);
+  // A theme-level change still needs the full pass; this guards the allowlist from over-widening.
+  assert.equal(patchNeedsFullReinject({ preset: 'codex-dark' }), true);
+  assert.equal(patchNeedsFullReinject({ modules: { theme: false } }), true);
+});
+
+test('settings expose the quota resume block', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const pathsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon', 'paths.mjs'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon', 'cdp-bridge.mjs'), 'utf8');
+
+  assert.match(settingsSrc, /syncSwitch\('ag-s-sw-quota-resume', Boolean\(\(cfg\.quotaAutoResume \|\| \{\}\)\.enabled\)\)/);
+  assert.match(settingsSrc, /id="ag-s-sw-quota-resume"/);
+  assert.match(settingsSrc, /data-bind-nested="quotaAutoResume\.enabled"/);
+  assert.match(settingsSrc, /id="ag-s-sub-quota-resume"/);
+  assert.match(settingsSrc, /id="ag-s-qr-prompt"/);
+  assert.match(settingsSrc, /id="ag-s-qr-save"/);
+  assert.match(settingsSrc, /id="ag-s-qr-cancel"/);
+  assert.match(settingsSrc, /id="ag-s-qr-status"/);
+  assert.match(settingsSrc, /data-qr-delay="/);
+  assert.match(settingsSrc, /data-qr-max="/);
+  assert.match(settingsSrc, /callDaemonBinding\('__agQuotaResumeAction'/);
+  assert.match(settingsSrc, /quotaResumeStatus/);
+
+  for (const key of ['quotaResumeLbl:', 'quotaResumeSaveBtn:']) {
+    assert.equal(
+      (settingsSrc.match(new RegExp(key.replace('.', '\\.'), 'g')) || []).length,
+      3,
+      key + ' must exist in all three locales'
+    );
+  }
+
+  // The composer-surface feature was removed: it must not creep back in.
+  assert.doesNotMatch(settingsSrc, /composerStyle/);
+  assert.doesNotMatch(settingsSrc, /ag-s-sub-composer-style/);
+  assert.doesNotMatch(settingsSrc, /data-composer-/);
+
+  assert.match(pathsSrc, /if \(patch\.quotaAutoResume && typeof patch\.quotaAutoResume === 'object'\)/);
+  assert.doesNotMatch(pathsSrc, /composerStyle/);
+  assert.doesNotMatch(pathsSrc, /COMPOSER_STYLE_PRESETS/);
+  assert.match(bridgeSrc, /'quotaAutoResume'/);
+  assert.match(bridgeSrc, /__agQuotaResumeAction/);
+  assert.doesNotMatch(bridgeSrc, /composerStyle/);
+  assert.doesNotMatch(bridgeSrc, /__ag_apply_composer_style/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Task watchdog & auto-continue                                      */
+/* ------------------------------------------------------------------ */
+
+test('task watchdog patches are normalized and cannot exceed their bounds', () => {
+  const patched = sanitizeConfigPatch(
+    {},
+    {
+      taskWatchdog: {
+        enabled: true,
+        idleGraceSec: 9999,
+        stallAlertSec: 1,
+        maxPerSession: -3,
+        promptText: '  '
+      }
+    }
+  );
+  assert.equal(patched.taskWatchdog.enabled, true);
+  assert.equal(patched.taskWatchdog.idleGraceSec, 180, 'grace caps at three minutes');
+  assert.equal(patched.taskWatchdog.stallAlertSec, 60, 'stall alert floors at one minute');
+  assert.equal(patched.taskWatchdog.maxPerSession, 1, 'per-session cap floors at one');
+  assert.ok(patched.taskWatchdog.promptText.length > 0, 'blank prompt keeps the default text');
+
+  const tooLow = sanitizeConfigPatch({}, { taskWatchdog: { idleGraceSec: 1, stallAlertSec: 9999, maxPerSession: 99 } });
+  assert.equal(tooLow.taskWatchdog.idleGraceSec, 10);
+  assert.equal(tooLow.taskWatchdog.stallAlertSec, 900);
+  assert.equal(tooLow.taskWatchdog.maxPerSession, 20);
+
+  // A patch that only flips enabled must not wipe the tuned numbers or prompt.
+  const tuned = sanitizeConfigPatch(patched, { taskWatchdog: { enabled: false } });
+  assert.equal(tuned.taskWatchdog.enabled, false);
+  assert.equal(tuned.taskWatchdog.idleGraceSec, 180);
+  assert.equal(tuned.taskWatchdog.stallAlertSec, 60);
+  assert.equal(tuned.taskWatchdog.maxPerSession, 1);
+  assert.equal(tuned.taskWatchdog.promptText, patched.taskWatchdog.promptText);
+
+  assert.equal(sanitizeConfigPatch({}, { taskWatchdog: 'yes' }).taskWatchdog, undefined);
+});
+
+test('task watchdog never triggers a full reinject', () => {
+  assert.equal(patchNeedsFullReinject({ taskWatchdog: { enabled: true } }), false);
+  assert.equal(patchNeedsFullReinject({ taskWatchdog: { enabled: false, idleGraceSec: 45 } }), false);
+});
+
+test('settings expose the task watchdog block', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const pathsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon', 'paths.mjs'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'daemon', 'cdp-bridge.mjs'), 'utf8');
+  const featuresSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'installer', 'features.mjs'), 'utf8');
+
+  assert.match(settingsSrc, /syncSwitch\('ag-s-sw-task-watchdog', Boolean\(\(cfg\.taskWatchdog \|\| \{\}\)\.enabled\)\)/);
+  assert.match(settingsSrc, /id="ag-s-sw-task-watchdog"/);
+  assert.match(settingsSrc, /data-bind-nested="taskWatchdog\.enabled"/);
+  assert.match(settingsSrc, /id="ag-s-sub-task-watchdog"/);
+  assert.match(settingsSrc, /id="ag-s-tw-prompt"/);
+  assert.match(settingsSrc, /id="ag-s-tw-save"/);
+  assert.match(settingsSrc, /id="ag-s-tw-cancel"/);
+  assert.match(settingsSrc, /id="ag-s-tw-status"/);
+  assert.match(settingsSrc, /data-tw-grace="/);
+  assert.match(settingsSrc, /data-tw-max="/);
+  assert.match(settingsSrc, /data-tw-stall="/);
+  assert.match(settingsSrc, /callDaemonBinding\('__agTaskWatchdogAction'/);
+  assert.match(settingsSrc, /taskWatchdogStatus/);
+  assert.match(settingsSrc, /window\.__ag_on_task_watchdog_response = window\.__ag_on_settings_state/);
+
+  for (const key of ['taskWatchdogLbl:', 'taskWatchdogSaveBtn:', 'taskWatchdogStalled:']) {
+    assert.equal(
+      (settingsSrc.match(new RegExp(key.replace('.', '\\.'), 'g')) || []).length,
+      3,
+      key + ' must exist in all three locales'
+    );
+  }
+
+  assert.match(pathsSrc, /if \(patch\.taskWatchdog && typeof patch\.taskWatchdog === 'object'\)/);
+  assert.match(pathsSrc, /DEFAULT_TASK_WATCHDOG/);
+  assert.match(bridgeSrc, /'taskWatchdog'/);
+  assert.match(bridgeSrc, /__agTaskWatchdogAction/);
+  assert.match(bridgeSrc, /taskWatchdogCtrl\?\.observeMetrics/);
+  assert.match(bridgeSrc, /taskWatchdogStatus/);
+  assert.ok(featuresSrc.includes('/core/daemon/task-watchdog.mjs'), 'sparse checkout pulls the module');
 });

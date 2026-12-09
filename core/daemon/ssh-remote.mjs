@@ -439,6 +439,11 @@ export function createVirtualRemoteDb(sessionState) {
       if (q.includes('FROM steps WHERE step_type = 14')) {
         return { all: () => sessionState.userStepRows || [] };
       }
+      // Cache-drop attribution probes step timestamps by index; the remote snapshot only carries the
+      // latest user step, so answer empty instead of handing back an unrelated row.
+      if (q.includes('SELECT metadata FROM steps WHERE idx = ?')) {
+        return { get: () => undefined };
+      }
       if (q.includes('FROM steps WHERE idx = ?')) {
         return { get: () => sessionState.lastUserMetaRow || undefined };
       }
@@ -447,6 +452,12 @@ export function createVirtualRemoteDb(sessionState) {
       }
       if (q.includes('WHERE step_type = 23 AND status = 3')) {
         return { get: () => sessionState.lastCpRow || undefined };
+      }
+      if (q.includes('WHERE step_type = 23 AND status IN (3, 5)')) {
+        return { get: () => sessionState.lastCpRow || undefined };
+      }
+      if (q.includes('FROM steps WHERE step_type = 23 ORDER BY idx ASC')) {
+        return { all: () => (sessionState.lastCpRow ? [sessionState.lastCpRow] : []) };
       }
       if (q.includes('WHERE status IN (1, 2, 8, 9, 11)')) {
         return { all: () => sessionState.activeStepRows || [] };
@@ -462,6 +473,9 @@ export function createVirtualRemoteDb(sessionState) {
       }
       if (q.includes('WHERE step_type = 15 AND idx > ?')) {
         return { get: () => sessionState.turnStat || { cnt: 0 } };
+      }
+      if (q.includes('(step_type = 17 OR status = 7)')) {
+        return { get: () => ({ cnt: 0 }) };
       }
       if (q.includes('FROM gen_metadata WHERE idx >= ?')) {
         return {

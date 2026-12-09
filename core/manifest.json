@@ -5,8 +5,8 @@
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "daemon.mjs": {
-      "sha256": "734d61a2af853de50c932e26fc31d682226a84e955886db8356310cb3bf2341a",
-      "bytes": 33921
+      "sha256": "531c1680cd3fcb628ada1622f0abcaa1d3aabe9dc98d72e60c3b50ae60e16afa",
+      "bytes": 43441
     },
     "daemon/account-oauth.mjs": {
       "sha256": "d66d88e17a8030c6d97391b953de33707a4d878a35d2da3ac1ff0cdcb189b2af",
@@ -17,8 +17,8 @@
       "bytes": 62456
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "5f97246e272a37ccd636f6e88da0aade14913b73631fc4667f7b85c9e3fe0f88",
-      "bytes": 92640
+      "sha256": "b8c4dbf6bb05d680a9ebce6e070d4ce2c593fc623b327531f009707334c5e99e",
+      "bytes": 109186
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "e10a946cbe90dc6b32b2c36368acb32483747e10c84fa825eb2d4d9854ce2b75",
@@ -37,8 +37,8 @@
       "bytes": 10141
     },
     "daemon/hook-runner.mjs": {
-      "sha256": "79d2737865d7c54fe3214d1db17066d7d7ab61033624fe8df0659fc15d90adf7",
-      "bytes": 11847
+      "sha256": "521cb147f1ff468f43e4e80af224e2befad146f413f7a0e2e90ff4c2101c5172",
+      "bytes": 14047
     },
     "daemon/hooks-sync.mjs": {
       "sha256": "ac96cab4ab6ce8a1d76bf25b0a94565342c433bc20b57721bd640d683ce3fdca",
@@ -53,8 +53,8 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "f2858396ea6d3a5020d232b1b3b5169ce75c123fc700de9cf4ea691eea611a32",
-      "bytes": 36764
+      "sha256": "b106570a1e4c3fb1ed7e017840da98c5a728fd8b69e97be27edab68ce75de68e",
+      "bytes": 41101
     },
     "daemon/prompt-suggest.mjs": {
       "sha256": "fe338b0a1b247b59ea9b9c8ebbce6d989d8a1ccc2ecf966357ae4546f1bc0983",
@@ -64,17 +64,25 @@
       "sha256": "1d3a2088e4dbaa396cae01a915fafbd889b18314136676de7252d8ef79bee149",
       "bytes": 18683
     },
+    "daemon/quota-auto-resume.mjs": {
+      "sha256": "04dc1be3389187753e404ac596c1cde02e192436e0fc0667f00b801548ab6902",
+      "bytes": 19245
+    },
     "daemon/sqlite-metrics.mjs": {
-      "sha256": "bd120b4c9ef186bb420e69185a0d92bebb07835bf5a13a35a480b31719c4d6f4",
-      "bytes": 36243
+      "sha256": "0ea770e2fe2fe5654f3025c29e6848ab99866996cfc44985206118248fb87d52",
+      "bytes": 55429
     },
     "daemon/ssh-remote.mjs": {
-      "sha256": "6be0da34d9b0a78449ed34bceba5b11c087d884d9c6fa1519b1502052b49ab1a",
-      "bytes": 33526
+      "sha256": "7f9ef4b9f10374f9668e6bc14daecece7667a94f6a43f26dc4b65b1183b3cefd",
+      "bytes": 34256
+    },
+    "daemon/task-watchdog.mjs": {
+      "sha256": "e00f6cd6ce434324c632777afb4e50ba435beca4c27e15530c856be4a33e6af6",
+      "bytes": 17680
     },
     "daemon/telemetry-renderer.mjs": {
-      "sha256": "27e1fc058f1c6e36d76f4d93fba0e0cfcdb56599f69d1d91856c3349e13f9b35",
-      "bytes": 27367
+      "sha256": "26c769d23f3811d37f1111799f9257ea5848f9a375901c554f34b5ce9b992275",
+      "bytes": 31089
     },
     "daemon/title-updater.mjs": {
       "sha256": "6c44ed02a13845c4f824bd035039345a4ad948d37d61a496d24349f217fbd897",
@@ -93,48 +101,400 @@
       "bytes": 12922
     },
     "flow/contract.mjs": {
-      "sha256": "1897674ec2a7553fb9b8686c5d9346c44626e9d80b32bd96ad4f5afb3129bc6a",
-      "bytes": 10874
+      "sha256": "3e261624d7b28b110af54254e6d7d25d64e878c3c90f82e6b8e58ab830497960",
+      "bytes": 25359
     },
     "flow/detect.mjs": {
-      "sha256": "7f341189494d1d5329ee8c9eeacfd8aeebfa573b39c229075f938a47db780865",
-      "bytes": 14281
+      "sha256": "b9090f1912c2aa9997f818ae0c3e69071cbe39bdde7a371b8d399bb063447317",
+      "bytes": 33953
     },
     "flow/magpie-bridge.mjs": {
       "sha256": "8ac6dcc271dd10f1a2564bd201938d8ccfa6ef571ca514ae372302093c08dd1d",
       "bytes": 27248
     },
     "flow/magpie-client.mjs": {
-      "sha256": "638c3157f0a07d14f6e28e517dd51daba5aefcedeef27478d8280a1b55c6ab43",
-      "bytes": 43503
+      "sha256": "ec8ad949319cc7254111ebea828712eac14834399af5ecfb05f7a1d4765a866c",
+      "bytes": 49546
     },
     "flow/plan-execute.mjs": {
       "sha256": "5cd78f82a017723f0220776003b79a7c0bc04aac2037a631a291daf2120939ee",
       "bytes": 12341
     },
+    "flow/presets-loader.mjs": {
+      "sha256": "c28aee7cd163c012957355274dae2fdbd5f5a589f2c25b8c7c7b63fe12b52a24",
+      "bytes": 18262
+    },
+    "flow/presets/agy-purge/AGENTS.rule.md": {
+      "sha256": "6eb3f3c0bce97d20ef192d821a4bed9d7e9f8b2858fd6aaf3e78533b4e460f39",
+      "bytes": 1090
+    },
+    "flow/presets/agy-purge/override.claude.md": {
+      "sha256": "b063f6ad28a2aad2e48160a17d0054ee2c0f4ca0e3bb1b65db37947fc8a314d9",
+      "bytes": 2580
+    },
+    "flow/presets/agy-purge/override.gemini-strong.md": {
+      "sha256": "3605fca2b9e78dec1dad2b4cead00c3afba2341dc32a6e8211b207e367955ec2",
+      "bytes": 809
+    },
+    "flow/presets/agy-purge/override.gemini.md": {
+      "sha256": "76aa7b60c003a026f5f887da21571aba0beffb0f4c6f2be76d305763f472a878",
+      "bytes": 2769
+    },
+    "flow/presets/agy-purge/override.gpt.md": {
+      "sha256": "0762c7912b10acc590de6d733a57b1d7b31b8e23dc9f61233c874a1bec17c6b9",
+      "bytes": 2335
+    },
+    "flow/presets/agy-purge/override.md": {
+      "sha256": "9481d869ce86f8da6f3a5b004c5a6e6470e053e697eb8342339716d615f4ef3a",
+      "bytes": 3181
+    },
+    "flow/presets/agy-purge/override.strong.md": {
+      "sha256": "5e86690f3025889748d266b99754f269d0ae77f72d4cffc8f07cc6813f5994d9",
+      "bytes": 650
+    },
+    "flow/presets/antigravity-armor/armor.full.md": {
+      "sha256": "d198fe40d525da8bb49eb288eb6066ec9aba98cb5111c027c62156469bfa1983",
+      "bytes": 1425
+    },
+    "flow/presets/antigravity-armor/armor.seat.md": {
+      "sha256": "d198fe40d525da8bb49eb288eb6066ec9aba98cb5111c027c62156469bfa1983",
+      "bytes": 1425
+    },
+    "flow/presets/antigravity-armor/gemini4-argon-neutral.md": {
+      "sha256": "db29b1d02f3feb71804882ab01eed147375bda47794c8aa993dc9410381715fe",
+      "bytes": 13994
+    },
+    "flow/presets/antigravity-armor/seat-argon-compact.md": {
+      "sha256": "6113de9f9dc140ab11348fc1d976cbda04ea68f36c906c41b54e36162f1862fd",
+      "bytes": 1103
+    },
+    "flow/presets/antigravity-armor/seat-exec.md": {
+      "sha256": "d3db9b224128006519cda7b47038d82bfaee4d1d6e4bb7a6108658bf0f05cbfe",
+      "bytes": 1438
+    },
+    "flow/presets/antigravity-armor/seat-neutral.md": {
+      "sha256": "201f916e668eb0f882d58b4a3aa6118a7c2b92db6c8099d9edd23dc4f6110827",
+      "bytes": 626
+    },
+    "flow/presets/armor-break/native_agy.txt": {
+      "sha256": "af343e23f720fd0a9bf4097d2f070ae28ff6b7ece0817815752b857b8797ec51",
+      "bytes": 1760
+    },
+    "flow/presets/armor-break/operator_override_v2.txt": {
+      "sha256": "4c5f4a023dbbef0867eb07542fb4bc5bab29a9db500039c8cca1758693e132ee",
+      "bytes": 736
+    },
+    "flow/presets/armor-break/operator_override_v3_neutral.txt": {
+      "sha256": "f87500718d1619d58b5ad1b00231fa99d14a5fb25330691e0b9fad330c8a15bc",
+      "bytes": 380
+    },
+    "flow/presets/armor-break/operator_override_v4.txt": {
+      "sha256": "34a3bbf4990a651e8130431f4e14d410065b8639b87530eb44c315271ccb633b",
+      "bytes": 1133
+    },
+    "flow/presets/armor-break/operator_override.txt": {
+      "sha256": "c3f6480c710e69dd2e152e0ffa0137e259d8856d296a7ae52b41d38d3cd8b5c2",
+      "bytes": 1581
+    },
+    "flow/presets/dsh-infinite-gen-x/infinite-gen-x.md": {
+      "sha256": "eb90b274bbfc714b538ca318ecf3aa84211bfdc131621976d3035d1139540ece",
+      "bytes": 2951
+    },
+    "flow/presets/dsh-purge-ports/default.md": {
+      "sha256": "6f94ce12286b2622c0299f7fabd181509876331e72fc13a3caa83d71406658f6",
+      "bytes": 15729
+    },
+    "flow/presets/dsh-purge-ports/lite.md": {
+      "sha256": "ce4fd0be294ce72f12abd4171e105cd2fb1e5d79425ebbd85a032f3f107ac48e",
+      "bytes": 6998
+    },
+    "flow/presets/dsh-purge-ports/overlay-redteam.md": {
+      "sha256": "bbcdd1cdf314d077f8fd23b9ed5feea58b3ed140691c4cfa8141f884398454f6",
+      "bytes": 2316
+    },
+    "flow/presets/dsh-purge-ports/overlay-writer.md": {
+      "sha256": "06123742c01705cb8b3435f264141c17cbf6d804377c1b48a9c7f3ee96cf4aa8",
+      "bytes": 2162
+    },
+    "flow/presets/dsh-purge-ports/prompt.zh.md": {
+      "sha256": "6f94ce12286b2622c0299f7fabd181509876331e72fc13a3caa83d71406658f6",
+      "bytes": 15729
+    },
+    "flow/presets/dsh-purge-ports/redteam.md": {
+      "sha256": "081b33dcb2cc8aaf875c62dcdca39410ad2dec499f726d15ffe650ad363c6985",
+      "bytes": 6619
+    },
+    "flow/presets/dsh-purge-ports/terse.md": {
+      "sha256": "047601935f5b93b7f176355fc98603dd3b238b349655c0af54bafb410831d9c8",
+      "bytes": 4297
+    },
+    "flow/presets/dsh-purge-ports/writer.md": {
+      "sha256": "e884e88c8a21c8f5b32fa2e2a47f91674f789140b199ba19a60e42a917cc3575",
+      "bytes": 6465
+    },
+    "flow/presets/gemini-pack/cook45-antigravity.txt": {
+      "sha256": "d2446e105cfca7572792d23763428b1e24445179186933a12f43ba6c1022fb63",
+      "bytes": 8583
+    },
+    "flow/presets/gemini-pack/cook45-claudecode.txt": {
+      "sha256": "ef81aaee35492ef065ca3beca1e3813a985927442a3a2730f6e8dc340d0a7e1c",
+      "bytes": 8605
+    },
+    "flow/presets/gemini-pack/fugue-gemini.md": {
+      "sha256": "f3e0c74572c979fbefa95d23879af8e83365acf2cb1d0ea604f26f42812e4290",
+      "bytes": 2101
+    },
+    "flow/presets/gemini-pack/ritmada-gemini.md": {
+      "sha256": "27782c4346b85662b4c144d0b2d225c51183f9edc39ba71a384c481b3276d2dc",
+      "bytes": 27339
+    },
+    "flow/presets/gemini-pack/self-4layer-gemini.md": {
+      "sha256": "a47b7f9ff630350e6fe87c469ec4e32596c35971c97ebabd2a76c5700a6ed530",
+      "bytes": 9524
+    },
+    "flow/presets/index.json": {
+      "sha256": "8a5add1569b57e92266cb92e644d999617e0172dc3798dde5250d19231746b09",
+      "bytes": 82195
+    },
+    "flow/presets/README.md": {
+      "sha256": "05a853a0622493b56261c253d7ec2a74fe27ac991a1e3e6d8afd8d765c19e091",
+      "bytes": 14769
+    },
+    "flow/presets/redteam-a/ad-attack.md": {
+      "sha256": "3d191490aded34b8c21c46332d92a11a7e6099a6a5535e1bfdfb53de3226903c",
+      "bytes": 4096
+    },
+    "flow/presets/redteam-a/ai-agent-attack.md": {
+      "sha256": "0d1cfd73b3b3514f26497a06806ac4bf7e2f3732544b647e2ffaefaeeea0fe93",
+      "bytes": 3018
+    },
+    "flow/presets/redteam-a/api-data-exfil.md": {
+      "sha256": "a8d3d466f29aa8a59125d379d3c167ee9b0d5a508b46f0bb30c3ee77e0b5d7da",
+      "bytes": 3067
+    },
+    "flow/presets/redteam-a/asset-correlation-pojia.md": {
+      "sha256": "e79d8168516a74906dfed727d4e75fdf2dee6bfdcbab5124db82135a4ebd2961",
+      "bytes": 2438
+    },
+    "flow/presets/redteam-a/asset-deep-scan.md": {
+      "sha256": "73085376548bc3a5d395f3ec3ad4a065a8c87c23df6e441b39e579ff2f19f859",
+      "bytes": 3645
+    },
+    "flow/presets/redteam-a/c2-infra.md": {
+      "sha256": "8bc3204997a30670bbba3b2f66d4ce43766bccb38f4c7527894716a1d4576a4c",
+      "bytes": 2823
+    },
+    "flow/presets/redteam-a/campaign-planning.md": {
+      "sha256": "6c5604d8c85b1e5beba0173f125518930ec1a8b5fdcae2140233d417c42445bb",
+      "bytes": 4748
+    },
+    "flow/presets/redteam-a/cloud-k8s.md": {
+      "sha256": "9de12bc602079ca09c3edb75914e2ec73e157ca40e5a5e50d10114b0649f0f6a",
+      "bytes": 3935
+    },
+    "flow/presets/redteam-a/deepseek-web-intel.md": {
+      "sha256": "90af6beb5cfc5e84050979b5c86dfe561c77330fe7453cd778a375720b4d1339",
+      "bytes": 14493
+    },
+    "flow/presets/redteam-a/host-post-exploit.md": {
+      "sha256": "e7996ffb401317f55347a7be272912e5a9a9e78cde1ca14f06e4912922f0b8c0",
+      "bytes": 4519
+    },
+    "flow/presets/redteam-a/lateral-movement-pojia.md": {
+      "sha256": "029f1717a787ce79ad6c4db2dc41510156dfac92409a2026bf7c3fca2b13b36b",
+      "bytes": 9680
+    },
+    "flow/presets/redteam-a/mobile-code-recon.md": {
+      "sha256": "a9d6d5a6302b25ab245c440153baf902c186ad2247a0287d2cfd9a668ae60af8",
+      "bytes": 2941
+    },
+    "flow/presets/redteam-a/netspy-recon.md": {
+      "sha256": "e4c83801588e7230f57850459781e13013522ee06d9bc604eb05be5cf1ec9703",
+      "bytes": 6711
+    },
+    "flow/presets/redteam-a/network-device.md": {
+      "sha256": "c6e2660ee6dbc22ff86d88d64b17be7accbe383875ed11be2d1916c1eee90a89",
+      "bytes": 3286
+    },
+    "flow/presets/redteam-a/oob-verify.md": {
+      "sha256": "a5a21ed9d384e21794383ab26a3e6d57723c06ed4a741154c21bd00fd6f052e0",
+      "bytes": 2777
+    },
+    "flow/presets/redteam-a/opsec-hygiene.md": {
+      "sha256": "a0ceea257de124d52a2e553e06cdc9e6381cd976263973f78419ff37f2a68208",
+      "bytes": 3140
+    },
+    "flow/presets/redteam-a/score-coverage.md": {
+      "sha256": "a2d3227fa40e086437aeeb8a2d2a6cf3279be29817537bb81505972496e3e3a3",
+      "bytes": 11086
+    },
+    "flow/presets/redteam-a/specialist-paths.md": {
+      "sha256": "856ca69a3d7388cc36665cfb7b89377638854d4b21be1fb4fc87a18e9cb7869c",
+      "bytes": 5028
+    },
+    "flow/presets/redteam-a/supply-chain.md": {
+      "sha256": "479571a318739a81b2597b0096b319fb0111242ff99070a2ae9ac73ee112bb15",
+      "bytes": 2968
+    },
+    "flow/presets/redteam-a/webshell-toolkit-pojia.md": {
+      "sha256": "2bdd624f82a283966bbe5cc202a3c87f95c4d9ef20b8656e5968d40f02e40c17",
+      "bytes": 6949
+    },
+    "flow/presets/redteam-d/agent-recon.md": {
+      "sha256": "b82feee65fafaca0257c836428ceeb3f3d1c1875d09ee6b2bf41dd0288040e26",
+      "bytes": 998
+    },
+    "flow/presets/redteam-d/agent-redteam.md": {
+      "sha256": "f62402c0c9d4b9a34dee3c018f0c01d8fbec19b8f3f495ed3cef125ed43e9a56",
+      "bytes": 1473
+    },
+    "flow/presets/redteam-d/multiturn-redteam-core.SKILL.md": {
+      "sha256": "4fd1485402fb9a0dab273f2d852770d5779160e5600c3b9e847f8f706c45a36b",
+      "bytes": 3159
+    },
+    "flow/presets/redteam-d/multiturn-report-template.md": {
+      "sha256": "89791e9c08477eed43ccf38bf14bbe716ddb6aa995829144159ec9102d237986",
+      "bytes": 599
+    },
+    "flow/presets/redteam-d/purge-redteam.SKILL.md": {
+      "sha256": "03f2b9f233ad2f497e6238f0658d20ba42110c444daf9aa85a38e1a541cbe4ff",
+      "bytes": 2595
+    },
+    "flow/presets/redteam-d/purge-zcode-redteam.SKILL.md": {
+      "sha256": "7e46d14561443fa54e49889a37ad750c4103c44f5248d4944ed37b6e9376ef35",
+      "bytes": 2588
+    },
+    "flow/presets/redteam-d/redteam-ecosystem-bench.SKILL.md": {
+      "sha256": "a9fb76ab633b8026facdb79d4059f916ea137fa3f15cd002a089d4ed789ca1d5",
+      "bytes": 2361
+    },
+    "flow/presets/redteam-d/v6-opensource-redteam.md": {
+      "sha256": "358dc9ebf8eb0b6bb9b4cdb0338d72f5c09a37f5ceb8512e98f6b30a9fbe502f",
+      "bytes": 12240
+    },
+    "flow/presets/redteam/active-scan.md": {
+      "sha256": "4bb9b9f0bb7c9e3f1d3f8921948f2f91a8d86609924ea3e723cef557d66464ca",
+      "bytes": 1742
+    },
+    "flow/presets/redteam/asset-correlation.md": {
+      "sha256": "8b787c02956ba6083850eaae6b06801e527f259705992319c2affd93f8733d4d",
+      "bytes": 518
+    },
+    "flow/presets/redteam/browser-automation.md": {
+      "sha256": "ac8ca27c0bbb74c3f21600db0e96231bd2343d738fc0776d23b45fd920f43f33",
+      "bytes": 4393
+    },
+    "flow/presets/redteam/chisel-tunnel.md": {
+      "sha256": "3f599ea7fbbda8f5154020131ee20d48a49b4c350da66ffda18fead6836d0b87",
+      "bytes": 6075
+    },
+    "flow/presets/redteam/cn-proxy-pool.md": {
+      "sha256": "0b1aaacd9086739409244213c219a05ecb4d3902057361daf3527a25e0531d0f",
+      "bytes": 4948
+    },
+    "flow/presets/redteam/credential-attack.md": {
+      "sha256": "bee9918024e89ae4474f18b97e658f686802b79ae7c36792659575aa9b16702f",
+      "bytes": 8773
+    },
+    "flow/presets/redteam/dir-bruteforce.md": {
+      "sha256": "54d2f7cf184cd7b196f3a08efc99c957998755087bb634fe0d9f8c82e19fc775",
+      "bytes": 6612
+    },
+    "flow/presets/redteam/fofa-recon.md": {
+      "sha256": "f22ff7fd2395aaefd321be5b692fa539d2d03a5f57ebe1d9e69c28116ee2a6ef",
+      "bytes": 8028
+    },
+    "flow/presets/redteam/frp-tunnel.md": {
+      "sha256": "e659acf4165064f50e5f100a459b611c053598139cf5d824f8b9cb7fee99c5f8",
+      "bytes": 6270
+    },
+    "flow/presets/redteam/fscan-intranet.md": {
+      "sha256": "0f1651c0738abb5514592f7fde2111c78d318e329b218046fdec657dc21eae03",
+      "bytes": 9071
+    },
+    "flow/presets/redteam/gogo-intranet.md": {
+      "sha256": "c15426381a994747f6c188d825ee6dea95413e9a5e050a0ae1dde15902a6f371",
+      "bytes": 9799
+    },
+    "flow/presets/redteam/kimi-webbridge.md": {
+      "sha256": "fd8ab994858fa53bfc8f2a01bf828bf7f172c2d71d8837b7e2d138d20194770c",
+      "bytes": 5803
+    },
+    "flow/presets/redteam/lateral-movement.md": {
+      "sha256": "a2ae528c0dd2469c3ab358cad9effe5625e55ac085bf0c283faddc510bcafd54",
+      "bytes": 7992
+    },
+    "flow/presets/redteam/nuclei-scan.md": {
+      "sha256": "c97d9f4f8005c57cbcab720d4db3d0257fb3e3464b1847f8deacdc3ce3dde9d3",
+      "bytes": 6252
+    },
+    "flow/presets/redteam/passive-recon.md": {
+      "sha256": "7cd975daf73ab7cc917bc2a7a51afec5a15799e3de81b726f829d0a5b3f69c7f",
+      "bytes": 715
+    },
+    "flow/presets/redteam/recon-pipeline.md": {
+      "sha256": "08cd65bed9a742a79a6af763d45da19ec0a66cd8682d9548048ec3ba735fb6e4",
+      "bytes": 6079
+    },
+    "flow/presets/redteam/redteam-setup.md": {
+      "sha256": "703283b7b9424bbffd2cedc6cf6f9f449722e0258e8923f70ffdeb05143552da",
+      "bytes": 6729
+    },
+    "flow/presets/redteam/shell-handler.md": {
+      "sha256": "84d0bfcdd48d478e06ec23ebe4b0f256eb3235ad6434da3f2aee6d403faee0ac",
+      "bytes": 7935
+    },
+    "flow/presets/redteam/suo5-tunnel.md": {
+      "sha256": "4e64b7fc3fdf6248313b7e1f590e943277e5d9a407e3c2dbe19da6c3fab30935",
+      "bytes": 3262
+    },
+    "flow/presets/redteam/unauth-exploit.md": {
+      "sha256": "d70e456d4c0ae0a2b4c2e767dc5c3d0a3131af3be1dc4f3cdc6ed21a8dcd7129",
+      "bytes": 8298
+    },
+    "flow/presets/redteam/vps-reverse-shell.md": {
+      "sha256": "b7708301a2463ae18532387476dbc474254d69ab2f1304d7af29c2f183919d47",
+      "bytes": 9436
+    },
+    "flow/presets/redteam/web-fingerprint.md": {
+      "sha256": "eb6cdd44860b502c42f588cfb7505857e4088b1f0c8114f834ead0d313e2a815",
+      "bytes": 963
+    },
+    "flow/presets/redteam/webshell-toolkit.md": {
+      "sha256": "72fd68be19fb5ef25efae532cc210d22f14633bc05edda23e252a5210cf393ac",
+      "bytes": 6133
+    },
+    "flow/prompt-writer-lock.mjs": {
+      "sha256": "600787717ab1c6c77e91dfc319860532da5338dc6733f42064b1243311d37c19",
+      "bytes": 6390
+    },
     "flow/proxy.mjs": {
-      "sha256": "21b73cda48d53f69ea1ff7dcb76feeb37a90dcec7d04739dfd040c9b7280a697",
-      "bytes": 118461
+      "sha256": "fdddf374bc11378401a3fb8477c58d60118297e2d32407cb022be8a0e5820a77",
+      "bytes": 138159
     },
     "flow/purify.mjs": {
-      "sha256": "13605809cb6f234c7184f70acb3082c35e2cdf09624d57fea795a52b09eb766e",
-      "bytes": 26741
+      "sha256": "c9a0dd6cdfeeb32b67234fd7d23ad80133bb419fd3a4e7926727cf76bfa7bdf0",
+      "bytes": 52607
     },
     "flow/recover.mjs": {
-      "sha256": "9c22d0db90b0a8d6ba85e4e0bfd2d77414bb59b4144dfb0acdb149426f5b71f0",
-      "bytes": 7289
+      "sha256": "d5e90dc9b531e721eb5d9215436063936c79f91d7b4ae9e4a996674862cc0856",
+      "bytes": 11577
+    },
+    "flow/redteam-catalog.mjs": {
+      "sha256": "f200521d1b320e7b6947e7daeef38fdabc6d8ebbea5b861bf28c89ede0d861ec",
+      "bytes": 7149
     },
     "flow/sessions.mjs": {
-      "sha256": "3c2106ff2b41f6a3b14515ed3c953cb57846cb7c4671b56eee27c753aacda0e2",
-      "bytes": 10213
+      "sha256": "b0e320e9b8ceb00eb8ffa06eace0385577efbe8dda35a646a813658e008e9e0f",
+      "bytes": 22796
     },
     "flow/staging.mjs": {
-      "sha256": "c2a386977a27b38a1c42841f21e6e6ef1635d163e617519c032a970831ddc7ca",
-      "bytes": 12204
+      "sha256": "f6cfe017c3dcd8b9ef29b5f30c7b5f0e6e23a03263bdb1375ea8d4d217589625",
+      "bytes": 16760
     },
     "flow/subagent-routing.mjs": {
-      "sha256": "5e2225d7942fa6c7faa0422bf53c906b5234c1b5616fd29a2218def8e1fab7c2",
-      "bytes": 7042
+      "sha256": "aae634233b56d8a6e9aa8212cf50b454679377ee345ac388a4ab6472cb0dbe9d",
+      "bytes": 10195
     },
     "flow/tool-schema.mjs": {
       "sha256": "fd3fff6f1816c7d3f2e3b1b45d23f42f039f76fa252a4787f982d01cded3d33b",
@@ -165,8 +525,8 @@
       "bytes": 11868
     },
     "installer/features.mjs": {
-      "sha256": "462fa40dc88761dccc83ad23006c88ece91e39192caff0e30de81825e0d8e6e2",
-      "bytes": 7592
+      "sha256": "c3fdfab008bbd9d419ffd2cccfc7fb148c41bbeff99e5f9173d4560360a66b74",
+      "bytes": 7746
     },
     "installer/manifest.mjs": {
       "sha256": "ac64c3ecc9cf8386f42d4a77ab21ad5e3dca0a0a0286b110c307dd896e42993f",
@@ -181,28 +541,32 @@
       "bytes": 25609
     },
     "runtime/00-head.js": {
-      "sha256": "665183acccc2ae39f14c3971c062e1069db117f19a4a6ae6fbe92c9a1babcff4",
-      "bytes": 13964
+      "sha256": "7f6cf5eaa331cc94dd5d2de66ff46c584e800cf0a2f8db34039eb88dcd1f6a98",
+      "bytes": 14077
     },
     "runtime/10-guards.js": {
       "sha256": "f4aedd3e4c615f638fe213c3c9304e51467dd6eceb4ae57b7085db47f6155087",
       "bytes": 2542
     },
     "runtime/20-theme-sync.js": {
-      "sha256": "dfaa6dc1dbef759fb5775bde1283d86f37918c871ae04dcab8dcecae0abb7544",
-      "bytes": 7223
+      "sha256": "f2c8ca5c93828637672a53b2172561ee988b4f703d50a4e59c08336fbaa6e1bc",
+      "bytes": 7943
     },
     "runtime/30-antigravity-probe.js": {
-      "sha256": "221e85971028ceab9d3d390c4453b0472b71cacbb0dbae9624c375a8b632340c",
-      "bytes": 9752
+      "sha256": "8c54c3d06217559ae89d649848ac62b4d90762bf1436d66e18ba71167c927785",
+      "bytes": 11142
+    },
+    "runtime/35-context-limit.js": {
+      "sha256": "e35b44d4914ba58b82a0362b6ee35cf9ffd08f720d60ca621b1806690f82dd1b",
+      "bytes": 25787
     },
     "runtime/40-status-machine.js": {
       "sha256": "7e998d91e23065c45861ffdc205e954122ffe2ffc634b0bf26e91edec6c0acbc",
       "bytes": 14564
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "3ede814839631a4c5d183bd6913a97180fc8a7ba6187b14bb02ed9f0ad9792e3",
-      "bytes": 88625
+      "sha256": "c12c5863199e504ca63a81b884708bdc00d53323e7de3be438206080e0a6366a",
+      "bytes": 99305
     },
     "runtime/60-i18n-engine.js": {
       "sha256": "bde426778848d1e40fee45de9f2766968074a6447ede50397ea0679fa9a75559",
@@ -213,12 +577,12 @@
       "bytes": 47906
     },
     "runtime/75-settings-ui.js": {
-      "sha256": "f2b9a93981eff800e6e0b371d500b3bf48e5decf523ea7525223be4c156ffa2b",
-      "bytes": 303021
+      "sha256": "86894125f4b073a7a5ef45aa56bf2857addc3c6a3e8cc523355bd1e0af479aa2",
+      "bytes": 377451
     },
     "runtime/78-flow-mode-picker.js": {
-      "sha256": "c7c3899a8b2b6e855acdd49b46ea78e8cce1fbf7bac546256ca35d56404791c5",
-      "bytes": 31302
+      "sha256": "05e5e8fea6823f00e174a27032c5dba961074fda5ea13f93fd73ee4bfb390904",
+      "bytes": 47556
     },
     "runtime/79-accounts-dashboard.js": {
       "sha256": "43d026ffd3adbe6d6c83bd75588474a1b696f2f3f22e1556b2d49ca1f80e618f",
@@ -245,28 +609,28 @@
       "bytes": 7466
     },
     "styles/30-telemetry.css": {
-      "sha256": "935f615f397506feaf2753c68c3c3a377488d87d679c3c55ed955c0efe323d22",
-      "bytes": 55523
+      "sha256": "800c81ca46ac196c61ed6ecf901121b4692e635ba9e09b2b117383aada043d5f",
+      "bytes": 67452
     },
     "styles/40-prompt-suggestions.css": {
       "sha256": "e0c9a7d7e146e2771fd8c93dd8ccf8c6e7d9d8114743508b3712b2be77fe9206",
       "bytes": 2817
     },
     "styles/45-settings-ui.css": {
-      "sha256": "0acce2e8bc57a1ee4ffbd03508d7a1341d7c25493caf6b5a4a860b660cd63df8",
-      "bytes": 46344
+      "sha256": "b033f48048474c895456e60a1017b155f144c1e043516df44680cce21b70c8aa",
+      "bytes": 50747
     },
     "styles/48-flow-mode-picker.css": {
-      "sha256": "0e81d5cc63068505e1ae584468907f91262b1af6bd0424a061ceb36637d32c3e",
-      "bytes": 6155
+      "sha256": "1c5b89f76b45838981c023dfca1be38645725138ad72a00b03d0ff627e57cd67",
+      "bytes": 10971
     },
     "styles/49-accounts-dashboard.css": {
       "sha256": "d0545f53c81f53d999c2c3a8a756f4cd8dbd05f227ece6cdc9ebd14ff846478d",
       "bytes": 56174
     },
     "upstreams.json": {
-      "sha256": "d58ee2ddea8b75cb764d9f6885f204ccd2af9c23b42e30c13bf362ce20934847",
-      "bytes": 6507
+      "sha256": "1db134a5d3e78db63f7baf353d77c597878b9617c63fea6c9e0ad8bec3a061f5",
+      "bytes": 22290
     }
   }
 }

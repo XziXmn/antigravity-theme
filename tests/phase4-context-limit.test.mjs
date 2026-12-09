@@ -1,0 +1,716 @@
+/**
+ * tests/phase4-context-limit.test.mjs — 上下文窗口突破、原生压缩自愈、单写者互斥的回归测试。
+ *
+ * 覆盖 Phase 4 的六条链路：
+ *   1. Magpie 令牌预算：`maxOutputTokens` 永远不得顶到窗口上限，否则上游会把输出预算当成输入预算；
+ *   2. 渲染进程拦截层：只信任调用参数里的会话 id，绝不从 URL 推断，且补丁必须保留 jspb 原型；
+ *   3. 遥测五级回退：会话 > 全局 > 目录 > 宿主上报 > 兜底，档位切换要能被渲染成按钮；
+ *   4. 压缩自愈与 429 单模型隔离：压缩标记只活一轮；一个模型被限流不许拖累另一个；
+ *   5. 单写者互斥：租约有效时 hook 让位，过期后自动恢复；同轮去重与跨轮放行都不许误伤；
+ *   6. 配置补丁归一化：非法小值必须被丢掉，不能把 256K 的门槛写成 100。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+
+import { clampMagpieTokenBudget, lookupMagpieModelContextWindow } from '../core/flow/magpie-client.mjs';
+import { sanitizeConfigPatch } from '../core/daemon/paths.mjs';
+import { resolveContextLimitWithSource } from '../core/daemon/sqlite-metrics.mjs';
+import { buildTurnSummaries, buildMetricsTooltipHtml } from '../core/daemon/telemetry-renderer.mjs';
+import { createFlowSessionStore } from '../core/flow/sessions.mjs';
+import { createFlowProxyServer } from '../core/flow/proxy.mjs';
+import { buildGeminiSse } from '../core/flow/purify.mjs';
+import { evaluateSystemPromptHook } from '../core/daemon/hook-runner.mjs';
+import {
+  WRITER_LEASE_TTL_MS,
+  claimWriterLease,
+  describeWriterLease,
+  isOtherWriterActive,
+  readHookStateFileSafe,
+  readWriterLease,
+  releaseWriterLease,
+  renewWriterLease
+} from '../core/flow/prompt-writer-lock.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CONTEXT_LIMIT_SRC = fs.readFileSync(path.join(HERE, '..', 'core', 'runtime', '35-context-limit.js'), 'utf8');
+
+/* -------------------------------------------------------------------------------------------- */
+/* 1. Magpie 令牌预算与目录查询                                                                   */
+/* -------------------------------------------------------------------------------------------- */
+
+test('magpie token budget: output budget never eats the whole window', () => {
+  // 回归根因：上游把 256000 同时当窗口和输出上限，输入预算被压到 0，请求必然被拒。
+  const both = clampMagpieTokenBudget({ contextWindow: 256000, maxOutputTokens: 256000 });
+  assert.equal(both.contextWindow, 256000);
+  assert.equal(both.maxOutputTokens, 64000);
+  assert.ok(both.maxOutputTokens < both.contextWindow);
+
+  // 四分之一的硬上限：大窗口也只放 65536 出去。
+  assert.deepEqual(clampMagpieTokenBudget({ contextWindow: 500000 }), { contextWindow: 500000, maxOutputTokens: 65536 });
+
+  // 小窗口走 1024 的下限，且仍低于窗口本身。
+  const tiny = clampMagpieTokenBudget({ contextWindow: 2000 });
+  assert.deepEqual(tiny, { contextWindow: 2000, maxOutputTokens: 1024 });
+
+  // 缺参数时按 200000 兜底，输出取四分之一。
+  assert.deepEqual(clampMagpieTokenBudget({}), { contextWindow: 200000, maxOutputTokens: 50000 });
+});
+
+test('magpie model window: override beats catalogue, catalogue beats cached list', () => {
+  const variantsById = new Map([
+    [
+      'claude-sonnet-4.5',
+      { variantId: 'ag-mp-1', placeholder: 'MODEL_PLACEHOLDER_M1', model: 'claude-sonnet-4.5', contextWindow: 1000000 }
+    ]
+  ]);
+  assert.equal(lookupMagpieModelContextWindow('claude-sonnet-4.5', { catalogIndex: { variantsById } }), 1000000);
+  assert.equal(
+    lookupMagpieModelContextWindow('claude-sonnet-4.5', {
+      catalogIndex: { variantsById },
+      magpieCfg: { modelContextOverrides: { 'ag-mp-1': 900000 } }
+    }),
+    900000
+  );
+  assert.equal(
+    lookupMagpieModelContextWindow('claude-sonnet-4.5', { magpieCfg: { modelContextOverrides: { 'claude-sonnet-4.5': 500000 } } }),
+    500000
+  );
+
+  // 目录里只有上游 id 时按 name / displayName / ownedBy:id 三种拼法大小写不敏感匹配。
+  const allModelsById = new Map([
+    ['k1', { id: 'Gemini-Pro', displayName: 'Gemini Pro', ownedBy: 'google', contextWindow: 2000000 }]
+  ]);
+  assert.equal(lookupMagpieModelContextWindow('gemini-pro', { catalogIndex: { allModelsById } }), 2000000);
+  assert.equal(lookupMagpieModelContextWindow('google/Gemini-Pro', { catalogIndex: { allModelsById } }), 2000000);
+
+  assert.equal(lookupMagpieModelContextWindow('GPT-X', { cachedModels: [{ id: 'gpt-x', contextWindow: 400000 }] }), 400000);
+
+  assert.equal(lookupMagpieModelContextWindow('nope', { catalogIndex: { variantsById } }), 0);
+  assert.equal(lookupMagpieModelContextWindow('', {}), 0);
+  assert.equal(lookupMagpieModelContextWindow(null, {}), 0);
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 2. 渲染进程上下文拦截模块                                                                      */
+/* -------------------------------------------------------------------------------------------- */
+
+/**
+ * 把 runtime 片段载进 vm。
+ *
+ * 沙箱故意不提供 `addEventListener`：该模块只在存在监听接口时才起轮询定时器，缺了它单测
+ * 就能完全同步地跑完，不会有句柄泄漏。
+ */
+function loadContextLimitModule({ boot = undefined, storage = new Map(), location = undefined } = {}) {
+  const localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k)
+  };
+  const win = { localStorage };
+  if (location) win.location = location;
+  const sandbox = { window: win, localStorage, console, boot };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(CONTEXT_LIMIT_SRC, ctx, { filename: '35-context-limit.js' });
+  return { api: win.__ag_ctx_limit, storage };
+}
+
+test('context limit module: only the four offered tiers are valid', () => {
+  const { api } = loadContextLimitModule();
+  for (const v of [0, 256000, 500000, 1000000]) assert.equal(api.isValidContextLimit(v), true, `${v} should be valid`);
+  for (const v of [100, -1, 1, 'abc', undefined]) assert.equal(api.isValidContextLimit(v), false, `${String(v)} should be rejected`);
+  // null 会被 Number() 折成 0，而 0 就是「跟随自动档」，所以这里必须算合法。
+  assert.equal(api.isValidContextLimit(null), true);
+});
+
+test('context limit module: conversation ids are trimmed and length-capped', () => {
+  const { api } = loadContextLimitModule();
+  assert.equal(api.cleanCascadeId('  abc  '), 'abc');
+  assert.equal(api.cleanCascadeId('x'.repeat(128)), 'x'.repeat(128));
+  assert.equal(api.cleanCascadeId('x'.repeat(129)), '');
+  assert.equal(api.cleanCascadeId(null), '');
+  assert.equal(api.cleanCascadeId(undefined), '');
+  assert.equal(api.cleanCascadeId('   '), '');
+});
+
+test('context limit module: id comes from arguments only, never from the route', () => {
+  // 路由 /c/<id> 是当前聚焦的标签页，侧边提问、后台草稿共用同一个地址，从那里推断必然串号。
+  const { api } = loadContextLimitModule({ location: { pathname: '/c/wrong-id' } });
+  assert.equal(api.extractExplicitCascadeId({}), '');
+  assert.equal(api.extractExplicitCascadeId({ cascadeId: 'a' }), 'a');
+  assert.equal(api.extractExplicitCascadeId({ conversationId: 'b' }), 'b');
+  assert.equal(api.extractExplicitCascadeId({ trajectoryId: 'c' }), 'c');
+  assert.equal(api.extractExplicitCascadeId({ cascadeConfig: { cascadeId: 'd' } }), 'd');
+  assert.equal(api.extractExplicitCascadeId({ config: { trajectoryId: 'e' } }), 'e');
+  assert.equal(api.extractExplicitCascadeId({ cascadeId: '   ' }), '');
+  assert.equal(api.extractExplicitCascadeId(null), '');
+});
+
+test('context limit module: the /compact commit is left alone', () => {
+  const { api } = loadContextLimitModule();
+  assert.equal(api.isAutoCommitRequest({ isAutoCommit: true }), true);
+  assert.equal(api.isAutoCommitRequest({ autoCommit: true }), true);
+  assert.equal(api.isAutoCommitRequest({ kind: 'compact' }), true);
+  assert.equal(api.isAutoCommitRequest({ requestKind: 'auto-commit' }), true);
+  assert.equal(api.isAutoCommitRequest({ cascadeConfig: { isAutoCommit: true } }), true);
+  assert.equal(api.isAutoCommitRequest({ kind: 'normal' }), false);
+  assert.equal(api.isAutoCommitRequest({}), false);
+  assert.equal(api.isAutoCommitRequest(null), false);
+});
+
+test('context limit module: a limit is clamped to the model budget only when the numbers are sane', () => {
+  const { api } = loadContextLimitModule();
+  assert.equal(api.clampLimitToModelBudget(500000, { maxTokens: 500000, maxOutputTokens: 65536 }, null), 434464);
+  // 窗口与输出打成同一个数时无法反推输入预算，宁可不动也不要猜。
+  assert.equal(api.clampLimitToModelBudget(500000, { maxTokens: 500000, maxOutputTokens: 500000 }, null), 500000);
+  assert.equal(api.clampLimitToModelBudget(0, {}, null), 0);
+});
+
+test('context limit module: patching keeps the jspb prototype and is idempotent', () => {
+  const { api } = loadContextLimitModule();
+  api.setSessionLimit('cid-1', 500000, { silent: true });
+
+  const proto = { __marker: 1 };
+  const cfg = Object.assign(Object.create(proto), { checkpointConfig: {} });
+  const out = api.patchResolveConfig(cfg, { cascadeId: 'cid-1' });
+  assert.equal(out.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(out.checkpointConfig.tokenThreshold, 500000);
+  // 宿主用 jspb 序列化，丢掉原型就丢了 toJSON / serializeBinary。
+  assert.equal(Object.getPrototypeOf(out), proto);
+  assert.notEqual(out, cfg);
+
+  // 已经写对了就返回原引用，避免每轮都产生新对象打断宿主的引用比较。
+  assert.equal(api.patchResolveConfig(out, { cascadeId: 'cid-1' }), out);
+
+  const cfgNoId = Object.assign(Object.create(proto), { checkpointConfig: {} });
+  assert.equal(api.patchResolveConfig(cfgNoId, {}), cfgNoId);
+
+  const cfgCommit = Object.assign(Object.create(proto), { checkpointConfig: {} });
+  assert.equal(api.patchResolveConfig(cfgCommit, { cascadeId: 'cid-1', isAutoCommit: true }), cfgCommit);
+
+  const cfgOther = Object.assign(Object.create(proto), { checkpointConfig: {} });
+  assert.equal(api.patchResolveConfig(cfgOther, { cascadeId: 'cid-unknown' }), cfgOther);
+});
+
+test('context limit module: the send wrapper stamps the resolved window', () => {
+  const { api } = loadContextLimitModule();
+  api.setSessionLimit('cid-1', 500000, { silent: true });
+
+  const calls = [];
+  const service = {
+    forkConversation() {},
+    sendUserCascadeMessage(...args) {
+      calls.push(args);
+    }
+  };
+
+  // 宿主的 Service 挂在 FunctionComponent (tag 10) 的 context value 上。
+  const node = {};
+  node['__reactFiber$phase4'] = { tag: 5, return: { tag: 10, memoizedProps: { value: service }, return: null } };
+  assert.equal(api.findSendServiceFrom(node), service);
+  assert.equal(api.tryHookSendService(service), true);
+
+  service.sendUserCascadeMessage({ cascadeId: 'cid-1', cascadeConfig: { checkpointConfig: {} } });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
+
+  api.restoreOriginalSend();
+  service.sendUserCascadeMessage({ cascadeId: 'cid-1', cascadeConfig: { checkpointConfig: {} } });
+  assert.equal(calls.length, 2);
+  // 还原之后必须回到未打补丁的形态。
+  assert.equal(calls[1][0].cascadeConfig.checkpointConfig.maxTokenLimit, undefined);
+});
+
+test('context limit module: per-conversation overrides are capped at 256 entries', () => {
+  const { api } = loadContextLimitModule();
+  for (let i = 0; i < 300; i++) api.setSessionLimit(`c${i}`, 500000, { silent: true });
+  const list = api.listSessionLimits();
+  assert.equal(list.length, 256);
+  assert.equal(
+    list.some((x) => x.cascadeId === 'c0'),
+    false
+  );
+  assert.equal(
+    list.some((x) => x.cascadeId === 'c43'),
+    false
+  );
+  assert.equal(
+    list.some((x) => x.cascadeId === 'c299'),
+    true
+  );
+});
+
+test('context limit module: the boot payload outranks a stale localStorage entry', () => {
+  const stale = new Map([['ag_theme_ctx_limit_global', '256000']]);
+  assert.equal(loadContextLimitModule({ storage: stale, boot: { manualContextLimit: 500000 } }).api.getGlobalLimit(), 500000);
+
+  const staleHigh = new Map([['ag_theme_ctx_limit_global', '500000']]);
+  assert.equal(loadContextLimitModule({ storage: staleHigh, boot: { contextLimit: 'auto' } }).api.getGlobalLimit(), 0);
+
+  assert.equal(loadContextLimitModule().api.getGlobalLimit(), 0);
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 3. 遥测五级回退、轮次汇总与 tooltip                                                            */
+/* -------------------------------------------------------------------------------------------- */
+
+test('telemetry fallback chain: session > global > catalogue > host > default', () => {
+  const all = { sessionLim: 500000, manualLim: 256000, magpieLim: 1000000, nativeLim: 128000 };
+  assert.deepEqual(resolveContextLimitWithSource(all), { limit: 500000, source: 'session', magpieLim: 1000000 });
+  assert.deepEqual(resolveContextLimitWithSource({ ...all, sessionLim: 0 }), {
+    limit: 256000,
+    source: 'global',
+    magpieLim: 1000000
+  });
+  assert.deepEqual(resolveContextLimitWithSource({ ...all, sessionLim: 0, manualLim: 0 }), {
+    limit: 1000000,
+    source: 'magpie',
+    magpieLim: 1000000
+  });
+  // 走到宿主上报或兜底时，目录值不再参与，免得徽章自称 Magpie 却显示别人的窗口。
+  assert.deepEqual(resolveContextLimitWithSource({ ...all, sessionLim: 0, manualLim: 0, magpieLim: 0 }), {
+    limit: 128000,
+    source: 'protobuf',
+    magpieLim: 0
+  });
+  assert.deepEqual(resolveContextLimitWithSource({ sessionLim: 0, manualLim: 0, magpieLim: 0, nativeLim: 0 }), {
+    limit: 256000,
+    source: 'fallback',
+    magpieLim: 0
+  });
+});
+
+test('turn summaries: a session override becomes the denominator', () => {
+  const turns = buildTurnSummaries(
+    [
+      {
+        idx: 0,
+        maxStepIdx: 3,
+        inTok: 1000,
+        cacheWrite: 0,
+        cacheRead: 0,
+        outTok: 100,
+        thinkTok: 0,
+        respTok: 100,
+        stream: 5,
+        totDur: 5,
+        ctx: 128000,
+        maxCtx: 0,
+        ttft: 0.5,
+        modelName: 'm'
+      }
+    ],
+    [0],
+    0,
+    256000,
+    500000
+  );
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].contextLimit, 500000);
+  assert.equal(turns[0].limitStr, '500k');
+  assert.equal(turns[0].ctxPct, 26);
+});
+
+test('telemetry tooltip: source badge and the four quick tiers are rendered', () => {
+  const last = {
+    idx: 0,
+    ctx: 128000,
+    cacheWrite: 0,
+    inTok: 1000,
+    cacheRead: 0,
+    ttft: 0.5,
+    stream: 5,
+    thinkTok: 0,
+    respTok: 100,
+    modelName: 'm',
+    totDur: 5,
+    outTok: 100,
+    replace: (x) => x
+  };
+  const html = buildMetricsTooltipHtml({
+    genIdx: 1,
+    streamTps: 20,
+    e2eTps: 20,
+    streamTpsValid: true,
+    last,
+    lastCacheRate: '0.0%',
+    ctxPct: 25,
+    contextLimitTokens: 500000,
+    contextLimitSource: 'session',
+    sessionContextLimit: 500000,
+    limitKStr: '500K',
+    remainCtx: 372000,
+    compactedPending: false,
+    compactSummaryKb: 0,
+    compactingNow: false,
+    slashCompactHint: false,
+    generatingPending: false,
+    pendingRetrying: false,
+    lastErrorMsg: '',
+    turnSteps: 4,
+    turnOut: 100,
+    turnThink: 0,
+    turnResp: 100,
+    turnDur: 5,
+    userStepsCount: 1,
+    validCount: 1,
+    totalStepsCount: 4,
+    totalIn: 1000,
+    totalCacheWrite: 0,
+    totalCache: 0,
+    totalPrompt: 1000,
+    sessionCacheRate: '0.0%',
+    totalOut: 100,
+    totalThink: 0,
+    totalResp: 100
+  });
+
+  assert.ok(html.includes('ag-tt-ctx-src'), 'source badge must exist');
+  assert.ok(html.includes('data-src="session"'), 'source badge must say session');
+  assert.ok(html.includes('会话覆写'), 'source badge must be readable');
+  assert.equal((html.match(/data-ag-ctx-limit="/g) || []).length, 4);
+  assert.match(html, /data-ag-ctx-limit="500000" aria-pressed="true"/);
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 4. 原生压缩自愈 + 429 单模型隔离                                                               */
+/* -------------------------------------------------------------------------------------------- */
+
+test('session store: the compaction flag survives exactly one turn', () => {
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const st = store.markCompacted('traj-1', { model: 'claude-x', summaryBytes: 1234 });
+  assert.equal(st.needsSeatReinject, true);
+  assert.equal(st.compactionCount, 1);
+  assert.equal(st.lastCompactSummaryBytes, 1234);
+  assert.equal(st.lastCompactModel, 'claude-x');
+
+  assert.equal(store.getRuntimeState('traj-1').needsSeatReinject, true);
+  assert.equal(store.consumeCompactedFlag('traj-1'), true);
+  assert.equal(store.consumeCompactedFlag('traj-1'), false);
+
+  store.markCompacted('traj-1');
+  const again = store.getRuntimeState('traj-1');
+  assert.equal(again.compactionCount, 2);
+  assert.equal(again.needsSeatReinject, true);
+});
+
+function listenServer(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve(server.address().port);
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function httpPost(port, reqPath, bodyObj) {
+  const raw = JSON.stringify(bodyObj);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: reqPath,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) }
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      }
+    );
+    req.on('error', reject);
+    req.end(raw);
+  });
+}
+
+function getJson(port, reqPath) {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: '127.0.0.1', port, path: reqPath }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      })
+      .on('error', reject);
+  });
+}
+
+test('429 cooldown: one rate-limited model never blocks another', async () => {
+  const counters = Object.create(null);
+  const mockUpstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      let model = '';
+      try {
+        model = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.model || '';
+      } catch {}
+      counters[model] = (counters[model] || 0) + 1;
+      if (model === 'claude-model-a') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 429, message: 'quota' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(buildGeminiSse('ok', { finishReason: 'STOP' }));
+    });
+  });
+  const upPort = await listenServer(mockUpstream);
+
+  const leaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-phase4-lease-'));
+  const hookStatePath = path.join(leaseDir, '.hook-prompt-state.json');
+
+  const store = createFlowSessionStore({ getDefaultMode: () => 'writing' });
+  const proxyApi = createFlowProxyServer({
+    getConfig: () => ({
+      upstream: `http://127.0.0.1:${upPort}`,
+      defaultMode: 'writing',
+      modelPattern: 'claude',
+      writingSeat: 'WRITING_SEAT',
+      defaultSeat: 'DEFAULT_SEAT',
+      judgeEnabled: false,
+      refusalRewrite: false,
+      softenEnabled: false,
+      // 续写会让同一份请求再打几次上游，计数断言就失去意义了。
+      maxContinuations: 0
+    }),
+    getSystemPrompt: () => ({ enabled: true, mode: 'flow-proxy', text: 'PROXY_SP' }),
+    getActiveMainSessions: () => [],
+    sessionStore: store,
+    hookStatePath
+  });
+  const proxyPort = await listenServer(proxyApi.server);
+
+  const CID_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const CID_B = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const REQ_PATH = '/v1internal:streamGenerateContent?alt=sse';
+  const body = (model, cid, text) => ({
+    model,
+    request: { labels: { trajectory_id: cid }, contents: [{ role: 'user', parts: [{ text }] }] }
+  });
+
+  try {
+    const a1 = await httpPost(proxyPort, REQ_PATH, body('claude-model-a', CID_A, 'first'));
+    assert.equal(a1.status, 200);
+    assert.equal(counters['claude-model-a'], 1);
+
+    // 第二次必须被冷却短路：客户端仍拿到 200 的降级文案，但上游一次都不该再碰。
+    const a2 = await httpPost(proxyPort, REQ_PATH, body('claude-model-a', CID_A, 'second'));
+    assert.equal(a2.status, 200);
+    assert.equal(counters['claude-model-a'], 1, 'a cooled model must not reach the upstream again');
+
+    const b1 = await httpPost(proxyPort, REQ_PATH, body('claude-model-b', CID_B, 'other model'));
+    assert.equal(b1.status, 200);
+    assert.equal(counters['claude-model-b'], 1, 'the healthy model must still get one clean call');
+    assert.ok(b1.body.includes('ok'));
+
+    const diag = await getJson(proxyPort, '/ag-flow/diag');
+    assert.ok(diag.quotaCooldownByModel['claude-model-a'] > 0);
+    assert.equal('claude-model-b' in diag.quotaCooldownByModel, false);
+
+    const health = proxyApi.getHealth();
+    assert.ok(health.quotaCooldownByModel['claude-model-a'] > 0);
+    assert.equal('claude-model-b' in health.quotaCooldownByModel, false);
+
+    // flow-proxy 生效时应当持有单写者租约，hook 才能看到并让位。
+    assert.equal(diag.writerLease?.owner, 'flow-proxy');
+    assert.ok(diag.writerLease?.msLeft > 0);
+  } finally {
+    await closeServer(proxyApi.server);
+    await closeServer(mockUpstream);
+    fs.rmSync(leaseDir, { recursive: true, force: true });
+  }
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 5. 单写者互斥 + Hook 补丁                                                                     */
+/* -------------------------------------------------------------------------------------------- */
+
+test('writer lease: claim keeps session hashes, release only removes your own lock', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-phase4-lock-'));
+  const statePath = path.join(dir, '.hook-prompt-state.json');
+  try {
+    fs.writeFileSync(statePath, JSON.stringify({ 'cid-old': { hash: 'h1', mode: 'default', at: 5 } }) + '\n', 'utf8');
+
+    const claimed = claimWriterLease(statePath, { owner: 'flow-proxy', pid: 123, nowMs: 1000 });
+    assert.deepEqual(claimed, { owner: 'flow-proxy', pid: 123, ttlMs: WRITER_LEASE_TTL_MS, updatedAt: 1000 });
+    assert.equal(WRITER_LEASE_TTL_MS, 90_000);
+    // 会话 hash 与租约共用一个文件，认领时不许把它们洗掉。
+    assert.equal(readHookStateFileSafe(statePath)['cid-old'].hash, 'h1');
+
+    assert.equal(isOtherWriterActive(statePath, 'hook', 1000), true);
+    assert.equal(isOtherWriterActive(statePath, 'flow-proxy', 1000), false);
+    // 恰好在 TTL 边界即算过期，不会永久锁死提示通道。
+    assert.equal(isOtherWriterActive(statePath, 'hook', 1000 + WRITER_LEASE_TTL_MS), false);
+
+    assert.deepEqual(describeWriterLease(statePath, 1000), {
+      owner: 'flow-proxy',
+      pid: 123,
+      ttlMs: WRITER_LEASE_TTL_MS,
+      updatedAt: 1000,
+      msLeft: WRITER_LEASE_TTL_MS
+    });
+
+    assert.equal(renewWriterLease(statePath, { owner: 'hook', nowMs: 2000 }), false);
+    assert.equal(renewWriterLease(statePath, { owner: 'flow-proxy', pid: 123, nowMs: 2000 }), true);
+
+    assert.equal(releaseWriterLease(statePath, 'hook'), false);
+    assert.equal(releaseWriterLease(statePath, 'flow-proxy'), true);
+    assert.equal(readWriterLease(statePath), null);
+    // 释放后会话条目还在。
+    assert.equal(readHookStateFileSafe(statePath)['cid-old'].hash, 'h1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hook: a live proxy lease makes the hook step aside, an expired one does not', () => {
+  const cfg = {
+    enabled: true,
+    customSystemPrompt: { enabled: true, mode: 'pre-invocation', text: 'LEASE_PROMPT', everyInvocation: false }
+  };
+  const CID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  const yielded = evaluateSystemPromptHook(
+    { hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID },
+    cfg,
+    null,
+    { __lease: { owner: 'flow-proxy', pid: 1, ttlMs: 90_000, updatedAt: Date.now() } }
+  );
+  assert.deepEqual(yielded, {});
+
+  const injected = evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID }, cfg, null, {
+    __lease: { owner: 'flow-proxy', pid: 1, ttlMs: 90_000, updatedAt: Date.now() - 90_001 }
+  });
+  assert.equal(injected.injectSteps?.[0]?.systemMessage?.systemMessage, 'LEASE_PROMPT');
+});
+
+test('hook: one user turn is deduped, the next turn is not', () => {
+  const cfg = {
+    enabled: true,
+    customSystemPrompt: { enabled: true, mode: 'pre-invocation', text: 'DEDUP_PROMPT', everyInvocation: false }
+  };
+  const CID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const state = {};
+
+  const first = evaluateSystemPromptHook(
+    { hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID, lastUserInput: 'hello' },
+    cfg,
+    null,
+    state
+  );
+  assert.equal(first.injectSteps?.[0]?.systemMessage?.systemMessage, 'DEDUP_PROMPT');
+
+  // 同一轮的第二次调用：提示文本没变，跳过。
+  assert.deepEqual(
+    evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID, lastUserInput: 'hello' }, cfg, null, state),
+    {}
+  );
+
+  // 换了一轮用户输入：必须重新铺一遍。
+  assert.equal(
+    evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID, lastUserInput: 'world' }, cfg, null, state)
+      .injectSteps?.[0]?.systemMessage?.systemMessage,
+    'DEDUP_PROMPT'
+  );
+});
+
+test('hook: a compaction counter rollback forces re-injection', () => {
+  const cfg = {
+    enabled: true,
+    customSystemPrompt: { enabled: true, mode: 'pre-invocation', text: 'RESET_PROMPT', everyInvocation: false }
+  };
+  const CID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const state = {};
+
+  const before = evaluateSystemPromptHook(
+    { hookEventName: 'PreInvocation', invocationNum: 5, cascadeId: CID, lastUserInput: 'same' },
+    cfg,
+    null,
+    state
+  );
+  assert.equal(before.injectSteps?.[0]?.systemMessage?.systemMessage, 'RESET_PROMPT');
+  assert.equal(state[CID].lastInvocationNum, 5);
+
+  // 宿主压完上下文把 invocationNum 重置回 1：同一句用户输入也要重注。
+  const after = evaluateSystemPromptHook(
+    { hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID, lastUserInput: 'same' },
+    cfg,
+    null,
+    state
+  );
+  assert.equal(after.injectSteps?.[0]?.systemMessage?.systemMessage, 'RESET_PROMPT');
+});
+
+test('hook: payloads without a turn key keep the legacy skip behaviour', () => {
+  const cfg = {
+    enabled: true,
+    customSystemPrompt: { enabled: true, mode: 'pre-invocation', text: 'LEGACY_PROMPT', everyInvocation: false }
+  };
+  const CID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const state = {};
+
+  assert.equal(
+    evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID }, cfg, null, state).injectSteps?.[0]
+      ?.systemMessage?.systemMessage,
+    'LEGACY_PROMPT'
+  );
+  assert.deepEqual(evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID }, cfg, null, state), {});
+});
+
+test('hook: everyInvocation still dedupes inside one turn and re-fires on the next', () => {
+  const cfg = {
+    enabled: true,
+    customSystemPrompt: { enabled: true, mode: 'pre-invocation', text: 'EVERY_PROMPT', everyInvocation: true }
+  };
+  const CID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeeee';
+  const state = {};
+
+  const a = evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 1, cascadeId: CID, lastUserInput: 'aa' }, cfg, null, state);
+  const b = evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 2, cascadeId: CID, lastUserInput: 'aa' }, cfg, null, state);
+  const c = evaluateSystemPromptHook({ hookEventName: 'PreInvocation', invocationNum: 3, cascadeId: CID, lastUserInput: 'bb' }, cfg, null, state);
+
+  assert.ok(a.injectSteps);
+  assert.deepEqual(b, {});
+  assert.ok(c.injectSteps);
+});
+
+test('hook runner: writing state back preserves the proxy lease', () => {
+  // writeHookStateSafe 是私有函数，跑 CLI 会落到仓库的 user/，所以这里只做源码级断言。
+  const src = fs.readFileSync(path.join(HERE, '..', 'core', 'daemon', 'hook-runner.mjs'), 'utf8');
+  assert.match(src, /if \(stateObj\.__lease && typeof stateObj\.__lease === 'object'\) clean\.__lease = \{ \.\.\.stateObj\.__lease \};/);
+  assert.match(src, /k !== '__lease'/);
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 6. 配置补丁归一化                                                                              */
+/* -------------------------------------------------------------------------------------------- */
+
+test('config patch: contextLimit normalises to auto or a real token count', () => {
+  assert.deepEqual(sanitizeConfigPatch({}, { contextLimit: 'auto' }), { contextLimit: 'auto' });
+  assert.deepEqual(sanitizeConfigPatch({}, { contextLimit: 0 }), { contextLimit: 'auto' });
+  assert.deepEqual(sanitizeConfigPatch({}, { contextLimit: '' }), { contextLimit: 'auto' });
+  assert.deepEqual(sanitizeConfigPatch({}, { contextLimit: 500000 }), { contextLimit: 500000 });
+  assert.deepEqual(sanitizeConfigPatch({}, { contextLimit: 1000000 }), { contextLimit: 1000000 });
+  // 小于 8192 的数是脏数据，宁可继续用旧值也不要写进去把门槛压到 100。
+  assert.deepEqual(sanitizeConfigPatch({ contextLimit: 500000 }, { contextLimit: 100 }), { contextLimit: 500000 });
+});

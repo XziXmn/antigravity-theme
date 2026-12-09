@@ -925,7 +925,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   font-size: 10px !important;
   line-height: 1.4 !important;
 }
@@ -934,6 +934,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex: 0 0 auto;
   color: var(--ag-tt-ink-2) !important;
   white-space: nowrap;
 }
@@ -944,6 +945,10 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   text-align: right;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #ag-live-metrics-tooltip .ag-tt-comp-dot {
@@ -966,6 +971,58 @@
 #ag-live-metrics-tooltip .ag-tt-comp-dot.is-active {
   background-color: var(--ag-tt-brand);
   box-shadow: 0 0 0 2px rgba(43, 127, 255, 0.22);
+}
+
+#ag-live-metrics-tooltip .ag-tt-comp-dot.is-warn {
+  background-color: #D97706;
+}
+
+#ag-live-metrics-tooltip .ag-tt-comp-dot.is-info {
+  background-color: var(--ag-tt-brand);
+}
+
+/* Cache-drop attribution: one compact row, only rendered while the drop is real. */
+#ag-live-metrics-tooltip .ag-tt-cache-drop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+  font-size: 10px !important;
+  line-height: 1.4 !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-cache-drop-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  color: var(--ag-tt-ink-2) !important;
+  white-space: nowrap;
+}
+
+#ag-live-metrics-tooltip .ag-tt-cache-drop-val {
+  color: var(--ag-tt-ink) !important;
+  font-weight: 500 !important;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#ag-live-metrics-tooltip .ag-tt-cache-drop.is-warn .ag-tt-cache-drop-val {
+  color: #B45309 !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-cache-drop.is-info .ag-tt-cache-drop-val {
+  color: var(--ag-tt-ink-2) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-cache-drop.is-warn .ag-tt-cache-drop-val {
+  color: #FBBF24 !important;
 }
 
 #ag-live-metrics-tooltip .ag-tt-footer {
@@ -1749,83 +1806,186 @@
 }
 
 /* ============================================================================
- * Flow Sliding Compaction: Composer Rim Glow + Bottom Pill In-Place Swap
+ * Native Compaction: Composer Rim Aurora + Bottom Pill In-Place Swap
+ *
+ * The old effect spun a 1400px pseudo-element, which on a 768x83 composer made the long edges
+ * race past the short ones and left the corners visibly off-radius. Animating the conic gradient's
+ * own angle keeps the light travelling evenly around the border, and painting the gradient on the
+ * rim itself (masked down to a 2px track) means the radius always matches the card it sits on.
  * ============================================================================ */
+@property --ag-compact-rim-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+[id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx],
+[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx],
+.surface-composer > .surface-composer-card[data-ag-compact-fx],
+.surface-composer-card[data-ag-compact-fx] {
+  position: relative !important;
+}
+
 [id="antigravity.agentSidePanelInputBox"] .surface-composer-card .ag-composer-compact-rim,
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card .ag-composer-compact-rim {
+[id="antigravity.agentSidePanelInputBox"] > div.bg-card .ag-composer-compact-rim,
+.surface-composer > .surface-composer-card .ag-composer-compact-rim {
   position: absolute !important;
-  inset: -1.5px !important;
-  border-radius: inherit !important;
-  padding: 1.5px !important;
+  inset: -1px !important;
+  box-sizing: border-box !important;
+  border-radius: calc(var(--nux-composer-radius, 20px) + 1px) !important;
+  padding: 2px !important;
   pointer-events: none !important;
-  z-index: 2 !important;
-  overflow: hidden !important;
+  z-index: 3 !important;
   opacity: 0;
-  transition: opacity 0.3s ease;
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  transition: opacity 0.28s ease;
+  background: conic-gradient(
+    from var(--ag-compact-rim-angle, 0deg),
+    transparent 0deg 8deg,
+    rgba(79, 70, 229, 0.10) 26deg,
+    #4F46E5 52deg,
+    #2B7FFF 78deg,
+    #38BDF8 104deg,
+    rgba(56, 189, 248, 0.10) 130deg,
+    transparent 152deg 188deg,
+    rgba(43, 127, 255, 0.08) 206deg,
+    rgba(56, 189, 248, 0.55) 232deg,
+    rgba(129, 140, 248, 0.75) 258deg,
+    rgba(56, 189, 248, 0.10) 284deg,
+    transparent 308deg 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;
   -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;
   mask-composite: exclude;
 }
 
-[id="antigravity.agentSidePanelInputBox"] .surface-composer-card .ag-composer-compact-rim::before,
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card .ag-composer-compact-rim::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 1400px;
-  height: 1400px;
-  margin-left: -700px;
-  margin-top: -700px;
-  will-change: transform;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 205deg,
-    #4F46E5 255deg,
-    #2B7FFF 305deg,
-    #38BDF8 338deg,
-    transparent 360deg
-  );
-  animation: ag-compact-rim-spin 2.4s linear infinite !important;
-}
-
 [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="running"] .ag-composer-compact-rim,
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="running"] .ag-composer-compact-rim {
+[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="running"] .ag-composer-compact-rim,
+.surface-composer > .surface-composer-card[data-ag-compact-fx="running"] .ag-composer-compact-rim {
   opacity: 1 !important;
+  animation: ag-compact-rim-angle-spin 2.2s linear infinite !important;
 }
 
 [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="running"],
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="running"] {
-  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 22px rgba(79, 70, 229, 0.16) !important;
+[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="running"],
+.surface-composer > .surface-composer-card[data-ag-compact-fx="running"] {
+  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 22px rgba(79, 70, 229, 0.18) !important;
+}
+
+/* Success keeps the same track in emerald and settles out once, instead of snapping the border. */
+[id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="success"] .ag-composer-compact-rim,
+[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"] .ag-composer-compact-rim,
+.surface-composer > .surface-composer-card[data-ag-compact-fx="success"] .ag-composer-compact-rim {
+  opacity: 1 !important;
+  background: conic-gradient(
+    from var(--ag-compact-rim-angle, 0deg),
+    transparent 0deg 8deg,
+    rgba(5, 150, 105, 0.10) 26deg,
+    #059669 52deg,
+    #10B981 78deg,
+    #34D399 104deg,
+    rgba(52, 211, 153, 0.10) 130deg,
+    transparent 152deg 188deg,
+    rgba(16, 185, 129, 0.08) 206deg,
+    rgba(52, 211, 153, 0.55) 232deg,
+    rgba(110, 231, 183, 0.70) 258deg,
+    rgba(52, 211, 153, 0.10) 284deg,
+    transparent 308deg 360deg
+  );
+  animation: ag-compact-rim-success-settle 4.5s ease-out forwards !important;
 }
 
 [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="success"],
-[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"] {
+[id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"],
+.surface-composer > .surface-composer-card[data-ag-compact-fx="success"] {
   border-color: rgba(5, 150, 105, 0.52) !important;
-  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 18px rgba(5, 150, 105, 0.16) !important;
+  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 18px rgba(5, 150, 105, 0.18) !important;
 }
 
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card .ag-composer-compact-rim::before,
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card .ag-composer-compact-rim::before {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card .ag-composer-compact-rim,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card .ag-composer-compact-rim,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .surface-composer > .surface-composer-card .ag-composer-compact-rim {
   background: conic-gradient(
-    from 0deg,
-    transparent 0deg 205deg,
-    #818CF8 255deg,
-    #60A5FA 305deg,
-    #38BDF8 338deg,
-    transparent 360deg
+    from var(--ag-compact-rim-angle, 0deg),
+    transparent 0deg 8deg,
+    rgba(129, 140, 248, 0.12) 26deg,
+    #818CF8 52deg,
+    #60A5FA 78deg,
+    #38BDF8 104deg,
+    rgba(56, 189, 248, 0.12) 130deg,
+    transparent 152deg 188deg,
+    rgba(96, 165, 250, 0.10) 206deg,
+    rgba(56, 189, 248, 0.60) 232deg,
+    rgba(129, 140, 248, 0.80) 258deg,
+    rgba(56, 189, 248, 0.12) 284deg,
+    transparent 308deg 360deg
   );
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="running"],
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="running"] {
-  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 24px rgba(129, 140, 248, 0.22) !important;
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="running"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .surface-composer > .surface-composer-card[data-ag-compact-fx="running"] {
+  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 24px rgba(129, 140, 248, 0.24) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="success"] .ag-composer-compact-rim,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"] .ag-composer-compact-rim,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .surface-composer > .surface-composer-card[data-ag-compact-fx="success"] .ag-composer-compact-rim {
+  background: conic-gradient(
+    from var(--ag-compact-rim-angle, 0deg),
+    transparent 0deg 8deg,
+    rgba(52, 211, 153, 0.12) 26deg,
+    #34D399 52deg,
+    #6EE7B7 78deg,
+    #A7F3D0 104deg,
+    rgba(167, 243, 208, 0.12) 130deg,
+    transparent 152deg 188deg,
+    rgba(110, 231, 183, 0.10) 206deg,
+    rgba(167, 243, 208, 0.62) 232deg,
+    rgba(209, 250, 229, 0.82) 258deg,
+    rgba(167, 243, 208, 0.12) 284deg,
+    transparent 308deg 360deg
+  );
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] .surface-composer-card[data-ag-compact-fx="success"],
-:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"] {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"] > div.bg-card[data-ag-compact-fx="success"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .surface-composer > .surface-composer-card[data-ag-compact-fx="success"] {
   border-color: rgba(52, 211, 153, 0.52) !important;
-  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 20px rgba(52, 211, 153, 0.20) !important;
+  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 20px rgba(52, 211, 153, 0.22) !important;
+}
+
+/* Focus steals the card shadow in 00-base.css, so restate the aurora glow with a matching focus-within. */
+body[data-agy-theme] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="running"],
+body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="running"],
+.surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="running"],
+[id="antigravity.agentSidePanelInputBox"]:focus-within .surface-composer-card[data-ag-compact-fx="running"] {
+  border-color: rgba(79, 70, 229, 0.30) !important;
+  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 22px rgba(79, 70, 229, 0.22) !important;
+}
+
+body[data-agy-theme] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="success"],
+body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="success"],
+.surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="success"],
+[id="antigravity.agentSidePanelInputBox"]:focus-within .surface-composer-card[data-ag-compact-fx="success"] {
+  border-color: rgba(5, 150, 105, 0.52) !important;
+  box-shadow: var(--ag-composer-card-shadow, 0 2px 10px rgba(0, 0, 0, 0.035)), 0 0 18px rgba(5, 150, 105, 0.22) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark)[data-agy-theme] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="running"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark)[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="running"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="running"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"]:focus-within .surface-composer-card[data-ag-compact-fx="running"] {
+  border-color: rgba(129, 140, 248, 0.34) !important;
+  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 24px rgba(129, 140, 248, 0.28) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark)[data-agy-theme] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="success"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark)[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="success"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .surface-composer:focus-within > .surface-composer-card[data-ag-compact-fx="success"],
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [id="antigravity.agentSidePanelInputBox"]:focus-within .surface-composer-card[data-ag-compact-fx="success"] {
+  border-color: rgba(52, 211, 153, 0.52) !important;
+  box-shadow: var(--ag-composer-card-shadow, 0 3px 12px rgba(0, 0, 0, 0.24)), 0 0 20px rgba(52, 211, 153, 0.26) !important;
 }
 
 /* Bottom Pill In-Place Swap */
@@ -1915,9 +2075,15 @@
 }
 
 
-@keyframes ag-compact-rim-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+@keyframes ag-compact-rim-angle-spin {
+  from { --ag-compact-rim-angle: 0deg; }
+  to { --ag-compact-rim-angle: 360deg; }
+}
+
+@keyframes ag-compact-rim-success-settle {
+  0% { opacity: 1; --ag-compact-rim-angle: 0deg; }
+  70% { opacity: 0.9; --ag-compact-rim-angle: 150deg; }
+  100% { opacity: 0; --ag-compact-rim-angle: 236deg; }
 }
 
 @keyframes ag-compact-text-flow {
@@ -1928,4 +2094,113 @@
 @keyframes ag-compact-swap-in {
   from { opacity: 0; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── 上下文窗口来源徽章与四档切换（Phase 4） ─────────────────────────────
+   徽章告诉用户这个上限是谁定的：会话覆写 / 全局档位 / Magpie 目录 /
+   宿主 protobuf 上报 / 默认兜底。四档按钮直接把当前会话钉到某个窗口大小。 */
+
+#ag-live-metrics-tooltip .ag-tt-ctx-src {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 0 !important;
+  background-color: var(--ag-tt-chip-bg) !important;
+  color: var(--ag-tt-ink-3) !important;
+  font-family: inherit !important;
+  font-size: 8.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.5 !important;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="session"] {
+  background-color: rgba(43, 127, 255, 0.14) !important;
+  color: #2B7FFF !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="global"] {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  color: #059669 !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="magpie"] {
+  background-color: rgba(139, 92, 246, 0.14) !important;
+  color: #7C3AED !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="protobuf"] {
+  background-color: rgba(245, 158, 11, 0.16) !important;
+  color: #B45309 !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="fallback"] {
+  background-color: var(--ag-tt-chip-bg) !important;
+  color: var(--ag-tt-ink-3) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="session"] {
+  background-color: rgba(96, 165, 250, 0.20) !important;
+  color: #60A5FA !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="global"] {
+  background-color: rgba(52, 211, 153, 0.20) !important;
+  color: #34D399 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="magpie"] {
+  background-color: rgba(167, 139, 250, 0.20) !important;
+  color: #A78BFA !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="protobuf"] {
+  background-color: rgba(251, 191, 36, 0.20) !important;
+  color: #FBBF24 !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-switch {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 5px;
+  padding: 0;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-btn {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0 !important;
+  margin: 0;
+  padding: 2px 0;
+  border-radius: 4px;
+  background-color: var(--ag-tt-chip-bg) !important;
+  color: var(--ag-tt-ink-3) !important;
+  font-family: inherit !important;
+  font-size: 9px !important;
+  font-weight: 600 !important;
+  line-height: 1.45 !important;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-btn:hover {
+  color: var(--ag-tt-ink) !important;
+  background-color: var(--ag-tt-border) !important;
+}
+
+#ag-live-metrics-tooltip .ag-tt-ctx-btn[aria-pressed="true"] {
+  background-color: rgba(43, 127, 255, 0.16) !important;
+  color: #2B7FFF !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-btn[aria-pressed="true"] {
+  background-color: rgba(96, 165, 250, 0.22) !important;
+  color: #60A5FA !important;
 }

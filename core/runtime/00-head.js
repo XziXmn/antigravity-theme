@@ -13,6 +13,8 @@
   if (!boot || typeof boot !== 'object') return;
 
   const PATCH_VERSION = boot.version || '1.5.9';
+  const COMPACT_AURORA_FX = boot.compactAuroraFx !== false;
+  window.__ag_compact_aurora_fx = COMPACT_AURORA_FX;
   const CORE_HASH = String(boot.coreHash || '');
   const DAEMON_BOOT_ID = String(boot.daemonBootId || '');
   const BUNDLE_BOOT_SEQ = (window.__ag_bundle_boot_seq = (Number(window.__ag_bundle_boot_seq) || 0) + 1);

@@ -23,8 +23,11 @@ const {
   fmtTok,
   computeSegPcts,
   buildInlineTelemetryHtml,
+  buildMetricsTooltipHtml,
   buildTurnSummaries
 } = await import('../core/daemon/telemetry-renderer.mjs');
+
+const { computeCompactionStats } = await import('../core/daemon/sqlite-metrics.mjs');
 
 function encodeVarint(num) {
   const bytes = [];
@@ -382,4 +385,209 @@ test('buildMetricsTooltipHtml renders dual-column Powertools layout and preserve
 
   const css = fs.readFileSync(new URL('../core/styles/30-telemetry.css', import.meta.url), 'utf8');
   assert.ok(css.includes('#ag-live-metrics-pill'));
+});
+
+function tooltipBase() {
+  return {
+    genIdx: 6,
+    streamTps: 50,
+    e2eTps: 45,
+    streamTpsValid: true,
+    last: {
+      ctx: 201519,
+      inTok: 11075,
+      cacheWrite: 0,
+      cacheRead: 48713,
+      outTok: 1034,
+      thinkTok: 400,
+      respTok: 600,
+      ttft: 0.8,
+      stream: 2.0,
+      totDur: 2.8,
+      idx: 6,
+      maxCtx: 512000
+    },
+    lastCacheRate: '82.0',
+    ctxPct: 39,
+    contextLimitTokens: 512000,
+    limitKStr: '512k',
+    remainCtx: 310000,
+    compactedPending: false,
+    compactedEstPct: null,
+    compactedEstTokens: 0,
+    compactSummaryKb: 0,
+    compactingNow: false,
+    generatingPending: false,
+    pendingRetrying: false,
+    lastErrorMsg: '',
+    turnSteps: 1,
+    turnOut: 1000,
+    turnThink: 400,
+    turnResp: 600,
+    turnDur: 2.8,
+    userStepsCount: 4,
+    validCount: 10,
+    totalStepsCount: 12,
+    totalIn: 120000,
+    totalCacheWrite: 0,
+    totalCache: 108000,
+    totalPrompt: 228000,
+    sessionCacheRate: '89.0',
+    totalOut: 4200,
+    totalThink: 1800,
+    totalResp: 2400,
+    ctxBreakdown: { usedTokens: 201519, maxTokens: 512000, usedPercent: 39.4, categories: [] },
+    multiModels: null,
+    sessAvgTps: 50,
+    peakTps: 60,
+    latestTps: 55,
+    avgTtftSec: 0.8,
+    modelTimeSec: 10,
+    estCostUsd: 0.1,
+    totalErrorCount: 0,
+    toolCount: 3,
+    lastReqTsMs: Date.now() - 1000
+  };
+}
+
+function compactionTooltip(patch) {
+  const html = buildMetricsTooltipHtml(Object.assign(tooltipBase(), patch));
+  const row = html.match(/<div class="ag-tt-comp-status">[\s\S]*?<\/div><\/div>/);
+  assert.ok(row, 'compaction status row must render');
+  return row[0];
+}
+
+test('cacheDrop renders a root-cause row only when a drop actually happened', () => {
+  const warnDrop = {
+    code: 'error_retry',
+    label: '异常重试',
+    severity: 'warn',
+    prevRatePct: 92.4,
+    curRatePct: 0,
+    dropPct: 92.4,
+    detail: '异常重试 · 命中率 92.4% → 0% · 保留 0 / 新增 24.1k'
+  };
+  const warnHtml = buildMetricsTooltipHtml(Object.assign(tooltipBase(), { cacheDrop: warnDrop }));
+  assert.match(warnHtml, /ag-tt-cache-drop is-warn/);
+  assert.match(warnHtml, /缓存掉底/);
+  assert.match(warnHtml, /异常重试 · 92\.4%→0%/);
+  assert.match(warnHtml, /title="异常重试 · 命中率 92\.4% → 0%/);
+
+  const infoHtml = buildMetricsTooltipHtml(
+    Object.assign(tooltipBase(), {
+      cacheDrop: { code: 'compaction', label: '对话压缩', severity: 'info', prevRatePct: 88, curRatePct: 0, detail: '' }
+    })
+  );
+  assert.match(infoHtml, /ag-tt-cache-drop is-info/);
+  assert.match(infoHtml, /对话压缩 · 88%→0%/);
+
+  const none = buildMetricsTooltipHtml(Object.assign(tooltipBase(), { cacheDrop: null }));
+  assert.doesNotMatch(none, /ag-tt-cache-drop/);
+});
+
+test('cacheDrop detail is HTML-escaped inside the title attribute', () => {
+  const html = buildMetricsTooltipHtml(
+    Object.assign(tooltipBase(), {
+      cacheDrop: {
+        code: 'node_miss',
+        label: '节点穿透',
+        severity: 'warn',
+        prevRatePct: 90,
+        curRatePct: 1,
+        detail: '<script>alert("x")</script> & "quoted"'
+      }
+    })
+  );
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.match(html, /&lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt; &amp; &quot;quoted&quot;/);
+});
+
+test('compaction status row is labelled 压缩 and quotes count plus measured effect', () => {
+  const measured = compactionTooltip({
+    compactionStats: {
+      count: 11,
+      measuredCount: 11,
+      totalSavedTokens: 2326153,
+      avgSavedPct: 81,
+      lastBeforeTokens: 366527,
+      lastAfterTokens: 52589,
+      lastSavedPct: 86,
+      lastIsEstimated: false
+    }
+  });
+  assert.doesNotMatch(measured, /原生压缩/);
+  assert.match(measured, />压缩</);
+  assert.match(measured, /11 次 · 省 86% \(367k→53k\)/);
+  assert.match(measured, /title="累计压缩 11 次 · 累计释放 2\.33M（均省 81%） · 最近一次 367k → 53k"/);
+
+  const pending = compactionTooltip({
+    compactedPending: true,
+    compactedEstTokens: 48712,
+    compactionStats: {
+      count: 11,
+      measuredCount: 11,
+      totalSavedTokens: 2326153,
+      avgSavedPct: 81,
+      lastBeforeTokens: 201519,
+      lastAfterTokens: 48712,
+      lastSavedPct: 76,
+      lastIsEstimated: true
+    }
+  });
+  assert.match(pending, /11 次 · 约省 76% \(202k→~49k\)/);
+
+  assert.match(compactionTooltip({ compactingNow: true }), /压缩中…/);
+  assert.match(compactionTooltip({}), /0 次 · 未触发/);
+});
+
+test('computeCompactionStats measures real savings and ignores non-shrinking jumps', () => {
+  const rows = [
+    { idx: 1290, status: 3 },
+    { idx: 1840, status: 3 },
+    { idx: 3063, status: 3 },
+    { idx: 3308, status: 3 },
+    { idx: 3400, status: 2 }
+  ];
+  const valid = [
+    { maxStepIdx: 1280, ctx: 161622 },
+    { maxStepIdx: 1300, ctx: 44413 },
+    { maxStepIdx: 1830, ctx: 286615 },
+    { maxStepIdx: 1850, ctx: 48919 },
+    { maxStepIdx: 3050, ctx: 366527 },
+    { maxStepIdx: 3070, ctx: 52589 },
+    { maxStepIdx: 3300, ctx: 201519 },
+    { maxStepIdx: 3321, ctx: 59788 }
+  ];
+  const stats = computeCompactionStats(rows, valid, { activeCheckpointIdx: 3400, count: 5 });
+  assert.equal(stats.count, 5);
+  assert.equal(stats.measuredCount, 4, 'the in-flight checkpoint is skipped');
+  assert.equal(stats.totalSavedTokens, 810574);
+  assert.equal(stats.avgSavedPct, 80);
+  assert.equal(stats.lastBeforeTokens, 201519);
+  assert.equal(stats.lastAfterTokens, 59788);
+  assert.equal(stats.lastSavedPct, 70);
+  assert.equal(stats.lastIsEstimated, false);
+
+  // A model switch inflates context instead of shrinking it: never claim a saving.
+  const switched = computeCompactionStats([{ idx: 5, status: 3 }], [
+    { maxStepIdx: 1, ctx: 5000 },
+    { maxStepIdx: 9, ctx: 99000 }
+  ], { count: 1 });
+  assert.equal(switched.measuredCount, 0);
+  assert.equal(switched.lastSavedPct, 0);
+  assert.equal(switched.avgSavedPct, 0);
+
+  // Pending compaction reports the estimated pair, but never overrides a bad estimate.
+  const pending = computeCompactionStats([], [], {
+    compactedPending: true,
+    compactedEstTokens: 48712,
+    lastCtx: 201519,
+    count: 1
+  });
+  assert.equal(pending.lastBeforeTokens, 201519);
+  assert.equal(pending.lastAfterTokens, 48712);
+  assert.equal(pending.lastIsEstimated, true);
+  assert.equal(pending.lastSavedPct, 76);
+  const noShrink = computeCompactionStats([], [], { compactedPending: true, compactedEstTokens: 900000, lastCtx: 201519 });
+  assert.equal(noShrink.lastSavedPct, 0);
 });

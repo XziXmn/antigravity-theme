@@ -107,6 +107,263 @@ function buildContextBreakdown(last, contextLimitTokens, compactedPending, summa
   };
 }
 
+const SLASH_COMPACT_RE = /^\/compact(?:\s|$)/i;
+const COMPACT_DONE_STATUSES = new Set([3, 5]);
+const SLASH_COMPACT_MAX_MS = 180000;
+
+/**
+ * Turns the raw checkpoint list into a before/after context ledger so the tooltip can quote a real
+ * `202k → 49k (−76%)` instead of only a count.
+ *
+ * A checkpoint is only measured when both neighbours exist and context actually shrank; a model
+ * switch or a failed compaction would otherwise be reported as a saving. The most recent compaction
+ * wins the headline slot and falls back to the in-flight estimate while its next request is pending.
+ */
+export function computeCompactionStats(checkpointRows, valid, opts = {}) {
+  const rows = Array.isArray(checkpointRows) ? checkpointRows : [];
+  const items = Array.isArray(valid) ? valid : [];
+  const {
+    compactedPending = false,
+    compactedEstTokens = 0,
+    lastCtx = 0,
+    activeCheckpointIdx = -1,
+    count = 0
+  } = opts || {};
+  let measuredCount = 0;
+  let totalBeforeTokens = 0;
+  let totalSavedTokens = 0;
+  let lastMeasured = null;
+
+  for (let i = 0; i < rows.length; i++) {
+    const cp = rows[i];
+    if (!cp || cp.idx === activeCheckpointIdx) continue;
+    if (!COMPACT_DONE_STATUSES.has(Number(cp.status))) continue;
+    let before = null;
+    let after = null;
+    for (let j = 0; j < items.length; j++) {
+      const g = items[j];
+      const stepIdx = g && typeof g.maxStepIdx === 'number' ? g.maxStepIdx : -1;
+      if (stepIdx < 0) continue;
+      if (stepIdx <= cp.idx) before = g;
+      else if (!after) after = g;
+    }
+    if (!before || !after) continue;
+    const beforeTok = before.ctx || before.ctxUsed || 0;
+    const afterTok = after.ctx || after.ctxUsed || 0;
+    if (beforeTok <= 0 || afterTok <= 0 || beforeTok <= afterTok) continue;
+    measuredCount++;
+    totalBeforeTokens += beforeTok;
+    totalSavedTokens += beforeTok - afterTok;
+    lastMeasured = {
+      beforeTokens: beforeTok,
+      afterTokens: afterTok,
+      savedTokens: beforeTok - afterTok,
+      savedPct: Math.round(((beforeTok - afterTok) / beforeTok) * 100),
+      estimated: false
+    };
+  }
+
+  const pending =
+    compactedPending && lastCtx > 0 && compactedEstTokens > 0 && lastCtx > compactedEstTokens
+      ? {
+          beforeTokens: lastCtx,
+          afterTokens: compactedEstTokens,
+          savedTokens: lastCtx - compactedEstTokens,
+          savedPct: Math.round(((lastCtx - compactedEstTokens) / lastCtx) * 100),
+          estimated: true
+        }
+      : null;
+  const headline = pending || lastMeasured;
+  return {
+    count: count > 0 ? count : rows.length,
+    measuredCount,
+    totalSavedTokens,
+    avgSavedPct: totalBeforeTokens > 0 ? Math.round((totalSavedTokens / totalBeforeTokens) * 100) : 0,
+    lastBeforeTokens: headline ? headline.beforeTokens : 0,
+    lastAfterTokens: headline ? headline.afterTokens : 0,
+    lastSavedTokens: headline ? headline.savedTokens : 0,
+    lastSavedPct: headline ? headline.savedPct : 0,
+    lastIsEstimated: Boolean(headline && headline.estimated)
+  };
+}
+
+const CACHE_DROP_MIN_CTX = 4000;
+const CACHE_DROP_IDLE_MS = 5 * 60 * 1000;
+
+/**
+ * Strips the effort suffix so "Gemini 4 Neon (High)" and "Gemini 4 Neon (Low)" compare as the
+ * same family. A family change means the prompt cache key changed for a different reason than an
+ * effort change, and the tooltip wants to say which one it was.
+ */
+function normalizeModelStem(name) {
+  return String(name || '')
+    .replace(/\s*\((?:minimal|low|medium|high|xhigh|extra\s*high|max)\)\s*$/i, '')
+    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/-(?:minimal|low|medium|high|xhigh|extra-high|max)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function systemCategoryTotal(g) {
+  const cats = Array.isArray(g?.ctxCategories) ? g.ctxCategories : [];
+  let total = 0;
+  for (const c of cats) {
+    const label = String(c?.label || '');
+    if (/^(?:chat\s+)?messages$/i.test(label) || /^free$/i.test(label)) continue;
+    total += Math.max(0, Number(c?.tokens) || 0);
+  }
+  return total;
+}
+
+function systemCategoryKeys(g) {
+  const cats = Array.isArray(g?.ctxCategories) ? g.ctxCategories : [];
+  return cats
+    .map((c) => String(c?.label || ''))
+    .filter((label) => label && !/^(?:chat\s+)?messages$/i.test(label) && !/^free$/i.test(label))
+    .sort()
+    .join('|');
+}
+
+/**
+ * Explains why the prompt cache hit rate fell between the previous and the latest request.
+ *
+ * A cache miss is the single most expensive surprise in a long session, and the raw percentage in
+ * the pill never says whether the user changed models, the host rebuilt, or the provider simply
+ * re-prefilled the prefix. Attribution here is heuristic by design: every branch reads data we
+ * already parsed, so the tooltip gains an explanation without a single extra request.
+ */
+export function classifyCacheDrop({
+  items = [],
+  valid = [],
+  checkpointRows = [],
+  prevStepTsMs = 0,
+  lastStepTsMs = 0,
+  errorStepsBetween = 0
+} = {}) {
+  const rows = Array.isArray(valid) ? valid : [];
+  if (rows.length < 2) return null;
+  const prev = rows[rows.length - 2];
+  const last = rows[rows.length - 1];
+  if (!prev || !last) return null;
+  const prevCtx = Math.max(0, Number(prev.ctx) || 0);
+  const lastCtx = Math.max(0, Number(last.ctx) || 0);
+  if (prevCtx < CACHE_DROP_MIN_CTX || lastCtx < CACHE_DROP_MIN_CTX) return null;
+
+  const prevRead = Math.max(0, Number(prev.cacheRead) || 0);
+  const lastRead = Math.max(0, Number(last.cacheRead) || 0);
+  const prevRate = prevCtx > 0 ? prevRead / prevCtx : 0;
+  const curRate = lastCtx > 0 ? lastRead / lastCtx : 0;
+  const drop = prevRate - curRate;
+  const dropped =
+    (curRate < 0.55 && drop >= 0.2) ||
+    (lastRead === 0 && prevRead >= CACHE_DROP_MIN_CTX) ||
+    (curRate < 0.7 && lastRead < prevCtx * 0.72 && (Number(last.inTok) || 0) >= 8000);
+  if (!dropped) return null;
+
+  const prevIdx = typeof prev.maxStepIdx === 'number' ? prev.maxStepIdx : -1;
+  const lastIdx = typeof last.maxStepIdx === 'number' ? last.maxStepIdx : -1;
+  const gapSec = prevStepTsMs > 0 && lastStepTsMs > 0 ? Math.max(0, Math.round((lastStepTsMs - prevStepTsMs) / 1000)) : 0;
+
+  let code = '';
+  let label = '';
+  let severity = 'warn';
+
+  const cpRows = Array.isArray(checkpointRows) ? checkpointRows : [];
+  const compactedBetween = cpRows.some((cp) => {
+    if (!cp || !COMPACT_DONE_STATUSES.has(Number(cp.status))) return false;
+    if (prevIdx < 0) return Number(cp.idx) <= lastIdx || lastIdx < 0;
+    if (lastIdx < 0) return Number(cp.idx) > prevIdx;
+    return Number(cp.idx) > prevIdx && Number(cp.idx) <= lastIdx;
+  });
+  // A finished checkpoint between the two steps is proof enough on its own: compaction rewrites the
+  // prefix, so the cache is expected to fall even when the token count barely shrinks (a same-size
+  // summary still invalidates everything behind it).
+  const compactionLikely = compactedBetween;
+
+  if (compactionLikely) {
+    code = 'compaction';
+    label = '对话压缩';
+    severity = 'info';
+  } else if (normalizeModelStem(prev.modelName) !== normalizeModelStem(last.modelName)) {
+    code = 'model_switch';
+    label = '切换模型';
+    severity = 'info';
+  } else if (
+    String(prev.modelName || '').trim().toLowerCase() !== String(last.modelName || '').trim().toLowerCase() ||
+    (Number(prev.modelEnum) > 0 && Number(last.modelEnum) > 0 && Number(prev.modelEnum) !== Number(last.modelEnum))
+  ) {
+    code = 'effort_switch';
+    label = '切换思考档位';
+    severity = 'info';
+  } else if (
+    Number(errorStepsBetween) > 0 ||
+    // Step rows carry their position as `maxStepIdx`, so compare against that rather than the
+    // (nonexistent) `idx` on the summary object; the old field made this fallback dead code.
+    (Array.isArray(items) ? items : []).some(
+      (it) =>
+        it &&
+        it.errCode === 1 &&
+        typeof it.idx === 'number' &&
+        it.idx > prevIdx &&
+        (lastIdx < 0 || it.idx < lastIdx)
+    )
+  ) {
+    code = 'error_retry';
+    label = '异常重试';
+  } else if (gapSec >= Math.round(CACHE_DROP_IDLE_MS / 1000)) {
+    code = 'idle_timeout';
+    label = '空闲超时';
+  } else {
+    const prevSys = systemCategoryTotal(prev);
+    const lastSys = systemCategoryTotal(last);
+    const prevKeys = systemCategoryKeys(prev);
+    const lastKeys = systemCategoryKeys(last);
+    const systemChanged =
+      (prevKeys || lastKeys) && prevKeys !== lastKeys && (Math.abs(lastSys - prevSys) >= 1500 || !prevKeys || !lastKeys);
+    const systemJumped = prevSys > 0 && Math.abs(lastSys - prevSys) >= 1500;
+    const shrankWithoutCompaction = lastCtx < prevCtx * 0.85;
+    if (systemChanged || systemJumped || shrankWithoutCompaction) {
+      code = 'host_rebuild';
+      label = '宿主重建';
+    } else if (lastRead > 0) {
+      code = 'partial_invalidation';
+      label = '部分失效';
+    } else {
+      code = 'node_miss';
+      label = '节点穿透';
+    }
+  }
+
+  const prevRatePct = Number((prevRate * 100).toFixed(1));
+  const curRatePct = Number((curRate * 100).toFixed(1));
+  const detailParts = [
+    `${label} · 命中率 ${prevRatePct}% → ${curRatePct}%`,
+    `保留 ${fmtTok(lastRead)} / 新增 ${fmtTok(last.inTok)}`
+  ];
+  if (gapSec > 0) detailParts.push(`间隔 ${gapSec}s`);
+  if (code === 'node_miss' || code === 'partial_invalidation') {
+    detailParts.push(`缓存前缀 ${fmtTok(prevCtx)} → ${fmtTok(lastCtx)}`);
+  }
+
+  return {
+    code,
+    label,
+    severity,
+    prevRatePct,
+    curRatePct,
+    dropPct: Number((drop * 100).toFixed(1)),
+    prevCtx,
+    curCtx: lastCtx,
+    cacheRead: lastRead,
+    inTok: Number(last.inTok) || 0,
+    gapSec,
+    detail: detailParts.join(' · ')
+  };
+}
+
+const QUOTA_EXHAUSTED_HINT_RE = /(?:QUOTA_EXHAUSTED|quota\s+exhausted|exhausted\s+your\s+capacity|model\s+quota|rate\s+limit\s+reached|usage\s+limit\s+reached|配额已耗尽|额度已用尽)/i;
+
 function buildModelContexts(valid, checkpointCount) {
   const hasOrchestrator = valid.some((g) => g.role === 'execution' || g.role === 'planner' || /orchestrator/i.test(g.modelName || ''));
   const map = new Map();
@@ -154,7 +411,40 @@ export function getDbSignature(cascadeId, conversationsDir) {
   }
 }
 
-export function createMetricsReader({ getDatabaseSync, getConfig }) {
+/**
+ * Resolves the denominator the ctx bar divides by, and records where it came from.
+ *
+ * Order matters. A per-conversation override is an explicit action for THIS chat, so it beats the
+ * global tier; the global tier beats the gateway catalogue, which is only known after Magpie has
+ * probed; the protobuf value is whatever the host itself reported; the configured fallback is last.
+ * The source surfaces in the tooltip badge so a 256k denominator is never mistaken for the model
+ * window.
+ */
+export function resolveContextLimitWithSource({
+  sessionLim = 0,
+  manualLim = 0,
+  magpieLim = 0,
+  nativeLim = 0,
+  fallbackLim = 256000
+} = {}) {
+  const pick = (v) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const session = pick(sessionLim);
+  const manual = pick(manualLim);
+  const magpie = pick(magpieLim);
+  const native = pick(nativeLim);
+  const fallback = pick(fallbackLim) || 256000;
+
+  if (session > 0) return { limit: session, source: 'session', magpieLim: magpie };
+  if (manual > 0) return { limit: manual, source: 'global', magpieLim: magpie };
+  if (magpie > 0) return { limit: magpie, source: 'magpie', magpieLim: magpie };
+  if (native > 0) return { limit: native, source: 'protobuf', magpieLim: 0 };
+  return { limit: fallback, source: 'fallback', magpieLim: 0 };
+}
+
+export function createMetricsReader({ getDatabaseSync, getConfig, getSessionContextLimit, getMagpieContextWindow, getMagpieCatalogSig }) {
   const metricsCache = new Map();
   const incrementalMetricsMap = new Map();
   const trajToCascadeMap = new Map();
@@ -219,11 +509,15 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
 
     const manualLim = cfg.manualContextLimit || 0;
     const fallbackLim = cfg.fallbackContextLimit || 256000;
+    // A per-conversation override outranks every configured tier, so it has to participate in the
+    // cache signature: without it the pill kept showing the previous denominator after a switch.
+    const sessionLim = Math.max(0, Math.round(Number(typeof getSessionContextLimit === 'function' ? getSessionContextLimit(cascadeId) : 0) || 0));
+    const magpieSig = String((typeof getMagpieCatalogSig === 'function' ? getMagpieCatalogSig() : '') || '');
     const telemetryLayout = cfg.telemetryLayout === 'detailed' ? 'detailed' : 'compact';
     const telemetryCacheMode = cfg.telemetryCacheMode === 'step' ? 'step' : 'session';
     const lsLogFile = extraOpts && typeof extraOpts.lsLogFile === 'string' ? extraOpts.lsLogFile : '';
     const lsSig = extraOpts && typeof extraOpts.lsSig === 'string' ? extraOpts.lsSig : '';
-    const sig = `${rawDbSig}|lim:${manualLim}:${fallbackLim}|ly:${telemetryLayout}:${telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
+    const sig = `${rawDbSig}|lim:${manualLim}:${fallbackLim}|sLim:${sessionLim}|mp:${magpieSig}|ly:${telemetryLayout}:${telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
 
     const cached = metricsCache.get(dbPath);
     if (cached && cached.sig === sig) {
@@ -261,7 +555,9 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const lastUserStepIdx = userStepsCount > 0 ? userStepIdxs[userStepsCount - 1] : -1;
       const lastUserMetaRow =
         lastUserStepIdx >= 0
-          ? db.prepare('SELECT metadata, length(step_payload) AS plen FROM steps WHERE idx = ?').get(lastUserStepIdx)
+          ? db
+              .prepare('SELECT metadata, length(step_payload) AS plen, step_payload FROM steps WHERE idx = ?')
+              .get(lastUserStepIdx)
           : null;
       const lastUserStepSig = extractUserStepSig(lastUserStepIdx, lastUserMetaRow);
 
@@ -278,9 +574,16 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const lastNonErrRow = db.prepare('SELECT metadata FROM steps WHERE step_type != 14 AND status != 7 ORDER BY idx DESC LIMIT 1').get();
       const lastReqTsMs = lastNonErrRow ? extractStepStartMs(lastNonErrRow.metadata) : 0;
 
+      // Older builds leave historical checkpoints at status 5 even though they really did compact
+      // (verified against a live 11-checkpoint session), so the newest finished one is 3 or 5.
       const lastCpRow = db
-        .prepare('SELECT idx, status, metadata, step_payload FROM steps WHERE step_type = 23 AND status = 3 ORDER BY idx DESC LIMIT 1')
+        .prepare('SELECT idx, status, metadata, step_payload FROM steps WHERE step_type = 23 AND status IN (3, 5) ORDER BY idx DESC LIMIT 1')
         .get();
+      const checkpointRows = checkpointCount > 0
+        ? db
+            .prepare('SELECT idx, status, metadata, step_payload FROM steps WHERE step_type = 23 ORDER BY idx ASC')
+            .all()
+        : [];
       const lastCheckpoint = parseCheckpointStepInfo(lastCpRow);
       const lastCheckpointIdx = lastCheckpoint ? lastCheckpoint.idx : -1;
 
@@ -412,6 +715,35 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         };
       }
 
+      // Cache-drop attribution needs exactly two neighbouring step timestamps plus a count of failed
+      // steps between them. Both are index lookups on the already-open handle, so the tooltip gains
+      // a real explanation at the cost of three tiny reads.
+      let cacheDropPrevTsMs = 0;
+      let cacheDropLastTsMs = 0;
+      let cacheDropErrorSteps = 0;
+      if (inc.validItems.length >= 2) {
+        const dropPrev = inc.validItems[inc.validItems.length - 2];
+        const dropLast = inc.validItems[inc.validItems.length - 1];
+        const prevIdx = typeof dropPrev?.maxStepIdx === 'number' ? dropPrev.maxStepIdx : -1;
+        const lastIdx = typeof dropLast?.maxStepIdx === 'number' ? dropLast.maxStepIdx : -1;
+        try {
+          if (prevIdx >= 0) {
+            const r = db.prepare('SELECT metadata FROM steps WHERE idx = ?').get(prevIdx);
+            cacheDropPrevTsMs = r ? extractStepStartMs(r.metadata) : 0;
+          }
+          if (lastIdx >= 0) {
+            const r = db.prepare('SELECT metadata FROM steps WHERE idx = ?').get(lastIdx);
+            cacheDropLastTsMs = r ? extractStepStartMs(r.metadata) : 0;
+          }
+          if (prevIdx >= 0 && lastIdx > prevIdx) {
+            const r = db
+              .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE (step_type = 17 OR status = 7) AND idx > ? AND idx < ?')
+              .get(prevIdx, lastIdx);
+            cacheDropErrorSteps = r?.cnt || 0;
+          }
+        } catch {}
+      }
+
       db.close();
       db = null;
       setIncrementalMetrics(dbPath, inc);
@@ -469,8 +801,22 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           }
         }
       }
-      const contextLimitTokens = manualLim > 0 ? manualLim : nativeContextLimit > 0 ? nativeContextLimit : fallbackLim;
-      if (nativeContextLimit > 0 || manualLim > 0) {
+      const contextLimitResolution = resolveContextLimitWithSource({
+        sessionLim,
+        manualLim,
+        magpieLim:
+          Math.round(
+            Number(
+              typeof getMagpieContextWindow === 'function' ? getMagpieContextWindow(last.modelName || '') : 0
+            ) || 0
+          ) || 0,
+        nativeLim: nativeContextLimit,
+        fallbackLim
+      });
+      const contextLimitTokens = contextLimitResolution.limit;
+      const contextLimitSource = contextLimitResolution.source;
+      const magpieContextLimit = Math.max(0, Math.round(Number(contextLimitResolution.magpieLim) || 0));
+      if (nativeContextLimit > 0 || manualLim > 0 || sessionLim > 0 || magpieContextLimit > 0) {
         setBoundedMap(sessionContextLimitMap, cascadeId, contextLimitTokens);
       }
       const MIN_STREAM_DUR_SEC = 0.5;
@@ -493,8 +839,30 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         compactedPending && lastCheckpoint && lastCheckpoint.summaryBytes > 0
           ? Number((lastCheckpoint.summaryBytes / 1024).toFixed(1))
           : 0;
+      // `/compact` writes a user step and then a checkpoint step; between the two the DB looks idle
+      // even though the host is compacting, which is why the rim glow used to stay dark for slash runs.
+      const lastUserPayloadText = lastUserMetaRow?.step_payload
+        ? extractProtoLeafStrings(Buffer.from(lastUserMetaRow.step_payload))
+        : [];
+      const lastUserIsSlashCompact = lastUserPayloadText.some((s) => SLASH_COMPACT_RE.test(String(s).trim()));
+      const lastUserStepStartMs = lastUserMetaRow ? extractStepStartMs(lastUserMetaRow.metadata) : 0;
+      const replyAfterSlash = Boolean(
+        lastModelStepRow &&
+          lastModelStepRow.idx > lastUserStepIdx &&
+          (lastModelStepRow.step_type === 15 || lastModelStepRow.step_type === 17) &&
+          lastModelStepRow.status === 3
+      );
+      const slashCompactingInDb = Boolean(
+        lastUserIsSlashCompact &&
+          lastUserStepIdx > lastCheckpointIdx &&
+          !replyAfterSlash &&
+          (activeStepRows.length > 0 ||
+            (lastUserStepStartMs > 0 &&
+              Date.now() - lastUserStepStartMs <= SLASH_COMPACT_MAX_MS &&
+              last.maxStepIdx < lastUserStepIdx))
+      );
       const activeCompactRow = activeStepRows.find((r) => r.step_type === 23) || null;
-      const compactingNow = Boolean(activeCompactRow);
+      const compactingNow = Boolean(activeCompactRow || slashCompactingInDb);
       const nonUserActive = activeStepRows.filter(
         (r) => r.step_type !== 14 && (last.maxStepIdx < 0 || r.idx > last.maxStepIdx)
       );
@@ -614,8 +982,80 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const compactedEstTokens = compactedPending && ctxBreakdown?.usedTokens > 0 ? ctxBreakdown.usedTokens : 0;
       const compactedEstPct =
         compactedPending && typeof ctxBreakdown?.usedPercent === 'number' ? Math.round(ctxBreakdown.usedPercent) : null;
+      const compactionStats = computeCompactionStats(checkpointRows, valid, {
+        compactedPending,
+        compactedEstTokens,
+        lastCtx: last.ctx,
+        activeCheckpointIdx: activeCompactRow ? activeCompactRow.idx : -1,
+        count: checkpointCount
+      });
+      const cacheDrop = classifyCacheDrop({
+        items: inc.items,
+        valid,
+        checkpointRows,
+        prevStepTsMs: cacheDropPrevTsMs,
+        lastStepTsMs: cacheDropLastTsMs,
+        errorStepsBetween: cacheDropErrorSteps
+      });
+      // A quota wall looks exactly like a finished session in the DB, so the daemon needs to be told
+      // apart from "nothing left to do" before the auto-resume scheduler can trust it.
+      const quotaBlocked =
+        !effectiveExecuting && lastErrorMsg && QUOTA_EXHAUSTED_HINT_RE.test(lastErrorMsg)
+          ? {
+              blockedStepIdx: latestNonUserStep && latestNonUserStep.idx >= 0 ? latestNonUserStep.idx : last.idx,
+              blockedAtMs: latestNonUserStep ? extractStepStartMs(latestNonUserStep.metadata) : lastReqTsMs,
+              modelName: last.modelName || '',
+              errorMsg: lastErrorMsg
+            }
+          : null;
 
-      const turns = buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim);
+      // Watchdog inputs: what the session tail actually is, and whether a tool step is still holding.
+      // Both are derived from rows already fetched above, so no extra SQL is spent on a scheduler
+      // that is off by default.
+      let tailRunCommand = false;
+      if (latestNonUserStep && Number(latestNonUserStep.step_type) === 132 && latestNonUserStep.step_payload) {
+        try {
+          const leaves = extractProtoLeafStrings(Buffer.from(latestNonUserStep.step_payload));
+          tailRunCommand = leaves.some((s) => /\brun_command\b/.test(s));
+        } catch {
+          tailRunCommand = false;
+        }
+      }
+      let tailErrorText = '';
+      if (latestNonUserStep) {
+        if (Number(latestNonUserStep.status) === 7 && latestNonUserStep.error_details) {
+          tailErrorText = Buffer.from(latestNonUserStep.error_details)
+            .toString('utf8')
+            .replace(/[^\x20-\x7e\u4e00-\u9fff]+/g, ' ')
+            .trim()
+            .slice(0, 200);
+        } else if (Number(latestNonUserStep.step_type) === 17) {
+          tailErrorText = extractStep17Message(latestNonUserStep);
+        }
+        if (tailErrorText && isCancelText(tailErrorText)) tailErrorText = '';
+      }
+      const tailStepInfo = latestNonUserStep
+        ? {
+            idx: latestNonUserStep.idx,
+            stepType: Number(latestNonUserStep.step_type),
+            status: Number(latestNonUserStep.status),
+            isTailOfSession: maxStepIdxAll < 0 || Number(latestNonUserStep.idx) === maxStepIdxAll,
+            isRunCommand: tailRunCommand,
+            startedAtMs: extractStepStartMs(latestNonUserStep.metadata) || lastReqTsMs,
+            errorText: tailErrorText
+          }
+        : null;
+      const runningToolRow = activeStepRows.find((r) => Number(r.step_type) === 132) || null;
+      const runningToolInfo = runningToolRow
+        ? {
+            idx: runningToolRow.idx,
+            stepType: 132,
+            status: Number(runningToolRow.status),
+            startedAtMs: extractStepStartMs(runningToolRow.metadata)
+          }
+        : null;
+
+      const turns = buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim, sessionLim);
       const inlineHtml = buildInlineTelemetryHtml({
         telemetryLayout,
         telemetryCacheMode,
@@ -693,6 +1133,9 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         compactedEstTokens,
         compactSummaryKb,
         compactingNow,
+        compactionStats,
+        cacheDrop,
+        slashCompactHint: slashCompactingInDb,
         generatingPending,
         pendingRetrying,
         lastErrorMsg,
@@ -722,7 +1165,9 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         estCostUsd,
         totalErrorCount,
         toolCount,
-        lastReqTsMs
+        lastReqTsMs,
+        contextLimitSource,
+        sessionContextLimit: sessionLim
       });
 
       const payload = {
@@ -758,6 +1203,10 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           sessionTotalTokens: totalPrompt + totalOut,
           sessionCostUsd: Number(estCostUsd.toFixed(4)),
           contextLimit: contextLimitTokens,
+          contextLimitSource,
+          sessionContextLimit: sessionLim,
+          magpieContextLimit,
+          nativeContextLimit,
           limitStr: limitKStr,
           remainCtx,
           ctxPct,
@@ -767,6 +1216,11 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           lastCheckpointIdx: lastCheckpoint?.idx ?? -1,
           compactSummaryKb,
           compactingNow,
+          compactionStats,
+          cacheDrop,
+          quotaBlocked,
+          tailStepInfo,
+          runningToolInfo,
           generatingPending,
           lastModel: last.modelName || '',
           lastCacheRead: last.cacheRead || 0,

@@ -165,6 +165,8 @@ export function buildMetricsTooltipHtml({
   lastCacheRate,
   ctxPct,
   contextLimitTokens,
+  contextLimitSource = 'fallback',
+  sessionContextLimit = 0,
   limitKStr,
   remainCtx,
   compactedPending,
@@ -172,6 +174,9 @@ export function buildMetricsTooltipHtml({
   compactedEstTokens = 0,
   compactSummaryKb,
   compactingNow,
+  compactionStats = null,
+  cacheDrop = null,
+  slashCompactHint = false,
   generatingPending,
   pendingRetrying,
   lastErrorMsg,
@@ -240,6 +245,32 @@ export function buildMetricsTooltipHtml({
       ? '已压缩 · 新步落盘刷新'
       : '已压缩 · 下次调用刷新'
     : `余 ${fmtTok(remainCtx)} / ${limitKStr}`;
+
+  // 上下文上限的来源徽章：让用户一眼看出这个 500K 是自己钉的、目录查出来的，还是宿主兜底的。
+  const CTX_SRC_LABEL = {
+    session: '会话覆写',
+    global: '全局档位',
+    magpie: 'Magpie 目录',
+    protobuf: '宿主上报',
+    fallback: '默认兜底'
+  };
+  const ctxSrcKey = CTX_SRC_LABEL[contextLimitSource] ? contextLimitSource : 'fallback';
+  const ctxSrcHtml = `<span class="ag-tt-ctx-src" data-src="${escapeHtml(ctxSrcKey)}">${escapeHtml(
+    CTX_SRC_LABEL[ctxSrcKey]
+  )}</span>`;
+
+  // 会话级四档快捷切换；0 表示跟随全局/自动。
+  const ctxLimitOptions = [0, 256000, 500000, 1000000];
+  const ctxLimitLabelOf = (v) => (v === 0 ? '自动' : v === 256000 ? '256K' : v === 500000 ? '500K' : '1M');
+  const ctxSessionLimitNow = Math.round(Number(sessionContextLimit) || 0);
+  const ctxSwitchHtml = `<div class="ag-tt-ctx-switch" role="group" aria-label="上下文窗口">${ctxLimitOptions
+    .map(
+      (v) =>
+        `<button type="button" class="ag-tt-ctx-btn" data-ag-ctx-limit="${v}" aria-pressed="${
+          ctxSessionLimitNow === v ? 'true' : 'false'
+        }">${ctxLimitLabelOf(v)}</button>`
+    )
+    .join('')}</div>`;
 
   const ctxUsedTargetPct = contextLimitTokens > 0 ? Math.min(100, (last.ctx / contextLimitTokens) * 100) : 0;
   const hasStepWrite = last.cacheWrite > 0;
@@ -316,7 +347,11 @@ export function buildMetricsTooltipHtml({
       ? fmtTok(compactedEstTokens)
       : fmtTok(last.ctx);
   const maxTokDisp = ctxBreakdown && ctxBreakdown.maxTokens > 0 ? fmtTok(ctxBreakdown.maxTokens) : limitKStr;
-  const totalCompactions = multiModels?.compactions || (compactedPending ? 1 : 0);
+  const totalCompactions = Math.max(
+    compactionStats && typeof compactionStats.count === 'number' ? compactionStats.count : 0,
+    multiModels?.compactions || 0,
+    compactedPending ? 1 : 0
+  );
 
   const rawCats = Array.isArray(ctxBreakdown?.categories) && ctxBreakdown.categories.length > 0
     ? ctxBreakdown.categories
@@ -357,14 +392,53 @@ export function buildMetricsTooltipHtml({
   const stepNewPct = stepPromptTotal > 0 ? ((last.inTok / stepPromptTotal) * 100).toFixed(1) : '0.0';
 
   const nativeCompStateText = compactingNow
-    ? '压缩中…'
+    ? totalCompactions > 0
+      ? `压缩中…（已 ${totalCompactions} 次）`
+      : '压缩中…'
+    : totalCompactions <= 0
+    ? '0 次 · 未触发'
     : compactedPending
-    ? `刚完成压缩${compactSummaryKb > 0 ? ` · ${compactSummaryKb} KB` : ''}`
-    : totalCompactions > 0
-    ? `已触发 ${totalCompactions} 次`
-    : '0 次 · 未触发';
+    ? compactionStats && compactionStats.lastSavedPct > 0 && compactionStats.lastBeforeTokens > 0
+      ? `${totalCompactions} 次 · 约省 ${compactionStats.lastSavedPct}% (${fmtTok(
+          compactionStats.lastBeforeTokens
+        )}→~${fmtTok(compactionStats.lastAfterTokens)})`
+      : `${totalCompactions} 次${compactSummaryKb > 0 ? ` · 摘要 ${compactSummaryKb} KB` : ' · 刚完成'}`
+    : compactionStats && compactionStats.lastSavedPct > 0 && compactionStats.lastBeforeTokens > 0
+    ? `${totalCompactions} 次 · 省 ${compactionStats.lastSavedPct}% (${fmtTok(compactionStats.lastBeforeTokens)}→${fmtTok(compactionStats.lastAfterTokens)})`
+    : `${totalCompactions} 次`;
   const nativeCompTone = compactingNow ? 'is-active' : compactedPending || totalCompactions > 0 ? 'is-ready' : 'is-idle';
-  const compStatusHtml = `<div class="ag-tt-comp-status"><div class="ag-tt-comp-row"><span class="ag-tt-comp-lbl"><i class="ag-tt-comp-dot ${nativeCompTone}"></i>原生压缩</span><span class="ag-tt-comp-val">${nativeCompStateText}</span></div></div>`;
+  const compTitleParts = [`累计压缩 ${totalCompactions} 次`];
+  if (compactionStats && compactionStats.measuredCount > 0) {
+    compTitleParts.push(
+      `累计释放 ${fmtTok(compactionStats.totalSavedTokens)}（均省 ${compactionStats.avgSavedPct}%）`
+    );
+  }
+  if (compactionStats && compactionStats.lastBeforeTokens > 0 && compactionStats.lastAfterTokens > 0) {
+    compTitleParts.push(
+      `最近一次 ${fmtTok(compactionStats.lastBeforeTokens)} → ${compactionStats.lastIsEstimated ? '~' : ''}${fmtTok(
+        compactionStats.lastAfterTokens
+      )}`
+    );
+  }
+  if (compactingNow && slashCompactHint) compTitleParts.push('斜杠命令压缩进行中');
+  const compStatusHtml = `<div class="ag-tt-comp-status"><div class="ag-tt-comp-row" title="${escapeHtml(
+    compTitleParts.join(' · ')
+  )}"><span class="ag-tt-comp-lbl"><i class="ag-tt-comp-dot ${nativeCompTone}"></i>压缩</span><span class="ag-tt-comp-val">${escapeHtml(
+    nativeCompStateText
+  )}</span></div></div>`;
+
+  // A cache drop only earns a row when it actually happened; an always-present row would teach the
+  // user to ignore it, and the tooltip is already dense.
+  const cacheDropHtml =
+    cacheDrop && cacheDrop.label
+      ? `<div class="ag-tt-cache-drop ${cacheDrop.severity === 'info' ? 'is-info' : 'is-warn'}" title="${escapeHtml(
+          cacheDrop.detail || cacheDrop.label
+        )}"><span class="ag-tt-cache-drop-lbl"><i class="ag-tt-comp-dot ${
+          cacheDrop.severity === 'info' ? 'is-info' : 'is-warn'
+        }"></i>缓存掉底</span><span class="ag-tt-cache-drop-val">${escapeHtml(
+          `${cacheDrop.label} · ${cacheDrop.prevRatePct}%→${cacheDrop.curRatePct}%`
+        )}</span></div>`
+      : '';
 
   const orchModelsHtml =
     multiModels?.hasOrchestrator && Array.isArray(multiModels.models) && multiModels.models.length > 1
@@ -401,11 +475,13 @@ export function buildMetricsTooltipHtml({
       <div class="ag-tt-col ag-tt-col-ctx">
         <div class="ag-tt-col-top">
           <span class="ag-tt-col-title">上下文窗口</span>
+          ${ctxSrcHtml}
         </div>
         <div class="ag-tt-ctx-headline">
           <span class="ag-tt-ctx-pct-main">${compactedPending ? '约已使用 ' : '已使用 '}${usedPctDisp}%</span>
           <span class="ag-tt-ctx-cap">${compactedPending ? '≈' : ''}${usedTokDisp} / ${maxTokDisp}</span>
         </div>
+        ${ctxSwitchHtml}
         <div class="ag-tt-cat-bar">${catBarHtml}</div>
         <div class="ag-tt-cat-list">${catListHtml}</div>
         <div class="ag-tt-step-cache-blk">
@@ -429,6 +505,7 @@ export function buildMetricsTooltipHtml({
           </div>
         </div>
         ${compStatusHtml}
+        ${cacheDropHtml}
         ${orchModelsHtml}
       </div>
       <div class="ag-tt-col ag-tt-col-stats">
@@ -510,7 +587,7 @@ export function formatTurnModelName(gens) {
   return last && last !== first ? `${first} → ${last}` : first;
 }
 
-export function buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim) {
+export function buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim, sessionLim = 0) {
   if (!valid || valid.length === 0 || !valid.some((it) => it.maxStepIdx >= 0)) {
     return [];
   }
@@ -586,7 +663,8 @@ export function buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim) 
     const firstG = gens[0];
     const lastG = gens[gens.length - 1];
     const lastCtx = lastG.ctx;
-    const contextLimit = manualLim > 0 ? manualLim : nativeMaxCtx > 0 ? nativeMaxCtx : fallbackLim;
+    const contextLimit =
+      sessionLim > 0 ? sessionLim : manualLim > 0 ? manualLim : nativeMaxCtx > 0 ? nativeMaxCtx : fallbackLim;
     const streamTps = validStreamDurSum > 0 ? validStreamOutSum / validStreamDurSum : 0;
     const e2eTps = totDurSum > 0 ? outTokSum / totDurSum : 0;
     const tps = Math.round(streamTps > 0 && streamTps <= MAX_SANITY_STREAM_TPS ? streamTps : e2eTps);

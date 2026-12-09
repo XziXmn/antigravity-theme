@@ -14,6 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { stripUtf8Bom } from '../shared.mjs';
+import { isOtherWriterActive } from '../flow/prompt-writer-lock.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,6 +151,10 @@ export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSession
   const subHookActive = Boolean(hasSubRouting && (isHookMode || !flowEnabled));
   if (!spActive && !subHookActive) return {};
 
+  // 单写者互斥：flow-proxy 持有有效租约时，hook 退让，避免同一轮把自定义系统提示注入两遍。
+  // hookState 里没有 __lease（单测、未启用 flow-proxy 的会话）时该判断恒为 false，不影响既有行为。
+  if (spActive && isOtherWriterActive(hookState, 'hook')) return {};
+
   const eventName = String(payload?.hookEventName || '');
   if (eventName === 'PreInvocation' && mode !== 'pre-invocation' && !subHookActive) return {};
 
@@ -181,26 +186,42 @@ export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSession
   const assembled = parts.join('\n\n').trim();
   if (!assembled) return {};
 
+  // 轮次标识：宿主原生压缩后会重置 invocationNum / initialNumSteps，靠这两个计数器回退
+  // 来识别「这一轮被压缩过」，强制重注一遍座位提示，不靠猜。
+  const lastUserInput = String(payload?.lastUserInput || '').trim();
+  const turnKey = lastUserInput ? crypto.createHash('sha256').update(lastUserInput).digest('hex').slice(0, 12) : '';
+  const invNum = Number(payload?.invocationNum || 0);
+  const initSteps = Number(payload?.initialNumSteps || 0);
+  const prevState = cid && hookState && typeof hookState === 'object' ? hookState[cid] : null;
+  const compactionReset = Boolean(
+    prevState &&
+      ((invNum > 0 && Number(prevState.lastInvocationNum || 0) > 0 && invNum < Number(prevState.lastInvocationNum)) ||
+        (initSteps > 0 && Number(prevState.lastInitialSteps || 0) > 0 && initSteps < Number(prevState.lastInitialSteps)))
+  );
+  const stampState = (hash) => {
+    const rec = { hash, mode: activeFlowMode, at: Date.now() };
+    if (turnKey) rec.turnKey = turnKey;
+    if (invNum > 0) rec.lastInvocationNum = invNum;
+    if (initSteps > 0) rec.lastInitialSteps = initSteps;
+    hookState[cid] = rec;
+    hookState.__dirty = true;
+  };
+
   if (eventName === 'PreInvocation' && !sp.everyInvocation) {
     const fp = hashPromptFingerprint(activeFlowMode, assembled);
     if (cid && hookState && typeof hookState === 'object') {
-      const prev = hookState[cid];
-      if (prev && prev.hash === fp) {
-        return {};
+      if (!compactionReset && prevState && prevState.hash === fp) {
+        // 同一用户轮次重发同一提示：跳过；换新一轮则放行。无 turnKey 的老 payload 维持原来的跳过行为。
+        if (!turnKey || prevState.turnKey === turnKey) return {};
       }
-      hookState[cid] = { hash: fp, mode: activeFlowMode, at: Date.now() };
-      hookState.__dirty = true;
+      stampState(fp);
     } else {
-      const invNum = Number(payload?.invocationNum || 0);
       if (invNum > 1) return {};
     }
   } else if (eventName === 'PreInvocation' && cid && hookState && typeof hookState === 'object') {
-    hookState[cid] = {
-      hash: hashPromptFingerprint(activeFlowMode, assembled),
-      mode: activeFlowMode,
-      at: Date.now()
-    };
-    hookState.__dirty = true;
+    const fpEvery = hashPromptFingerprint(activeFlowMode, assembled);
+    if (!compactionReset && turnKey && prevState && prevState.turnKey === turnKey && prevState.hash === fpEvery) return {};
+    stampState(fpEvery);
   }
 
   return {
@@ -286,12 +307,18 @@ function writeHookStateSafe(stateObj, statePath = HOOK_PROMPT_STATE_PATH) {
   if (!stateObj || !stateObj.__dirty) return;
   try {
     const clean = {};
+    // 单写者租约由 flow-proxy 写入，hook 回写状态时必须原样保留，否则会把别人的锁洗掉。
+    if (stateObj.__lease && typeof stateObj.__lease === 'object') clean.__lease = { ...stateObj.__lease };
     const entries = Object.entries(stateObj)
-      .filter(([k, v]) => k !== '__dirty' && v && typeof v === 'object' && typeof v.hash === 'string')
+      .filter(([k, v]) => k !== '__dirty' && k !== '__lease' && v && typeof v === 'object' && typeof v.hash === 'string')
       .sort((a, b) => Number(b[1].at || 0) - Number(a[1].at || 0))
       .slice(0, 120);
     for (const [k, v] of entries) {
-      clean[k] = { hash: v.hash, mode: v.mode || 'default', at: Number(v.at || Date.now()) };
+      const rec = { hash: v.hash, mode: v.mode || 'default', at: Number(v.at || Date.now()) };
+      if (v.turnKey) rec.turnKey = String(v.turnKey);
+      if (Number(v.lastInvocationNum) > 0) rec.lastInvocationNum = Number(v.lastInvocationNum);
+      if (Number(v.lastInitialSteps) > 0) rec.lastInitialSteps = Number(v.lastInitialSteps);
+      clean[k] = rec;
     }
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
     const tmp = `${statePath}.tmp.${process.pid}.${Date.now()}`;

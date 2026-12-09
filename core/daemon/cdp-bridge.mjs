@@ -121,7 +121,9 @@ const BACKEND_ONLY_CONFIG_KEYS = new Set([
   'syncAiOutputLang',
   'sshHosts',
   'promptSuggestionModel',
-  'magpie'
+  'magpie',
+  'quotaAutoResume',
+  'taskWatchdog'
 ]);
 const BACKEND_ONLY_MODULE_KEYS = new Set(['sshRemote', 'cdpAutoRelaunch']);
 
@@ -497,7 +499,12 @@ export function createCdpManager({
   getPidLock = null,
   onSuperseded = null,
   onFastWatch = null,
-  cdpRelaunchCtrl: customRelaunchCtrl = null
+  cdpRelaunchCtrl: customRelaunchCtrl = null,
+  quotaAutoResumeCtrl = null,
+  taskWatchdogCtrl = null,
+  onContextLimitAction = null,
+  getSessionContextLimit = null,
+  getMagpieCatalogSig = null
 }) {
   const attachedTargets = new Map();
   const targetCascadeIds = new Map();
@@ -854,7 +861,19 @@ export function createCdpManager({
             rawSig = rawSig || 'empty';
             const isRemote = Boolean(remoteSource?.sig && typeof remoteSource.openDb === 'function');
             const lsSig = prev.pendingActive && !isRemote ? getLsLogSig(endpoint.lsLogFile) : '';
-            const sessionKey = `${cid}@${rawSig}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|ly:${activeConfig.telemetryLayout}:${activeConfig.telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
+            const sessionKey = `${cid}@${rawSig}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|sLim:${(() => {
+              try {
+                return typeof getSessionContextLimit === 'function' ? Number(getSessionContextLimit(cid) || 0) : 0;
+              } catch {
+                return 0;
+              }
+            })()}|mp:${(() => {
+              try {
+                return typeof getMagpieCatalogSig === 'function' ? String(getMagpieCatalogSig() || '') : '';
+              } catch {
+                return '';
+              }
+            })()}|ly:${activeConfig.telemetryLayout}:${activeConfig.telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
             if (!force && sessionKey === prev.hash) continue;
 
             const payload = metricsReader.parseConversationMetrics(
@@ -892,6 +911,12 @@ export function createCdpManager({
               returnByValue: false
             });
             pushedSessions.set(cid, { hash: sessionKey, pendingActive: nextPendingActive });
+            // Quota auto-resume watches the same payload the UI gets: a `quotaBlocked` marker plus the
+            // error text is what arms a pending resume, so nothing extra has to be queried.
+            if (!isRemote) {
+              quotaAutoResumeCtrl?.observeMetrics?.(cid, payload, endpoint.conversationsDir);
+              taskWatchdogCtrl?.observeMetrics?.(cid, payload, endpoint.conversationsDir);
+            }
             if (
               !isRemote &&
               payload.hasData &&
@@ -1000,11 +1025,17 @@ export function createCdpManager({
             await send('Runtime.addBinding', { name: '__agFlowSetSessionMode' });
             await send('Runtime.addBinding', { name: '__agFlowAsarAction' });
             await send('Runtime.addBinding', { name: '__agFlowScanHotWords' });
+            await send('Runtime.addBinding', { name: '__agFlowListPresets' });
+            await send('Runtime.addBinding', { name: '__agFlowReadPreset' });
+            await send('Runtime.addBinding', { name: '__agFlowDoctor' });
             await send('Runtime.addBinding', { name: '__agGetQuotaStatus' });
             await send('Runtime.addBinding', { name: '__agRefreshConversationTitle' });
             await send('Runtime.addBinding', { name: '__agAccountsAction' });
             await send('Runtime.addBinding', { name: '__agUsageAnalytics' });
             await send('Runtime.addBinding', { name: '__agMagpieAction' });
+            await send('Runtime.addBinding', { name: '__agQuotaResumeAction' });
+            await send('Runtime.addBinding', { name: '__agTaskWatchdogAction' });
+            await send('Runtime.addBinding', { name: '__agContextLimitAction' });
           }
           await updateNewDocScript();
           const ok = await inject();
@@ -1271,7 +1302,18 @@ export function createCdpManager({
                     cascadeId: String(req?.cascadeId || ''),
                     paneKey: req?.paneKey === 'side' ? 'side' : 'main',
                     mode: String(req?.mode || 'default'),
-                    seatOverride: req?.seatOverride !== undefined ? String(req.seatOverride) : undefined
+                    seatOverride: req?.seatOverride !== undefined ? String(req.seatOverride) : undefined,
+                    // 四态：true / false / null（跟随全局）/ undefined（不碰）
+                    personaEnabled:
+                      req?.personaEnabled === true
+                        ? true
+                        : req?.personaEnabled === false
+                          ? false
+                          : req?.personaEnabled === null ||
+                              req?.personaEnabled === 'inherit' ||
+                              req?.personaEnabled === 'auto'
+                            ? null
+                            : undefined
                   });
                   if (res?.cascadeId && !res.isDraft) {
                     lastFocusedCascadeId = res.cascadeId;
@@ -1338,9 +1380,93 @@ export function createCdpManager({
               const reqId = String(req?.reqId || '');
               const res =
                 flowController && typeof flowController.scanHotWords === 'function'
-                  ? flowController.scanHotWords(String(req?.text || ''))
-                  : { ok: true, hot: [] };
-              const out = { ok: true, safe: res.ok, hot: res.hot };
+                  ? flowController.scanHotWords(String(req?.text || ''), String(req?.modelFamily || ''))
+                  : { ok: true, hot: [], hits: [], level: 'ok', family: String(req?.modelFamily || '') };
+              const out = {
+                ok: true,
+                safe: res.ok !== false && res.level !== 'block',
+                hot: res.hot || [],
+                hits: res.hits || [],
+                level: res.level || (res.ok === false ? 'block' : 'ok'),
+                family: res.family || String(req?.modelFamily || '')
+              };
+              if (ws.readyState === WebSocket.OPEN) {
+                const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                void send('Runtime.evaluate', {
+                  expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                  returnByValue: false
+                }).catch(() => {});
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowListPresets') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              let out;
+              try {
+                out = flowController && typeof flowController.listPresets === 'function'
+                  ? flowController.listPresets({
+                      domain: String(req?.domain || ''),
+                      kind: String(req?.kind || ''),
+                      stage: String(req?.stage || ''),
+                      query: String(req?.query || '')
+                    })
+                  : { ok: false, items: [], total: 0, error: 'flow module unavailable' };
+              } catch (err) {
+                out = { ok: false, items: [], total: 0, error: err?.message || String(err || 'list presets failed') };
+              }
+              if (ws.readyState === WebSocket.OPEN) {
+                const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                void send('Runtime.evaluate', {
+                  expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                  returnByValue: false
+                }).catch(() => {});
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowReadPreset') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              let out;
+              try {
+                out = flowController && typeof flowController.readPreset === 'function'
+                  ? flowController.readPreset(String(req?.id || ''))
+                  : { ok: false, error: 'flow module unavailable' };
+              } catch (err) {
+                out = { ok: false, error: err?.message || String(err || 'read preset failed') };
+              }
+              if (ws.readyState === WebSocket.OPEN) {
+                const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                void send('Runtime.evaluate', {
+                  expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                  returnByValue: false
+                }).catch(() => {});
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowDoctor') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              let out;
+              try {
+                out = flowController && typeof flowController.getDoctor === 'function'
+                  ? { ok: true, doctor: flowController.getDoctor() }
+                  : { ok: false, error: 'flow module unavailable' };
+              } catch (err) {
+                out = { ok: false, error: err?.message || String(err || 'doctor failed') };
+              }
               if (ws.readyState === WebSocket.OPEN) {
                 const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
                 void send('Runtime.evaluate', {
@@ -1389,6 +1515,113 @@ export function createCdpManager({
                   try {
                     await send('Runtime.evaluate', {
                       expression: `if (typeof window.__ag_on_magpie_response === 'function') { window.__ag_on_magpie_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agContextLimitAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              void (async () => {
+                let out = { ok: false, error: 'context_limit_unavailable' };
+                try {
+                  out =
+                    typeof onContextLimitAction === 'function'
+                      ? await onContextLimitAction(req)
+                      : { ok: false, error: 'context_limit_unavailable' };
+                } catch (err) {
+                  out = { ok: false, error: err?.message || String(err || 'context_limit_action_failed') };
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_ctx_limit_response === 'function') { window.__ag_on_ctx_limit_response(${JSON.stringify(
+                        reqId
+                      )}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                  // 上限一变，旧缓存里的百分比就是错的，得让遥测重新算一遍。
+                  try {
+                    await syncMetricsForSession(true);
+                  } catch {}
+                }
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agQuotaResumeAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const action = String(req?.action || 'status').trim();
+              void (async () => {
+                let out = { ok: false, error: 'quota_auto_resume_unavailable' };
+                try {
+                  if (!quotaAutoResumeCtrl) {
+                    out = { ok: false, error: 'quota_auto_resume_unavailable' };
+                  } else if (action === 'cancel') {
+                    quotaAutoResumeCtrl.cancelPending(req?.cid ? String(req.cid) : undefined);
+                    out = { ok: true, status: quotaAutoResumeCtrl.getStatus() };
+                  } else if (action === 'status') {
+                    out = { ok: true, status: quotaAutoResumeCtrl.getStatus() };
+                  } else {
+                    out = { ok: false, error: `unknown_action:${action}` };
+                  }
+                } catch (err) {
+                  out = { ok: false, error: err?.message || String(err || 'quota_resume_action_failed') };
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_quota_resume_response === 'function') { window.__ag_on_quota_resume_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agTaskWatchdogAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const action = String(req?.action || 'status').trim();
+              void (async () => {
+                let out = { ok: false, error: 'task_watchdog_unavailable' };
+                try {
+                  if (!taskWatchdogCtrl) {
+                    out = { ok: false, error: 'task_watchdog_unavailable' };
+                  } else if (action === 'cancel') {
+                    taskWatchdogCtrl.cancelPending(req?.cid ? String(req.cid) : undefined);
+                    out = { ok: true, status: taskWatchdogCtrl.getStatus() };
+                  } else if (action === 'status') {
+                    out = { ok: true, status: taskWatchdogCtrl.getStatus() };
+                  } else {
+                    out = { ok: false, error: `unknown_action:${action}` };
+                  }
+                } catch (err) {
+                  out = { ok: false, error: err?.message || String(err || 'task_watchdog_action_failed') };
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_task_watchdog_response === 'function') { window.__ag_on_task_watchdog_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
                       returnByValue: false
                     });
                   } catch {}
@@ -1629,6 +1862,7 @@ export function createCdpManager({
                     i18nLocale: activeConfig.i18nLocale || 'zh-CN',
                     syncAiOutputLang: Boolean(activeConfig.syncAiOutputLang),
                     compactTypography: activeConfig.compactTypography !== false,
+                    compactAuroraFx: activeConfig.compactAuroraFx !== false,
                     topbarUsageMetric: activeConfig.topbarUsageMetric || 'quota',
                     overviewQuota: activeConfig.overviewQuota !== false,
                     showClaudeQuota: Boolean(activeConfig.showClaudeQuota),
@@ -1645,10 +1879,14 @@ export function createCdpManager({
                     telemetryLayout: activeConfig.telemetryLayout,
                     telemetryCacheMode: activeConfig.telemetryCacheMode,
                     promptSuggestionModel: activeConfig.promptSuggestionModel,
+                    quotaAutoResume: activeConfig.quotaAutoResume,
+                    taskWatchdog: activeConfig.taskWatchdog,
                     sshHosts: Array.isArray(activeConfig.sshHosts) ? activeConfig.sshHosts : [],
                     modules: Object.assign({}, activeConfig.modules)
                   },
                   flowStatus: flowController && typeof flowController.getState === 'function' ? flowController.getState({}) : null,
+                  quotaResumeStatus: quotaAutoResumeCtrl?.getStatus?.() || null,
+                  taskWatchdogStatus: taskWatchdogCtrl?.getStatus?.() || null,
                   agyStatus,
                   modelsInfo
                 };
@@ -1702,8 +1940,30 @@ export function createCdpManager({
                   if (flowController && typeof flowController.syncState === 'function') {
                     await flowController.syncState();
                   }
+                  // 全局上下文档位被改动后，daemon 内存里的旧会话覆写必须同步清空，
+                  // 否则设置页选了 500K，某个会话还咬着 256K 不放，遥测和实跑会各说各话。
+                  if (
+                    Object.prototype.hasOwnProperty.call(patch || {}, 'contextLimit') &&
+                    typeof onContextLimitAction === 'function'
+                  ) {
+                    try {
+                      await onContextLimitAction({ action: 'sync-sessions', sessions: {} });
+                    } catch {}
+                  }
                   if (!activeConfig.enabled) {
                     targetThemeModes.clear();
+                  }
+                  if (
+                    Object.prototype.hasOwnProperty.call(patch || {}, 'quotaAutoResume') ||
+                    Object.prototype.hasOwnProperty.call(patch || {}, 'taskWatchdog') ||
+                    Object.prototype.hasOwnProperty.call(patch || {}, 'enabled')
+                  ) {
+                    try {
+                      quotaAutoResumeCtrl?.syncState?.();
+                    } catch {}
+                    try {
+                      taskWatchdogCtrl?.syncState?.();
+                    } catch {}
                   }
                   const { cachedPatchVersion: nextPatchVersion } = bundleCtrl.getState();
                   const needsFullReinject = patchNeedsFullReinject(patch);
@@ -1740,6 +2000,7 @@ export function createCdpManager({
                     i18nLocale: activeConfig.i18nLocale || 'zh-CN',
                     syncAiOutputLang: Boolean(activeConfig.syncAiOutputLang),
                     compactTypography: activeConfig.compactTypography !== false,
+                    compactAuroraFx: activeConfig.compactAuroraFx !== false,
                     topbarUsageMetric: activeConfig.topbarUsageMetric || 'quota',
                     overviewQuota: activeConfig.overviewQuota !== false,
                     showClaudeQuota: Boolean(activeConfig.showClaudeQuota),
@@ -1756,10 +2017,14 @@ export function createCdpManager({
                     telemetryLayout: activeConfig.telemetryLayout,
                     telemetryCacheMode: activeConfig.telemetryCacheMode,
                     promptSuggestionModel: activeConfig.promptSuggestionModel,
+                    quotaAutoResume: activeConfig.quotaAutoResume,
+                    taskWatchdog: activeConfig.taskWatchdog,
                     sshHosts: Array.isArray(activeConfig.sshHosts) ? activeConfig.sshHosts : [],
                     modules: Object.assign({}, activeConfig.modules)
                   },
                   flowStatus: flowController && typeof flowController.getState === 'function' ? flowController.getState({}) : null,
+                  quotaResumeStatus: quotaAutoResumeCtrl?.getStatus?.() || null,
+                  taskWatchdogStatus: taskWatchdogCtrl?.getStatus?.() || null,
                   agyStatus
                 };
                 if (ws.readyState === WebSocket.OPEN) {
@@ -1925,6 +2190,10 @@ export function createCdpManager({
                 if (obs?.changed && obs?.overview) broadcastAccountsOverview(obs.overview);
               } catch {}
             }
+            // Quota readings are also what tells the auto-resume controller the pool came back.
+            try {
+              quotaAutoResumeCtrl?.observeQuota?.(q);
+            } catch {}
             const payloadJson = JSON.stringify(q).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
             for (const entry of attachedTargets.values()) {
               if (!entry.hostConfirmed || entry.isSwarmIframe || entry.ws?.readyState !== WebSocket.OPEN) continue;
@@ -2101,6 +2370,17 @@ export function createCdpManager({
         lastTargetDiscoveryMs = 0;
         scheduleImmediateTargetDiscovery(30);
       }
+      // Auto-resume rides the same tick as everything else. It is a no-op until a pending entry
+      // exists, and it throttles itself to 1s internally.
+      try {
+        const { activeConfig: tickCfg } = bundleCtrl.getState();
+        if (tickCfg.enabled && tickCfg.quotaAutoResume?.enabled) {
+          await quotaAutoResumeCtrl?.tick?.();
+        }
+        if (tickCfg.enabled && tickCfg.taskWatchdog?.enabled) {
+          await taskWatchdogCtrl?.tick?.();
+        }
+      } catch {}
     }
   }
 
@@ -2108,6 +2388,12 @@ export function createCdpManager({
     closed = true;
     pendingImmediateDiscovery = false;
     clearImmediateDiscoveryTimer();
+    try {
+      quotaAutoResumeCtrl?.stop?.();
+    } catch {}
+    try {
+      taskWatchdogCtrl?.stop?.();
+    } catch {}
     if (promptSuggester && typeof promptSuggester.stop === 'function') {
       promptSuggester.stop({ terminateAll: true });
     }
@@ -2140,5 +2426,37 @@ export function createCdpManager({
     return false;
   }
 
-  return { sync, closeAll, getNextSyncDelayMs, hasConfirmedHost };
+  /**
+   * Types the resume prompt into an already-open conversation and sends it.
+   *
+   * CDP cannot reach into a React composer from the daemon side, so every visible host page gets the
+   * same tiny hook call and the first page that actually owns this cascade id answers. Any definitive
+   * refusal (`editor_not_empty`, `pane_busy`, `insert_failed`) stops the loop immediately: retrying on
+   * another page would duplicate the send.
+   */
+  async function sendResumeToSession(cid, text) {
+    const id = String(cid || '').trim();
+    const body = String(text || '');
+    if (!id || !body) return { ok: false, reason: 'invalid_args' };
+    const expr = `(typeof window.__ag_auto_resume_send === 'function' ? window.__ag_auto_resume_send(${JSON.stringify(id)}, ${JSON.stringify(body)}) : { ok: false, reason: 'hook_missing' })`;
+    let last = { ok: false, reason: 'pane_not_visible' };
+    for (const entry of attachedTargets.values()) {
+      if (!entry.hostConfirmed || entry.isSwarmIframe || entry.ws?.readyState !== WebSocket.OPEN) continue;
+      try {
+        const res = await entry.send('Runtime.evaluate', {
+          expression: expr,
+          awaitPromise: true,
+          returnByValue: true
+        });
+        const out = res?.result?.result?.value;
+        if (!out || typeof out !== 'object') continue;
+        if (out.ok) return out;
+        last = out;
+        if (['editor_not_empty', 'pane_busy', 'insert_failed'].includes(out.reason)) return out;
+      } catch {}
+    }
+    return last;
+  }
+
+  return { sync, closeAll, getNextSyncDelayMs, hasConfirmedHost, sendResumeToSession };
 }

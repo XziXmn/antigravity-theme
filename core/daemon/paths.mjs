@@ -38,7 +38,7 @@ let DEFAULT_FLOW_CONFIG = {
   port: 18100,
   upstream: 'https://daily-cloudcode-pa.googleapis.com',
   defaultMode: 'default',
-  modelPattern: 'gemini',
+  modelPattern: '*',
   maxContinuations: 3,
   refusalRewrite: true,
   outputChannelHardening: false,
@@ -51,6 +51,21 @@ let DEFAULT_FLOW_CONFIG = {
   remapTargetModel: 'claude-sonnet-5-5-medium',
   systemPromptStrategy: 'keep',
   defaultSeat: '',
+  coreSeat: '',
+  personaFull: '',
+  personaHead: '',
+  redteamSeat: '',
+  personaScope: 'writing-only',
+  seatChannel: 'auto',
+  seatBudgetPct: 8,
+  injectStrategy: 'turn',
+  injectIntervalTurns: 4,
+  maxInjectionsPerTurn: 2,
+  maxRetriesPerStep: 2,
+  cloakFingerprints: false,
+  stripHostSafetyBlock: false,
+  stripRuntimeGuardian: false,
+  // 下面三个是旧名，保留是为了让旧配置读上来时不至于多出不确定形状。
   writingSeat: '',
   engineeringSeat: '',
   fullSeat: '',
@@ -135,6 +150,61 @@ if (fs.existsSync(path.join(__dirname, '..', 'flow', 'magpie-client.mjs'))) {
     if (typeof mp.sanitizeMagpiePatch === 'function') sanitizeMagpiePatch = mp.sanitizeMagpiePatch;
   } catch {}
 }
+
+let DEFAULT_QUOTA_AUTO_RESUME = {
+  enabled: false,
+  delayAfterResetSec: 15,
+  promptText: '配额已恢复，请从中断处继续未完成的任务。',
+  maxPerSession: 3
+};
+let normalizeQuotaAutoResumeConfig = (raw) =>
+  Object.assign(
+    { enabled: false, delayAfterResetSec: 15, promptText: '配额已恢复，请从中断处继续未完成的任务。', maxPerSession: 3 },
+    raw && typeof raw === 'object' ? raw : {}
+  );
+
+if (fs.existsSync(path.join(__dirname, 'quota-auto-resume.mjs'))) {
+  try {
+    const qr = await import('./quota-auto-resume.mjs');
+    if (qr.DEFAULT_QUOTA_AUTO_RESUME) DEFAULT_QUOTA_AUTO_RESUME = qr.DEFAULT_QUOTA_AUTO_RESUME;
+    if (typeof qr.normalizeQuotaAutoResumeConfig === 'function') {
+      normalizeQuotaAutoResumeConfig = qr.normalizeQuotaAutoResumeConfig;
+    }
+  } catch {}
+}
+
+let DEFAULT_TASK_WATCHDOG = {
+  enabled: false,
+  idleGraceSec: 25,
+  stallAlertSec: 180,
+  maxPerSession: 5,
+  promptText:
+    '上一条后台任务或请求已超时/中断，会话未自动继续。请先检查任务状态（必要时用 manage_task 清理残留后台任务），核实当前进度后从中断处继续未完成的任务。'
+};
+let normalizeTaskWatchdogConfig = (raw) =>
+  Object.assign(
+    {
+      enabled: false,
+      idleGraceSec: 25,
+      stallAlertSec: 180,
+      maxPerSession: 5,
+      promptText:
+        '上一条后台任务或请求已超时/中断，会话未自动继续。请先检查任务状态（必要时用 manage_task 清理残留后台任务），核实当前进度后从中断处继续未完成的任务。'
+    },
+    raw && typeof raw === 'object' ? raw : {}
+  );
+
+if (fs.existsSync(path.join(__dirname, 'task-watchdog.mjs'))) {
+  try {
+    const tw = await import('./task-watchdog.mjs');
+    if (tw.DEFAULT_TASK_WATCHDOG) DEFAULT_TASK_WATCHDOG = tw.DEFAULT_TASK_WATCHDOG;
+    if (typeof tw.normalizeTaskWatchdogConfig === 'function') {
+      normalizeTaskWatchdogConfig = tw.normalizeTaskWatchdogConfig;
+    }
+  } catch {}
+}
+
+
 export const ROOT_DIR = path.resolve(__dirname, '../..');
 export const CORE_DIR = path.join(ROOT_DIR, 'core');
 export const I18N_DIR = path.join(CORE_DIR, 'i18n');
@@ -434,8 +504,33 @@ export function sanitizeConfigPatch(currentCfg, patch) {
   if (patch.telemetryCacheMode === 'session' || patch.telemetryCacheMode === 'step') {
     base.telemetryCacheMode = patch.telemetryCacheMode;
   }
+  if (patch.contextLimit !== undefined) {
+    // 'auto' (or 0 / '') hands the denominator back to the telemetry fallback chain.
+    const asText = String(patch.contextLimit).trim().toLowerCase();
+    const asNum = Number(patch.contextLimit);
+    if (asText === 'auto' || asText === '' || asNum === 0) {
+      base.contextLimit = 'auto';
+    } else if (Number.isFinite(asNum) && asNum >= 8192) {
+      base.contextLimit = Math.round(asNum);
+    }
+  }
   if (typeof patch.compactTypography === 'boolean') {
     base.compactTypography = patch.compactTypography;
+  }
+  if (typeof patch.compactAuroraFx === 'boolean') {
+    base.compactAuroraFx = patch.compactAuroraFx;
+  }
+  if (patch.quotaAutoResume && typeof patch.quotaAutoResume === 'object') {
+    base.quotaAutoResume = normalizeQuotaAutoResumeConfig({
+      ...normalizeQuotaAutoResumeConfig(base.quotaAutoResume),
+      ...patch.quotaAutoResume
+    });
+  }
+  if (patch.taskWatchdog && typeof patch.taskWatchdog === 'object') {
+    base.taskWatchdog = normalizeTaskWatchdogConfig({
+      ...normalizeTaskWatchdogConfig(base.taskWatchdog),
+      ...patch.taskWatchdog
+    });
   }
   if (['quota', 'sessionTokens', 'todayTokens', 'monthTokens', 'monthCost', 'icon'].includes(patch.topbarUsageMetric)) {
     base.topbarUsageMetric = patch.topbarUsageMetric;
@@ -530,6 +625,9 @@ export function createBundleController({
     telemetryLayout: 'compact',
     telemetryCacheMode: 'session',
     compactTypography: true,
+    compactAuroraFx: true,
+    quotaAutoResume: { ...DEFAULT_QUOTA_AUTO_RESUME },
+    taskWatchdog: { ...DEFAULT_TASK_WATCHDOG },
     topbarUsageMetric: 'quota',
     overviewQuota: true,
     showClaudeQuota: false,
@@ -619,6 +717,13 @@ export function createBundleController({
     const telemetryLayout = userCfg.telemetryLayout === 'detailed' ? 'detailed' : 'compact';
     const telemetryCacheMode = userCfg.telemetryCacheMode === 'step' ? 'step' : 'session';
     const compactTypography = userCfg.compactTypography !== false;
+    const compactAuroraFx = userCfg.compactAuroraFx !== false;
+    const quotaAutoResume = safeMode
+      ? { ...DEFAULT_QUOTA_AUTO_RESUME }
+      : normalizeQuotaAutoResumeConfig(userCfg.quotaAutoResume);
+    const taskWatchdog = safeMode
+      ? { ...DEFAULT_TASK_WATCHDOG }
+      : normalizeTaskWatchdogConfig(userCfg.taskWatchdog);
     const topbarUsageMetric = ['quota', 'sessionTokens', 'todayTokens', 'monthTokens', 'monthCost', 'icon'].includes(
       userCfg.topbarUsageMetric
     )
@@ -736,6 +841,9 @@ export function createBundleController({
       channel,
       preset,
       compactTypography,
+      compactAuroraFx,
+      quotaAutoResume,
+      taskWatchdog,
       topbarUsageMetric,
       overviewQuota,
       showClaudeQuota,
@@ -820,6 +928,9 @@ export function createBundleController({
         JSON.stringify({
           preset,
           compactTypography,
+          compactAuroraFx,
+          quotaAutoResume,
+          taskWatchdog,
           topbarUsageMetric,
           overviewQuota,
           showClaudeQuota,
@@ -832,6 +943,8 @@ export function createBundleController({
           subagentRouting,
           telemetryLayout,
           telemetryCacheMode,
+          contextLimit,
+          manualContextLimit,
           promptSuggestionModel,
           sshHosts: activeConfig.sshHosts,
           modules,
@@ -853,6 +966,9 @@ export function createBundleController({
       enabled,
       preset,
       compactTypography,
+      compactAuroraFx,
+      quotaAutoResume,
+      taskWatchdog,
       topbarUsageMetric,
       overviewQuota,
       showClaudeQuota,
@@ -866,6 +982,8 @@ export function createBundleController({
       magpie,
       telemetryLayout,
       telemetryCacheMode,
+      contextLimit,
+      manualContextLimit,
       cssText: baseCss,
       customCss,
       themeVars,
@@ -877,6 +995,9 @@ export function createBundleController({
         channel,
         preset,
         compactTypography,
+        compactAuroraFx,
+        quotaAutoResume,
+        taskWatchdog,
         topbarUsageMetric,
         overviewQuota,
         showClaudeQuota,
@@ -891,6 +1012,7 @@ export function createBundleController({
         telemetryLayout,
         telemetryCacheMode,
         contextLimit,
+        manualContextLimit,
         promptSuggestionModel,
         sshHosts: activeConfig.sshHosts,
         modules,

@@ -28,14 +28,56 @@
       const pendingReqs = new Map();
       let openPaneKey = '';
       let seatEditorOpen = false;
+      let presetPickerOpen = false;
+      let presetListCache = null;
+      let presetFilter = { domain: '', kind: '', stage: '', query: '' };
       let hotWarnText = '';
+      let hotWarnLevel = 'ok';
+      // seat 编辑器的热词防抖。关菜单或卸载时不清，就会在 DOM 已经拆掉后回调。
+      let seatScanDeb = null;
+      function clearSeatScanDeb() {
+        if (seatScanDeb) {
+          clearTimeout(seatScanDeb);
+          seatScanDeb = null;
+        }
+      }
       let scanTimer = null;
       let mo = null;
 
       const paneData = {
-        main: { cid: '', prevCid: '', mode: boot.flow?.defaultMode || 'default', seatOverride: '', runtime: null, isDraft: true },
-        side: { cid: '', prevCid: '', mode: boot.flow?.defaultMode || 'default', seatOverride: '', runtime: null, isDraft: true }
+        main: {
+          cid: '',
+          prevCid: '',
+          mode: boot.flow?.defaultMode || 'default',
+          seatOverride: '',
+          personaEnabled: null,
+          runtime: null,
+          isDraft: true
+        },
+        side: {
+          cid: '',
+          prevCid: '',
+          mode: boot.flow?.defaultMode || 'default',
+          seatOverride: '',
+          personaEnabled: null,
+          runtime: null,
+          isDraft: true
+        }
       };
+
+      /**
+       * 终态灯三分类。
+       *
+       * pass  = 这一轮真的交付了；warn = 交得残缺；fail = 根本没交。
+       * 其余（含无记录）一律 idle，不猜。
+       */
+      function classifyOutcomeLevel(verdict) {
+        const v = String(verdict || '').trim().toLowerCase();
+        if (v === 'pass' || v === 'continued' || v === 'staged') return 'pass';
+        if (v === 'empty' || v === 'truncated' || v === 'abnormal') return 'warn';
+        if (v === 'refused' || v === 'blocked') return 'fail';
+        return 'idle';
+      }
       const prevFlowCache = window.__ag_flow_status_state && typeof window.__ag_flow_status_state === 'object' ? window.__ag_flow_status_state : null;
       let proxyInfo = prevFlowCache?.proxy ? Object.assign({}, prevFlowCache.proxy) : { running: false, port: boot.flow?.port || 18100, error: '' };
       let asarInfo = prevFlowCache?.asar ? Object.assign({}, prevFlowCache.asar) : { found: false, patched: false, status: 'original' };
@@ -86,8 +128,19 @@
               { id: 'default', short: 'Default', title: 'Default', desc: 'Direct passthrough' },
               { id: 'writing', short: 'Writing', title: 'Writing', desc: 'Auto-continue & refusal rewrite' },
               { id: 'engineering', short: 'Eng', title: 'Engineering', desc: 'History scrub & softened retry' },
+              { id: 'redteam', short: 'Red', title: 'Redteam', desc: 'Stage-by-stage hardening drill' },
               { id: 'full', short: 'Full', title: 'Full', desc: 'Continue + rewrite + fallback' }
-            ]
+            ],
+            personaLbl: 'Persona here',
+            personaInherit: 'Auto',
+            personaOn: 'On',
+            personaOff: 'Off',
+            presetToggle: 'Presets',
+            presetAll: 'All',
+            presetSearch: 'Search...',
+            presetEmpty: 'No presets match',
+            presetOver: 'Over 20,000 chars',
+            presetChars: 'chars'
           };
         }
         if (loc === 'zh-TW') {
@@ -109,8 +162,19 @@
               { id: 'default', short: '預設', title: '預設模式', desc: '直接連線，不做處理' },
               { id: 'writing', short: '寫作', title: '寫作模式', desc: '自動續寫、拒絕改寫與對白保護' },
               { id: 'engineering', short: '工程', title: '工程模式', desc: '歷史淨化與措辭軟化重試' },
+              { id: 'redteam', short: '紅隊', title: '紅隊模式', desc: '逐階段加固演練，每階段單獨判分' },
               { id: 'full', short: '全面', title: '全面模式', desc: '續寫 + 改寫 + 備用模型' }
-            ]
+            ],
+            personaLbl: '本對話人設',
+            personaInherit: '跟隨',
+            personaOn: '開',
+            personaOff: '關',
+            presetToggle: '預設庫',
+            presetAll: '全部',
+            presetSearch: '搜尋…',
+            presetEmpty: '沒有符合的預設',
+            presetOver: '超出 20,000 字元',
+            presetChars: '字元'
           };
         }
         return {
@@ -131,12 +195,25 @@
             { id: 'default', short: '默认', title: '默认模式', desc: '直接连接，不做处理' },
             { id: 'writing', short: '写作', title: '写作模式', desc: '自动续写、拒绝改写与对白保护' },
             { id: 'engineering', short: '工程', title: '工程模式', desc: '历史净化与措辞软化重试' },
+            { id: 'redteam', short: '红队', title: '红队模式', desc: '逐阶段加固演练，每阶段单独判分' },
             { id: 'full', short: '全面', title: '全面模式', desc: '续写 + 改写 + 备用模型' }
-          ]
+          ],
+          personaLbl: '本会话人设',
+          personaInherit: '跟随',
+          personaOn: '开',
+          personaOff: '关',
+          presetToggle: '预设库',
+          presetAll: '全部',
+          presetSearch: '搜索…',
+          presetEmpty: '没有符合条件的预设',
+          presetOver: '超出 20,000 字符',
+          presetChars: '字符'
         };
       }
 
       function callFlowBinding(bindingName, payload, timeoutMs = 5000) {
+        // 外部脚本可能在我们之后换掉全局派发器，每次调用前补挂一次才不会被遮蔽。
+        ensurePickerFlowHub();
         return new Promise((resolve) => {
           const fn = window[bindingName];
           if (typeof fn !== 'function') {
@@ -162,16 +239,50 @@
         });
       }
 
+      /**
+       * 与设置页共用一张响应注册表。
+       *
+       * 以前这里用 `window.__ag_prev_flow_response` 存上一任处理器，热重注入后新一任会指回
+       * 旧闭包，旧闭包又去读同一个全局变量调自己，遇到不认识的 reqId 就无限递归。
+       * 现在只把自己挂进 Set，命中返回 true，不命中返回 false 交给下一位，永不回头查全局。
+       */
       const handleBindingResponse = function (reqId, payload) {
         const cb = pendingReqs.get(reqId);
-        if (cb) {
-          pendingReqs.delete(reqId);
-          try {
-            cb(payload);
-          } catch {}
-        }
+        if (!cb) return false;
+        pendingReqs.delete(reqId);
+        try {
+          cb(payload);
+        } catch {}
+        return true;
       };
-      window.__ag_on_flow_response = handleBindingResponse;
+
+      function ensurePickerFlowHub() {
+        const handlers =
+          window.__ag_flow_response_handlers instanceof Set
+            ? window.__ag_flow_response_handlers
+            : (window.__ag_flow_response_handlers = new Set());
+        handlers.add(handleBindingResponse);
+        const cur = window.__ag_on_flow_response;
+        if (cur && cur.__ag_flow_hub) return;
+        if (typeof cur === 'function' && typeof handlers.__legacy !== 'function') {
+          handlers.__legacy = cur;
+        }
+        const hub = function (reqId, payload) {
+          for (const h of Array.from(handlers)) {
+            try {
+              if (h(reqId, payload) === true) return;
+            } catch {}
+          }
+          if (typeof handlers.__legacy === 'function') {
+            try {
+              handlers.__legacy(reqId, payload);
+            } catch {}
+          }
+        };
+        hub.__ag_flow_hub = true;
+        window.__ag_on_flow_response = hub;
+      }
+      ensurePickerFlowHub();
 
       let lastPaneRefreshAt = { main: 0, side: 0 };
       window.__ag_refresh_flow_state_for_pane = function (pkRaw) {
@@ -344,6 +455,19 @@
             '</svg>'
           );
         }
+        if (modeId === 'redteam') {
+          return (
+            '<svg class="ag-flow-icon" width="' +
+            s +
+            '" height="' +
+            s +
+            '" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<circle cx="8" cy="8" r="5.6"/>' +
+            '<circle cx="8" cy="8" r="2.2"/>' +
+            '<path d="M8 0.8v2.4M8 12.8v2.4M0.8 8h2.4M12.8 8h2.4"/>' +
+            '</svg>'
+          );
+        }
         if (modeId === 'full') {
           return (
             '<svg class="ag-flow-icon" width="' +
@@ -390,6 +514,16 @@
           iconWrap.setAttribute('data-mode', st.mode);
           iconWrap.innerHTML = getModeIconSvg(st.mode, 14);
         }
+        // 终态灯只看上一轮真实结果，没跑过就一直空着，不靠默认值装点门面。
+        const outcome = classifyOutcomeLevel(st.runtime && st.runtime.lastVerdict);
+        btn.setAttribute('data-outcome', outcome);
+        const dot = btn.querySelector('.ag-flow-outcome-dot');
+        if (dot) {
+          dot.setAttribute('data-outcome', outcome);
+          const tip = st.runtime && st.runtime.lastDetail ? String(st.runtime.lastDetail) : '';
+          if (tip) dot.setAttribute('title', tip);
+          else dot.removeAttribute('title');
+        }
         const needsRelay = st.mode !== 'default';
         const unpatched = needsRelay && (!proxyInfo.running || (asarInfo.found && !asarInfo.patched));
         if (lbl) lbl.textContent = unpatched ? meta.short + ' · ' + copy.asarUnpatched : meta.short;
@@ -423,9 +557,15 @@
         const prev = openPaneKey;
         openPaneKey = '';
         seatEditorOpen = false;
+        presetPickerOpen = false;
         hotWarnText = '';
+        hotWarnLevel = 'ok';
+        clearSeatScanDeb();
         const menu = document.getElementById('ag-flow-mode-menu');
-        if (menu) menu.removeAttribute('data-open');
+        if (menu) {
+          menu.removeAttribute('data-open');
+          menu.classList.remove('is-wide');
+        }
         if (prev) updateTriggerVisual(prev);
       }
 
@@ -514,6 +654,44 @@
         sep.className = 'ag-flow-menu-sep';
         menu.appendChild(sep);
 
+        // 本会话人设三态：跟随全局 / 开 / 关。null 是真值，不能被折叠成 undefined。
+        const personaRow = document.createElement('div');
+        personaRow.className = 'ag-flow-persona-row';
+        const personaLbl = document.createElement('span');
+        personaLbl.className = 'ag-flow-persona-lbl';
+        personaLbl.textContent = copy.personaLbl;
+        personaRow.appendChild(personaLbl);
+        const personaSeg = document.createElement('div');
+        personaSeg.className = 'ag-flow-persona-seg';
+        [
+          ['inherit', copy.personaInherit, null],
+          ['on', copy.personaOn, true],
+          ['off', copy.personaOff, false]
+        ].forEach(([key, label, value]) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ag-flow-persona-btn';
+          b.setAttribute('data-persona-val', key);
+          b.setAttribute('aria-pressed', st.personaEnabled === value ? 'true' : 'false');
+          b.textContent = label;
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            st.personaEnabled = value;
+            void callFlowBinding('__agFlowSetSessionMode', {
+              cascadeId: st.cid || '__draft__:' + pk,
+              paneKey: pk,
+              mode: st.mode,
+              personaEnabled: value
+            }).then((res) => {
+              if (res && res.ok) applyFlowStateResponse(pk, res);
+              else renderMenuContent(pk);
+            });
+          });
+          personaSeg.appendChild(b);
+        });
+        personaRow.appendChild(personaSeg);
+        menu.appendChild(personaRow);
+
         if (seatEditorOpen) {
           const box = document.createElement('div');
           box.className = 'ag-flow-seat-box';
@@ -522,18 +700,37 @@
           ta.placeholder = copy.seatPlaceholder;
           const warn = document.createElement('div');
           warn.className = 'ag-flow-hot-warn';
+          warn.setAttribute('data-level', hotWarnLevel);
           warn.textContent = hotWarnText;
+          // 字数条：超出 20,000 只标红，绝不动正文。
+          const count = document.createElement('div');
+          count.className = 'ag-flow-seat-count';
+          // 20,000 是槽位预算（与预设库 oversized 标记同一口径），不是存储上限。
+          // 超了只标红提示上下文占用，正文照样原样保存。
+          const syncCount = () => {
+            const over = ta.value.length > 20000;
+            count.textContent = ta.value.length + ' / 20,000' + (over ? ' · ' + copy.presetOver : '');
+            count.classList.toggle('ag-flow-preset-over', over);
+          };
+          syncCount();
 
-          let scanDeb = null;
           ta.addEventListener('input', () => {
-            if (scanDeb) clearTimeout(scanDeb);
-            scanDeb = setTimeout(() => {
-              void callFlowBinding('__agFlowScanHotWords', { text: ta.value }).then((r) => {
-                if (r && r.ok && Array.isArray(r.hot) && r.hot.length > 0) {
-                  hotWarnText = copy.hotPrefix + r.hot.join(', ');
-                } else {
-                  hotWarnText = '';
+            syncCount();
+            clearSeatScanDeb();
+            seatScanDeb = setTimeout(() => {
+              seatScanDeb = null;
+              void callFlowBinding('__agFlowScanHotWords', { text: ta.value, modelFamily: '' }).then((r) => {
+                // 请求在途时菜单可能已经关掉，此时旧闭包不该再写状态。
+                if (disposed || !seatEditorOpen) return;
+                const level = String((r && (r.level || (r.safe === false ? 'block' : 'ok'))) || 'ok');
+                hotWarnLevel = level;
+                const hits = r && Array.isArray(r.hits) ? r.hits : [];
+                const names = hits.map((h) => (h && (h.label || h.id)) || '').filter(Boolean);
+                if (names.length === 0 && Array.isArray(r && r.hot) && r.hot.length > 0) {
+                  names.push(...r.hot);
                 }
+                hotWarnText = names.length === 0 ? '' : copy.hotPrefix + names.join(', ');
+                warn.setAttribute('data-level', level === 'ok' && !hotWarnText ? 'ok' : level);
                 warn.textContent = hotWarnText;
               });
             }, 220);
@@ -549,7 +746,10 @@
             e.stopPropagation();
             ta.value = '';
             hotWarnText = '';
+            hotWarnLevel = 'ok';
             warn.textContent = '';
+            warn.setAttribute('data-level', 'ok');
+            syncCount();
             st.seatOverride = '';
             void callFlowBinding('__agFlowSetSessionMode', {
               cascadeId: st.cid || '__draft__:' + pk,
@@ -579,6 +779,7 @@
           actions.appendChild(btnSave);
           box.appendChild(ta);
           box.appendChild(warn);
+          box.appendChild(count);
           box.appendChild(actions);
           menu.appendChild(box);
         }
@@ -597,12 +798,160 @@
         btnSeat.addEventListener('click', (e) => {
           e.stopPropagation();
           seatEditorOpen = !seatEditorOpen;
+          if (seatEditorOpen) presetPickerOpen = false;
+          renderMenuContent(pk);
+          const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
+          if (trg) positionMenu(trg, menu);
+        });
+        const btnPreset = document.createElement('button');
+        btnPreset.type = 'button';
+        btnPreset.className = 'ag-flow-link-btn';
+        btnPreset.innerHTML = '<span>' + copy.presetToggle + '</span>';
+        btnPreset.addEventListener('click', (e) => {
+          e.stopPropagation();
+          presetPickerOpen = !presetPickerOpen;
+          if (presetPickerOpen) seatEditorOpen = false;
+          if (presetPickerOpen && !presetListCache) {
+            void callFlowBinding('__agFlowListPresets', {}).then((res) => {
+              // 失败就别写空缓存：否则拉挂过一次之后，重开面板再也不会重试。
+              if (res && res.ok) {
+                presetListCache = {
+                  items: Array.isArray(res.items) ? res.items : [],
+                  facets: res.facets || { domains: [], kinds: [], stages: [] },
+                  total: Number(res.total || 0)
+                };
+              }
+              renderMenuContent(pk);
+              const trg2 = document.getElementById('ag-flow-mode-trigger-' + pk);
+              if (trg2) positionMenu(trg2, menu);
+            });
+            return;
+          }
           renderMenuContent(pk);
           const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
           if (trg) positionMenu(trg, menu);
         });
         footer.appendChild(btnSeat);
+        footer.appendChild(btnPreset);
         menu.appendChild(footer);
+
+        if (presetPickerOpen) {
+          menu.classList.add('is-wide');
+          const panel = document.createElement('div');
+          panel.className = 'ag-flow-preset-panel';
+
+          const filters = document.createElement('div');
+          filters.className = 'ag-flow-preset-filters';
+          const mkSelect = (key, opts, allLbl) => {
+            const sel = document.createElement('select');
+            sel.className = 'ag-flow-preset-filter';
+            sel.setAttribute('data-filter', key);
+            const optAll = document.createElement('option');
+            optAll.value = '';
+            optAll.textContent = allLbl;
+            sel.appendChild(optAll);
+            (opts || []).forEach((v) => {
+              const o = document.createElement('option');
+              o.value = String(v);
+              o.textContent = String(v);
+              sel.appendChild(o);
+            });
+            sel.value = presetFilter[key] || '';
+            sel.addEventListener('change', () => {
+              presetFilter[key] = String(sel.value || '');
+              renderMenuContent(pk);
+              const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
+              if (trg) positionMenu(trg, menu);
+            });
+            return sel;
+          };
+          const facets = (presetListCache && presetListCache.facets) || { domains: [], kinds: [], stages: [] };
+          filters.appendChild(mkSelect('domain', facets.domains, copy.presetAll));
+          filters.appendChild(mkSelect('kind', facets.kinds, copy.presetAll));
+          filters.appendChild(mkSelect('stage', facets.stages, copy.presetAll));
+          const search = document.createElement('input');
+          search.type = 'search';
+          search.className = 'ag-flow-preset-search';
+          search.placeholder = copy.presetSearch;
+          search.value = presetFilter.query || '';
+          search.addEventListener('input', () => {
+            presetFilter.query = String(search.value || '');
+            renderPresetItems();
+          });
+          panel.appendChild(filters);
+          panel.appendChild(search);
+
+          const list = document.createElement('div');
+          list.className = 'ag-flow-preset-list';
+          const renderPresetItems = () => {
+            list.innerHTML = '';
+            const all = (presetListCache && presetListCache.items) || [];
+            const needle = String(presetFilter.query || '').toLowerCase();
+            const shown = all.filter((it) => {
+              if (presetFilter.domain && it.domain !== presetFilter.domain) return false;
+              if (presetFilter.kind && it.kind !== presetFilter.kind) return false;
+              if (presetFilter.stage && it.stage !== presetFilter.stage) return false;
+              if (needle) {
+                const hay = (String(it.id) + ' ' + String(it.group || '') + ' ' + String(it.stage || '')).toLowerCase();
+                if (!hay.includes(needle)) return false;
+              }
+              return true;
+            });
+            if (shown.length === 0) {
+              const empty = document.createElement('div');
+              empty.className = 'ag-flow-preset-empty';
+              empty.textContent = copy.presetEmpty;
+              list.appendChild(empty);
+              return;
+            }
+            shown.forEach((it) => {
+              const row = document.createElement('button');
+              row.type = 'button';
+              row.className = 'ag-flow-preset-item' + (it.oversized ? ' ag-flow-preset-over' : '');
+              const head = document.createElement('span');
+              head.className = 'ag-flow-preset-id';
+              head.textContent = String(it.id || '');
+              const meta = document.createElement('span');
+              meta.className = 'ag-flow-preset-meta';
+              // slotPct 是后端算好的，直接展示；万一缺字段就按同一口径就地补算。
+              const slotPct =
+                it.slotPct !== undefined && it.slotPct !== null
+                  ? Number(it.slotPct)
+                  : Math.round(((Number(it.charCount) || 0) / 20000) * 1000) / 10;
+              meta.textContent =
+                String(it.stage || '-') +
+                ' · ' +
+                String(it.charCount || 0) +
+                ' / 20,000 (' +
+                String(slotPct) +
+                '%)' +
+                (it.oversized ? ' · ' + copy.presetOver : '');
+              row.appendChild(head);
+              row.appendChild(meta);
+              row.addEventListener('click', (e) => {
+                e.stopPropagation();
+                void callFlowBinding('__agFlowReadPreset', { id: String(it.id || '') }).then((res) => {
+                  if (!res || !res.ok) return;
+                  // 正文原样完整写入，绝不截断；超限只靠下面的标红提示。
+                  st.seatOverride = String(res.content || '');
+                  presetPickerOpen = false;
+                  seatEditorOpen = true;
+                  hotWarnText = '';
+                  hotWarnLevel = res.oversized ? 'warn' : 'ok';
+                  renderMenuContent(pk);
+                  const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
+                  if (trg) positionMenu(trg, menu);
+                });
+              });
+              list.appendChild(row);
+            });
+          };
+          panel.appendChild(list);
+          menu.appendChild(panel);
+          renderPresetItems();
+        } else {
+          menu.classList.remove('is-wide');
+        }
       }
 
       function applyFlowStateResponse(pk, res) {
@@ -615,6 +964,9 @@
           st.mode = res.session.mode || st.mode;
           st.seatOverride = res.session.seatOverride || '';
           st.runtime = res.session.runtime || st.runtime;
+          // 三态必须原样落位：null 是「跟随全局」，不能被当成 false。
+          st.personaEnabled =
+            res.session.personaEnabled === true ? true : res.session.personaEnabled === false ? false : null;
         }
         updateTriggerVisual(pk);
         publishFlowStatusCache();
@@ -645,7 +997,8 @@
           btn.setAttribute('data-agi18n-ignore', 'true');
           btn.setAttribute('aria-haspopup', 'menu');
           btn.setAttribute('aria-expanded', 'false');
-          btn.innerHTML = '<span class="ag-flow-icon-wrap" data-mode=""></span><span class="ag-flow-label"></span>';
+          btn.innerHTML =
+            '<span class="ag-flow-icon-wrap" data-mode=""></span><span class="ag-flow-label"></span><span class="ag-flow-outcome-dot" data-outcome="idle"></span>';
           btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -749,6 +1102,12 @@
           }
           document.removeEventListener('click', onDocClick, true);
           document.removeEventListener('keydown', onKeyDown, true);
+          // 在途请求的定时器与回调一起丢弃，注册表里也只摘掉自己那一项。
+          pendingReqs.clear();
+          clearSeatScanDeb();
+          if (window.__ag_flow_response_handlers instanceof Set) {
+            window.__ag_flow_response_handlers.delete(handleBindingResponse);
+          }
           try { delete window.__ag_refresh_flow_state_for_pane; } catch {}
           cleanupFlowModePickerDom();
         });

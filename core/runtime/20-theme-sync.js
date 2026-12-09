@@ -21,6 +21,23 @@
     docEl.removeAttribute('data-ag-ui-style');
     docEl.removeAttribute('data-ag-user-bubble');
     docEl.style?.removeProperty?.('--ag-bubble-tint');
+    // An earlier build wrote the composer-surface style here; scrub it on every sync so a window
+    // that hot-reloaded without a full page load cannot keep a stale radius or blur.
+    for (const attr of ['data-ag-composer-preset', 'data-ag-composer-blur', 'data-ag-composer-pad', 'data-ag-composer-noshadow']) {
+      docEl.removeAttribute(attr);
+    }
+    for (const prop of [
+      '--ag-composer-radius',
+      '--ag-composer-frame-radius',
+      '--ag-composer-border-w',
+      '--ag-composer-blur',
+      '--ag-composer-pad-delta',
+      '--ag-composer-shadow-scale'
+    ]) {
+      docEl.style?.removeProperty?.(prop);
+    }
+    delete window.__ag_apply_composer_style;
+    delete window.__ag_composer_presets;
     if (MODULES.theme === false) {
       docEl.removeAttribute('data-ag-compact');
       return;

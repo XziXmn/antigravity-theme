@@ -151,13 +151,15 @@
             '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]'
           )
       );
+      const loadingHintsCompact = /(?:compact|summari[sz]|压缩|壓縮|摘要)/i.test(loadingText);
 
       if (!aspState) {
         return {
           hasProvider: false,
           matched: !expectedCid,
           loadingText,
-          stopBtnActive
+          stopBtnActive,
+          liveCompacting: Boolean(stopBtnActive && loadingHintsCompact)
         };
       }
 
@@ -203,6 +205,28 @@
       const effRunStatus =
         aspState.executorLoopStatus !== undefined && execLoopStatus !== 0 ? execLoopStatus : aspStatus;
 
+      // A slash `/compact` never sets a model request case of its own; the only host-side signals are
+      // a checkpoint step inside the live slice, `lastStepType === 23`, or a compact-flavoured loading
+      // label. Any of them must light the rim before SQLite has a finished checkpoint to report.
+      let liveCompacting = false;
+      if (traj && Array.isArray(traj.stepsInSlice)) {
+        const tail = traj.stepsInSlice.slice(-4);
+        for (let i = 0; i < tail.length; i++) {
+          const st = tail[i];
+          if (!st || typeof st !== 'object') continue;
+          const typeNo = Number(st.stepType !== undefined ? st.stepType : st.type !== undefined ? st.type : -1);
+          const statusNo = Number(st.status !== undefined ? st.status : -1);
+          if (typeNo === 23 && statusNo !== 3 && statusNo !== 5 && statusNo !== 7) {
+            liveCompacting = true;
+            break;
+          }
+        }
+      }
+      if (!liveCompacting && (effRunStatus === 2 || stopBtnActive)) {
+        if (lastStepType === 23) liveCompacting = true;
+        else if (loadingText && /(?:compact|summari[sz]|压缩|壓縮|摘要)/i.test(loadingText)) liveCompacting = true;
+      }
+
       return {
         hasProvider: true,
         matched: true,
@@ -212,6 +236,7 @@
         effRunStatus,
         fullyIdle: aspState.fullyIdle !== false,
         hasTrajectory: Boolean(traj),
+        liveCompacting,
         execCase,
         execAttempt: execVal && typeof execVal.attempt === 'number' ? execVal.attempt : 0,
         execMaxAttempts: execVal && typeof execVal.maxAttempts === 'number' ? execVal.maxAttempts : 0,
