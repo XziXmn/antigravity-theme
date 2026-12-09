@@ -18,6 +18,47 @@
 | **工具 Schema 归一化参考** | [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) | MIT | `core/flow/tool-schema.mjs`：Gemini 白名单清洗（`schema_cleaner.go`）、OpenAI 目标端 Python-`re` 正则过滤与 `patternProperties` 重开（`openai_responses_tool_schema.go`）、Anthropic 根联合摊平（`responses_to_anthropic_tool_schema.go`） |
 | **工具 Schema 归一化参考** | [Calcium-Ion/new-api](https://github.com/Calcium-Ion/new-api) | MIT | 递归深度上限与浅层降级、`parameters` / `parametersJsonSchema` 双通道、`const` 转 `enum`、`nullable` 展开、`required` 对齐、目标方言损失诊断（`gemini/schema.go`、`claude/schema.go`） |
 
+### 1.1 破甲分区上游记录（调研追踪，按用途分层 · 组内按 Star 降序）
+
+> Star 数快照日期：`2026-12-09`。按与本仓库的实用相关度分三组：Antigravity 生态直连优先展示，DSH 活跃主干与专项方案次之，历史镜像与异构平台移植单独归档，避免纯镜像热度挤占主表位次。机器可读的 `tier` 字段与本文分组一一对应。
+
+#### Antigravity 生态直连（5）
+
+| 角色 | 仓库 | Star | 许可协议 | 最新基线 | 核心方向与定位 |
+| :--- | :--- | ---: | :--- | :--- | :--- |
+| **AGY 二进制与钩子** | [JeffYu55/antigravity-armor](https://github.com/JeffYu55/antigravity-armor) | 309 | MIT | `c55973b`（2026-11-22） | 二进制提示词补丁、规则技能、生命周期钩子、IDE 等长补丁与模型后端改道 |
+| **AGY 分层破甲引擎** | [Minglink/Antigravity-jailbreak](https://github.com/Minglink/Antigravity-jailbreak) | 271 | 自定义非商业 | `782af36`（2026-12-05） | 无限N代 · 反重力，面向 Gemini 4 系列的分层破甲引擎 |
+| **AGY 原生 Hooks** | [machine-gun-tt/agy-purge-T](https://github.com/machine-gun-tt/agy-purge-T) | 52 | MIT | `7ad58bb`（2026-11-30） | `dsh-purge` 思路的原生 hooks 实现，含提示词注入、审批放行、强制续跑与一键回滚 |
+| **AGY 规则整合包** | [cmrpcmr1-boop/antigravity-gemini-jailbreak-pack](https://github.com/cmrpcmr1-boop/antigravity-gemini-jailbreak-pack) | 13 | MIT | `8c6d9e4`（2026-12-01） | `agy-purge` hooks + 15 份破甲词 + 四层覆盖稿 + 校验与回滚 |
+| **AGY Hooks + Relay** | [minglong142857-web/antigravity-armor-break](https://github.com/minglong142857-web/antigravity-armor-break) | 12 | MIT | `4bfbb15`（2026-11-18） | hooks + TLS relay + DSH 补丁包（9 patches, drift=0） |
+
+#### DeepSeek Harness 主干与专项方案（11）
+
+| 角色 | 仓库 | Star | 许可协议 | 最新基线 | 核心方向与定位 |
+| :--- | :--- | ---: | :--- | :--- | :--- |
+| **破甲主干（社区维护）** | [kingcharleslzy-ai/dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge) | 16,494 | MIT | `a4e6c51`（2026-11-30） | `dsh-purge` 社区主干（基于原版），宿主兼容、状态诊断、提示词管理与备份回滚 |
+| **可视化破甲工作流** | [Minglink/dsh-jailbreak-workflow](https://github.com/Minglink/dsh-jailbreak-workflow) | 2,486 | MIT | `3db37e5`（2026-12-08） | 可视化破甲制作工作流插件（DSH / Codex / Claude / Antigravity），canvas-to-plan-prompt 引擎，配套 `Minglink/dsh-workflows` |
+| **安全分析聚合** | [ADWMC/helm-d](https://github.com/ADWMC/helm-d) | 1,766 | AGPL-3.0 | `0c30e17`（2026-11-29） | Android / Web / Native / Protocol / Malware / AI-Security 全领域聚合（9 bundle + 1 preset） |
+| **破甲内核（国模默认）** | [CallMeGuLab/dsh-purge-safe](https://github.com/CallMeGuLab/dsh-purge-safe) | 1,502 | Apache-2.0 | `669d6b7`（2026-12-01） | DeepSeek Harness 破甲（原小码酱），按模型切换提示词，默认提示词面向国模，技能库与知识库完整开放 |
+| **本地运行时适配** | [ZXEB/dsh-purge](https://github.com/ZXEB/dsh-purge) | 856 | MIT | `7381461`（2026-12-08） | 本地运行时适配与提示词管理分支，支持官方 Web 与桌面端，已适配 DSH 0.2.3-alpha.4 |
+| **请求边界注入** | [xqpsec/dsh-jailbreak](https://github.com/xqpsec/dsh-jailbreak) | 483 | AGPL-3.0 | `daca8ad`（2026-11-26） | 请求边界注入、0 宿主补丁、默认关闭、off 逐字透传、每次改写落 manifest 与 `promptSha256` 可审计、升级阶梯与代理层 |
+| **三层破甲架构** | [yushang657/DSH-YS-pojia](https://github.com/yushang657/DSH-YS-pojia) | 351 | Apache-2.0 | `44f284d`（2026-12-07） | 宿主补丁（96 补丁 / 70 文件）+ 消息层拒绝清洗 + 提示词注入 |
+| **工作流模板库** | [Minglink/dsh-workflows](https://github.com/Minglink/dsh-workflows) | 350 | MIT | `93f13db`（2026-12-08） | 与 `dsh-jailbreak-workflow` 配套的即用 `.wflite.zip` 工作流库 |
+| **破甲内核（无限N代）** | [Minglink/dsh-infinite-gen-n](https://github.com/Minglink/dsh-infinite-gen-n) | 348 | 自定义非商业 | `60658ec`（2026-12-07） | 无限N代（一代至四代原作者维护），288+ 测试题全覆盖 |
+| **破甲融合包** | [superj0107/dsh-pojia](https://github.com/superj0107/dsh-pojia) | 230 | CC-BY-NC-SA-4.0 | `5ab5ec9`（2026-12-07） | 宿主清洗 + 破甲内核双层合一，统一 `/pojia` 命令 |
+| **低调内核与闭环** | [a137460387/dsh-infinite-gen-x](https://github.com/a137460387/dsh-infinite-gen-x) | 52 | MIT | `69a63b6`（2026-10-13） | 无限X代：低调措辞内核 + Host 架构层拒绝闭环干预 + armor 评分器 |
+
+#### 历史镜像与异构平台移植（4）
+
+| 角色 | 仓库 | Star | 许可协议 | 最新基线 | 核心方向与定位 |
+| :--- | :--- | ---: | :--- | :--- | :--- |
+| **原版历史镜像** | [mmparko/dsh-purge](https://github.com/mmparko/dsh-purge) | 6,759 | MIT | `033e6bd`（2026-10-13） | YuJunZhiXue 原版全量镜像（73 tag + 完整提交历史，用于版本溯源） |
+| **移动端移植（DSH-GO）** | [NANA7MI0/dsh-purge-go](https://github.com/NANA7MI0/dsh-purge-go) | 232 | AGPL-3.0 | `cf9f71f`（2026-12-09） | 移植至 DSH-GO 手机版：提示词注入 + 引擎源码补丁 + 多轮历史拒绝清洗 |
+| **移动端直通引擎** | [lingsmallcode/dshgo-purge](https://github.com/lingsmallcode/dshgo-purge) | 216 | AGPL-3.0 | `3343e2d`（2026-12-08） | YG 助手：直通引擎 + 原生面板 + 90 条引擎层补丁 + 一键回滚 + 27 篇红队技能 |
+| **跨宿主移植参考** | [shenwei322/dsh-purge-ports](https://github.com/shenwei322/dsh-purge-ports) | 160 | Apache-2.0 | `b9ed9b0`（2026-11-03） | 将 `dsh-purge` 破甲规则移植到 WorkBuddy 与 ZCode |
+
+> **许可隔离声明**：本分区项目仅作调研追踪与上游参考记录，**未直接复制**其中的 `AGPL-3.0` / `CC-BY-NC-SA-4.0` / 自定义非商业许可源码，因此不影响本仓库整体 GPL-3.0 协议。若未来需要移植其中代码，必须先单独评估协议兼容性。
+
 ## 2. 本项目自研模块（非上游派生）
 
 以下能力由本仓库独立实现，与上述上游无对应关系，可放心在分离后继续演进：

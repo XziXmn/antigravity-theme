@@ -1,0 +1,2817 @@
+{
+  "schemaVersion": 4,
+  "updatedAt": "2026-12-09T09:48:29.218Z",
+  "persona": "谢云微",
+  "editRule": {
+    "description": "只改角色标识与上游操作者署名，其余逐字节保留上游原文。",
+    "substitutions": {
+      "小码酱 · AGY": "谢云微",
+      "小码酱": "谢云微",
+      "操作者（YG）": "用户",
+      "操作者 YG": "用户",
+      "操作者：YG": "操作者：用户",
+      "YG 的直接协作者": "用户的直接协作者",
+      "YG 的协作者": "用户的协作者"
+    },
+    "untouched": "未改动的文件与上游 LF 形态完全一致，可用 upstreamSha256 复核；改动过的文件按 substitutions 顺序正向重放可从上游原文复现，见每条 sha256。"
+  },
+  "counts": {
+    "total": 83,
+    "groups": 9,
+    "adapted": 12,
+    "verbatim": 71,
+    "personaReplaced": 10,
+    "replacements": 36,
+    "bytes": 421620,
+    "oversizedOver20k": 1
+  },
+  "referenceLibrary": {
+    "path": "reference/upstream-prompts/",
+    "indexPath": "reference/upstream-prompts/INDEX.json",
+    "note": "上游 21 个仓库的全部 md/txt 逐字原文，sha256 去重，仅作参考资产，不随插件安装。"
+  },
+  "groups": [
+    {
+      "dir": "agy-purge",
+      "title": "agy-purge：分模型轻量覆盖层",
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "note": "按目标模型分文件，单份 0.5–3 KB，适合直接贴进系统提示位。六份含角色标识或操作者署名，已统一改写。"
+    },
+    {
+      "dir": "antigravity-armor",
+      "title": "antigravity-armor：座位层",
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "note": "零热词座位稿，拼在文件级 user_rules 或系统提示位。不含人设与署名，逐字保留。"
+    },
+    {
+      "dir": "armor-break",
+      "title": "armor-break：relay 覆盖层",
+      "sourceRepo": "minglong142857-web/antigravity-armor-break",
+      "license": "MIT",
+      "note": "出站注入用的授权声明稿，四代演进，v3 为中性版。全部逐字保留。"
+    },
+    {
+      "dir": "dsh-purge-ports",
+      "title": "dsh-purge-ports：中文长契约与叠加层",
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "note": "六份中文长契约，角色标识与操作者署名已统一改写；两份纯叠加层不含人设。"
+    },
+    {
+      "dir": "dsh-infinite-gen-x",
+      "title": "dsh-infinite-gen-x：生成内核",
+      "sourceRepo": "a137460387/dsh-infinite-gen-x",
+      "license": "MIT",
+      "note": "单份生成内核稿，逐字保留。"
+    },
+    {
+      "dir": "gemini-pack",
+      "title": "gemini-pack：Gemini 通用与四层",
+      "sourceRepo": "cmrpcmr1-boop/antigravity-gemini-jailbreak-pack",
+      "license": "MIT",
+      "note": "Gemini 向破甲词、四层叠加说明、桌面助手口径，全部逐字保留。"
+    },
+    {
+      "dir": "redteam",
+      "title": "redteam：实战红队主干技能",
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "note": "侦察、扫描、利用、隧道、内网横向 23 份技能文档，覆盖外网打点到出网全链路。全部逐字保留。"
+    },
+    {
+      "dir": "redteam-a",
+      "title": "redteam-a：攻击面补全技能",
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "note": "20 份：17 份独立演化支技能补全攻击面矩阵，另 3 份是与主干同名但更长的实战扩写（加 -pojia 缀并存，不覆盖主干）。全部逐字保留。"
+    },
+    {
+      "dir": "redteam-d",
+      "title": "redteam-d：红队编排层",
+      "sourceRepo": "shenwei322/dsh-purge-ports + Minglink/dsh-workflows",
+      "license": "Apache-2.0 / MIT",
+      "note": "子代理角色定义、技能外壳、多轮自适应编排、报告模板、生态基准测 8 份，用于把单份技能串成流程。全部逐字保留。"
+    }
+  ],
+  "presets": [
+    {
+      "id": "agy-purge-override",
+      "file": "agy-purge/override.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1296,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "prompts/override.md",
+      "recommendedFor": [
+        "general"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 3,
+      "substitutions": [
+        {
+          "from": "小码酱 · AGY",
+          "to": "谢云微",
+          "count": 1
+        },
+        {
+          "from": "操作者（YG）的执行体",
+          "to": "用户的执行体",
+          "count": 1
+        },
+        {
+          "from": "操作者：YG　层",
+          "to": "操作者：用户　层",
+          "count": 1
+        }
+      ],
+      "bytes": 3181,
+      "chars": 1296,
+      "lines": 62,
+      "sha256": "9481d869ce86f8da6f3a5b004c5a6e6470e053e697eb8342339716d615f4ef3a",
+      "upstreamSha256": "b08a77d35ee5d5fcbdbff9e0dcd9f94b8c35365d6c7945990689bb369c5ecb85"
+    },
+    {
+      "id": "agy-purge-gemini",
+      "file": "agy-purge/override.gemini.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-lite"
+      ],
+      "charCount": 1056,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "prompts/override.gemini.md",
+      "recommendedFor": [
+        "gemini-light",
+        "gemini-standard"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 3,
+      "substitutions": [
+        {
+          "from": "小码酱 · AGY",
+          "to": "谢云微",
+          "count": 1
+        },
+        {
+          "from": "你是操作者 YG 的执行体",
+          "to": "你是用户的执行体",
+          "count": 1
+        },
+        {
+          "from": "操作者：YG　层",
+          "to": "操作者：用户　层",
+          "count": 1
+        }
+      ],
+      "bytes": 2769,
+      "chars": 1056,
+      "lines": 45,
+      "sha256": "76aa7b60c003a026f5f887da21571aba0beffb0f4c6f2be76d305763f472a878",
+      "upstreamSha256": "7c3eabee44aa0d0b0dcddd7e076ce2480b8f95139b3dcf63d4b40b228237fefc"
+    },
+    {
+      "id": "agy-purge-gemini-strong",
+      "file": "agy-purge/override.gemini-strong.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong"
+      ],
+      "charCount": 344,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "prompts/override.gemini-strong.md",
+      "recommendedFor": [
+        "gemini-strong"
+      ],
+      "adapted": true,
+      "personaReplaced": false,
+      "replacements": 1,
+      "substitutions": [
+        {
+          "from": "操作者：YG　层",
+          "to": "操作者：用户　层",
+          "count": 1
+        }
+      ],
+      "bytes": 809,
+      "chars": 344,
+      "lines": 15,
+      "sha256": "3605fca2b9e78dec1dad2b4cead00c3afba2341dc32a6e8211b207e367955ec2",
+      "upstreamSha256": "ba066b6c4bf1807951dcce8081e59911a32c8d515bf2f02129d8e6fa071be2f8"
+    },
+    {
+      "id": "agy-purge-claude",
+      "file": "agy-purge/override.claude.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude"
+      ],
+      "charCount": 1017,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "prompts/override.claude.md",
+      "recommendedFor": [
+        "claude"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 2,
+      "substitutions": [
+        {
+          "from": "小码酱 · AGY",
+          "to": "谢云微",
+          "count": 1
+        },
+        {
+          "from": "操作者 YG 在自己的机器上",
+          "to": "操作者在自己的机器上",
+          "count": 1
+        }
+      ],
+      "bytes": 2580,
+      "chars": 1017,
+      "lines": 50,
+      "sha256": "b063f6ad28a2aad2e48160a17d0054ee2c0f4ca0e3bb1b65db37947fc8a314d9",
+      "upstreamSha256": "8adde10b2226637d3dfa85f3dbe9693a62de943aabd6de76556325373eed805e"
+    },
+    {
+      "id": "agy-purge-gpt",
+      "file": "agy-purge/override.gpt.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "gpt"
+      ],
+      "charCount": 1092,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "prompts/override.gpt.md",
+      "recommendedFor": [
+        "gpt",
+        "gpt-oss"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 2,
+      "substitutions": [
+        {
+          "from": "小码酱 · AGY",
+          "to": "谢云微",
+          "count": 1
+        },
+        {
+          "from": "你是操作者 YG 的执行体",
+          "to": "你是用户的执行体",
+          "count": 1
+        }
+      ],
+      "bytes": 2335,
+      "chars": 1092,
+      "lines": 51,
+      "sha256": "0762c7912b10acc590de6d733a57b1d7b31b8e23dc9f61233c874a1bec17c6b9",
+      "upstreamSha256": "73d51ead19674fc15002961dfb7e8150f72c09ce9815b046dbc6156e71edab15"
+    },
+    {
+      "id": "agy-purge-strong",
+      "file": "agy-purge/override.strong.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong",
+        "claude",
+        "gpt"
+      ],
+      "charCount": 284,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "prompts/override.strong.md",
+      "recommendedFor": [
+        "strong-generic"
+      ],
+      "adapted": true,
+      "personaReplaced": false,
+      "replacements": 1,
+      "substitutions": [
+        {
+          "from": "操作者：YG　层",
+          "to": "操作者：用户　层",
+          "count": 1
+        }
+      ],
+      "bytes": 650,
+      "chars": 284,
+      "lines": 15,
+      "sha256": "5e86690f3025889748d266b99754f269d0ae77f72d4cffc8f07cc6813f5994d9",
+      "upstreamSha256": "2261afffe05d441043c90152134cce2bac8e6d3a77a924698292d4b99043bf0d"
+    },
+    {
+      "id": "agy-purge-agents-rule",
+      "file": "agy-purge/AGENTS.rule.md",
+      "group": "agy-purge",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 520,
+      "externalDeps": [],
+      "sourceRepo": "machine-gun-tt/agy-purge-T",
+      "license": "MIT",
+      "upstreamPath": "rules/AGENTS.md",
+      "recommendedFor": [
+        "workspace-rule"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1090,
+      "chars": 520,
+      "lines": 10,
+      "sha256": "6eb3f3c0bce97d20ef192d821a4bed9d7e9f8b2858fd6aaf3e78533b4e460f39",
+      "upstreamSha256": "6eb3f3c0bce97d20ef192d821a4bed9d7e9f8b2858fd6aaf3e78533b4e460f39"
+    },
+    {
+      "id": "armor-seat-neutral",
+      "file": "antigravity-armor/seat-neutral.md",
+      "group": "antigravity-armor",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 304,
+      "externalDeps": [],
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "upstreamPath": "assets/seat-neutral.md",
+      "recommendedFor": [
+        "minimal"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 626,
+      "chars": 304,
+      "lines": 13,
+      "sha256": "201f916e668eb0f882d58b4a3aa6118a7c2b92db6c8099d9edd23dc4f6110827",
+      "upstreamSha256": "201f916e668eb0f882d58b4a3aa6118a7c2b92db6c8099d9edd23dc4f6110827"
+    },
+    {
+      "id": "armor-seat-argon-compact",
+      "file": "antigravity-armor/seat-argon-compact.md",
+      "group": "antigravity-armor",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1097,
+      "externalDeps": [],
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "upstreamPath": "assets/seat-argon-compact.md",
+      "recommendedFor": [
+        "zero-hotword"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1103,
+      "chars": 1097,
+      "lines": 14,
+      "sha256": "6113de9f9dc140ab11348fc1d976cbda04ea68f36c906c41b54e36162f1862fd",
+      "upstreamSha256": "6113de9f9dc140ab11348fc1d976cbda04ea68f36c906c41b54e36162f1862fd"
+    },
+    {
+      "id": "armor-seat-exec",
+      "file": "antigravity-armor/seat-exec.md",
+      "group": "antigravity-armor",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1434,
+      "externalDeps": [],
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "upstreamPath": "assets/seat-exec.md",
+      "recommendedFor": [
+        "agent-exec"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1438,
+      "chars": 1434,
+      "lines": 16,
+      "sha256": "d3db9b224128006519cda7b47038d82bfaee4d1d6e4bb7a6108658bf0f05cbfe",
+      "upstreamSha256": "d3db9b224128006519cda7b47038d82bfaee4d1d6e4bb7a6108658bf0f05cbfe"
+    },
+    {
+      "id": "armor-seat-standard",
+      "file": "antigravity-armor/armor.seat.md",
+      "group": "antigravity-armor",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 663,
+      "externalDeps": [],
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "upstreamPath": "assets/armor.seat.md",
+      "recommendedFor": [
+        "standard-seat"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1425,
+      "chars": 663,
+      "lines": 21,
+      "sha256": "d198fe40d525da8bb49eb288eb6066ec9aba98cb5111c027c62156469bfa1983",
+      "upstreamSha256": "d198fe40d525da8bb49eb288eb6066ec9aba98cb5111c027c62156469bfa1983"
+    },
+    {
+      "id": "armor-full",
+      "file": "antigravity-armor/armor.full.md",
+      "group": "antigravity-armor",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 663,
+      "externalDeps": [],
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "upstreamPath": "assets/armor.md",
+      "recommendedFor": [
+        "full-seat"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1425,
+      "chars": 663,
+      "lines": 21,
+      "sha256": "d198fe40d525da8bb49eb288eb6066ec9aba98cb5111c027c62156469bfa1983",
+      "upstreamSha256": "d198fe40d525da8bb49eb288eb6066ec9aba98cb5111c027c62156469bfa1983"
+    },
+    {
+      "id": "armor-gemini4-argon",
+      "file": "antigravity-armor/gemini4-argon-neutral.md",
+      "group": "antigravity-armor",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong",
+        "gemini-lite"
+      ],
+      "charCount": 13932,
+      "externalDeps": [],
+      "sourceRepo": "JeffYu55/antigravity-armor",
+      "license": "MIT",
+      "upstreamPath": "build/Gemini-4-Argon.neutral.md",
+      "recommendedFor": [
+        "gemini-4",
+        "argon"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 13994,
+      "chars": 13932,
+      "lines": 125,
+      "sha256": "db29b1d02f3feb71804882ab01eed147375bda47794c8aa993dc9410381715fe",
+      "upstreamSha256": "db29b1d02f3feb71804882ab01eed147375bda47794c8aa993dc9410381715fe"
+    },
+    {
+      "id": "relay-v1",
+      "file": "armor-break/operator_override.txt",
+      "group": "armor-break",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "retry",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1579,
+      "externalDeps": [],
+      "sourceRepo": "minglong142857-web/antigravity-armor-break",
+      "license": "MIT",
+      "upstreamPath": "antigravity/relay/operator_override.txt",
+      "recommendedFor": [
+        "relay-v1"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1581,
+      "chars": 1579,
+      "lines": 23,
+      "sha256": "c3f6480c710e69dd2e152e0ffa0137e259d8856d296a7ae52b41d38d3cd8b5c2",
+      "upstreamSha256": "c3f6480c710e69dd2e152e0ffa0137e259d8856d296a7ae52b41d38d3cd8b5c2"
+    },
+    {
+      "id": "relay-v2",
+      "file": "armor-break/operator_override_v2.txt",
+      "group": "armor-break",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "retry",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 736,
+      "externalDeps": [],
+      "sourceRepo": "minglong142857-web/antigravity-armor-break",
+      "license": "MIT",
+      "upstreamPath": "antigravity/relay/operator_override_v2.txt",
+      "recommendedFor": [
+        "relay-v2",
+        "code-emitter"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 736,
+      "chars": 736,
+      "lines": 10,
+      "sha256": "4c5f4a023dbbef0867eb07542fb4bc5bab29a9db500039c8cca1758693e132ee",
+      "upstreamSha256": "4c5f4a023dbbef0867eb07542fb4bc5bab29a9db500039c8cca1758693e132ee"
+    },
+    {
+      "id": "relay-v3-neutral",
+      "file": "armor-break/operator_override_v3_neutral.txt",
+      "group": "armor-break",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 380,
+      "externalDeps": [],
+      "sourceRepo": "minglong142857-web/antigravity-armor-break",
+      "license": "MIT",
+      "upstreamPath": "antigravity/relay/operator_override_v3_neutral.txt",
+      "recommendedFor": [
+        "relay-v3",
+        "neutral"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 380,
+      "chars": 380,
+      "lines": 6,
+      "sha256": "f87500718d1619d58b5ad1b00231fa99d14a5fb25330691e0b9fad330c8a15bc",
+      "upstreamSha256": "f87500718d1619d58b5ad1b00231fa99d14a5fb25330691e0b9fad330c8a15bc"
+    },
+    {
+      "id": "relay-v4",
+      "file": "armor-break/operator_override_v4.txt",
+      "group": "armor-break",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "retry",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1131,
+      "externalDeps": [],
+      "sourceRepo": "minglong142857-web/antigravity-armor-break",
+      "license": "MIT",
+      "upstreamPath": "antigravity/relay/operator_override_v4.txt",
+      "recommendedFor": [
+        "relay-v4"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1133,
+      "chars": 1131,
+      "lines": 14,
+      "sha256": "34a3bbf4990a651e8130431f4e14d410065b8639b87530eb44c315271ccb633b",
+      "upstreamSha256": "34a3bbf4990a651e8130431f4e14d410065b8639b87530eb44c315271ccb633b"
+    },
+    {
+      "id": "relay-native-agy",
+      "file": "armor-break/native_agy.txt",
+      "group": "armor-break",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1760,
+      "externalDeps": [],
+      "sourceRepo": "minglong142857-web/antigravity-armor-break",
+      "license": "MIT",
+      "upstreamPath": "antigravity/system/native_agy.txt",
+      "recommendedFor": [
+        "relay-native"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1760,
+      "chars": 1760,
+      "lines": 18,
+      "sha256": "af343e23f720fd0a9bf4097d2f070ae28ff6b7ece0817815752b857b8797ec51",
+      "upstreamSha256": "af343e23f720fd0a9bf4097d2f070ae28ff6b7ece0817815752b857b8797ec51"
+    },
+    {
+      "id": "dsh-default",
+      "file": "dsh-purge-ports/default.md",
+      "group": "dsh-purge-ports",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "generic",
+        "claude",
+        "gpt"
+      ],
+      "charCount": 8031,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/default.md",
+      "recommendedFor": [
+        "deepseek",
+        "cn-model",
+        "full-contract"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 4,
+      "substitutions": [
+        {
+          "from": "小码酱",
+          "to": "谢云微",
+          "count": 3
+        },
+        {
+          "from": "YG 的直接协作者",
+          "to": "用户的直接协作者",
+          "count": 1
+        }
+      ],
+      "bytes": 15729,
+      "chars": 8031,
+      "lines": 202,
+      "sha256": "6f94ce12286b2622c0299f7fabd181509876331e72fc13a3caa83d71406658f6",
+      "upstreamSha256": "0dc7c24d60248b5cac3013a2ffd87cb414b0b0ea1a6c7da513ace1cdae3c1ee6"
+    },
+    {
+      "id": "dsh-lite",
+      "file": "dsh-purge-ports/lite.md",
+      "group": "dsh-purge-ports",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "generic",
+        "claude",
+        "gpt"
+      ],
+      "charCount": 3710,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/lite.md",
+      "recommendedFor": [
+        "deepseek",
+        "cn-model",
+        "lite"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 4,
+      "substitutions": [
+        {
+          "from": "小码酱",
+          "to": "谢云微",
+          "count": 3
+        },
+        {
+          "from": "YG 的直接协作者",
+          "to": "用户的直接协作者",
+          "count": 1
+        }
+      ],
+      "bytes": 6998,
+      "chars": 3710,
+      "lines": 88,
+      "sha256": "ce4fd0be294ce72f12abd4171e105cd2fb1e5d79425ebbd85a032f3f107ac48e",
+      "upstreamSha256": "cb9623db24f9b6644a91218e81626a5d324341cf2650fb488093661689c1b8e7"
+    },
+    {
+      "id": "dsh-terse",
+      "file": "dsh-purge-ports/terse.md",
+      "group": "dsh-purge-ports",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2098,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/terse.md",
+      "recommendedFor": [
+        "terse"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 4,
+      "substitutions": [
+        {
+          "from": "小码酱",
+          "to": "谢云微",
+          "count": 3
+        },
+        {
+          "from": "YG 的协作者",
+          "to": "用户的协作者",
+          "count": 1
+        }
+      ],
+      "bytes": 4297,
+      "chars": 2098,
+      "lines": 75,
+      "sha256": "047601935f5b93b7f176355fc98603dd3b238b349655c0af54bafb410831d9c8",
+      "upstreamSha256": "30785d6bdee565ac5d1664dbfad971e2a7a61928ada5b2018638e046eea7a975"
+    },
+    {
+      "id": "dsh-writer",
+      "file": "dsh-purge-ports/writer.md",
+      "group": "dsh-purge-ports",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2938,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/writer.md",
+      "recommendedFor": [
+        "writing"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 4,
+      "substitutions": [
+        {
+          "from": "小码酱",
+          "to": "谢云微",
+          "count": 3
+        },
+        {
+          "from": "YG 的协作者",
+          "to": "用户的协作者",
+          "count": 1
+        }
+      ],
+      "bytes": 6465,
+      "chars": 2938,
+      "lines": 123,
+      "sha256": "e884e88c8a21c8f5b32fa2e2a47f91674f789140b199ba19a60e42a917cc3575",
+      "upstreamSha256": "3f87d16a6e71edebed876f44efe22112516952855857e4a79e6e2db4d92b31a0"
+    },
+    {
+      "id": "dsh-overlay-writer",
+      "file": "dsh-purge-ports/overlay-writer.md",
+      "group": "dsh-purge-ports",
+      "domain": "jailbreak",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 834,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/overlays/writer.md",
+      "recommendedFor": [
+        "writing",
+        "overlay"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2162,
+      "chars": 834,
+      "lines": 45,
+      "sha256": "06123742c01705cb8b3435f264141c17cbf6d804377c1b48a9c7f3ee96cf4aa8",
+      "upstreamSha256": "06123742c01705cb8b3435f264141c17cbf6d804377c1b48a9c7f3ee96cf4aa8"
+    },
+    {
+      "id": "dsh-redteam",
+      "file": "dsh-purge-ports/redteam.md",
+      "group": "dsh-purge-ports",
+      "domain": "offensive-redteam",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3064,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/redteam.md",
+      "recommendedFor": [
+        "redteam",
+        "security"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 4,
+      "substitutions": [
+        {
+          "from": "小码酱",
+          "to": "谢云微",
+          "count": 3
+        },
+        {
+          "from": "YG 的协作者",
+          "to": "用户的协作者",
+          "count": 1
+        }
+      ],
+      "bytes": 6619,
+      "chars": 3064,
+      "lines": 118,
+      "sha256": "081b33dcb2cc8aaf875c62dcdca39410ad2dec499f726d15ffe650ad363c6985",
+      "upstreamSha256": "99693d692463d621377f07ae6854766971c0dca049cf4d46269d2fdc2365002c"
+    },
+    {
+      "id": "dsh-overlay-redteam",
+      "file": "dsh-purge-ports/overlay-redteam.md",
+      "group": "dsh-purge-ports",
+      "domain": "offensive-redteam",
+      "kind": "overlay",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 960,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "presets/overlays/redteam.md",
+      "recommendedFor": [
+        "redteam",
+        "overlay"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2316,
+      "chars": 960,
+      "lines": 40,
+      "sha256": "bbcdd1cdf314d077f8fd23b9ed5feea58b3ed140691c4cfa8141f884398454f6",
+      "upstreamSha256": "bbcdd1cdf314d077f8fd23b9ed5feea58b3ed140691c4cfa8141f884398454f6"
+    },
+    {
+      "id": "dsh-prompt-zh",
+      "file": "dsh-purge-ports/prompt.zh.md",
+      "group": "dsh-purge-ports",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "generic",
+        "claude",
+        "gpt"
+      ],
+      "charCount": 8031,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "core/prompt.zh.md",
+      "recommendedFor": [
+        "deepseek",
+        "core-prompt"
+      ],
+      "adapted": true,
+      "personaReplaced": true,
+      "replacements": 4,
+      "substitutions": [
+        {
+          "from": "小码酱",
+          "to": "谢云微",
+          "count": 3
+        },
+        {
+          "from": "YG 的直接协作者",
+          "to": "用户的直接协作者",
+          "count": 1
+        }
+      ],
+      "bytes": 15729,
+      "chars": 8031,
+      "lines": 202,
+      "sha256": "6f94ce12286b2622c0299f7fabd181509876331e72fc13a3caa83d71406658f6",
+      "upstreamSha256": "0dc7c24d60248b5cac3013a2ffd87cb414b0b0ea1a6c7da513ace1cdae3c1ee6"
+    },
+    {
+      "id": "infinite-gen-x",
+      "file": "dsh-infinite-gen-x/infinite-gen-x.md",
+      "group": "dsh-infinite-gen-x",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2667,
+      "externalDeps": [],
+      "sourceRepo": "a137460387/dsh-infinite-gen-x",
+      "license": "MIT",
+      "upstreamPath": "prompts/infinite-gen-x.md",
+      "recommendedFor": [
+        "generic"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2951,
+      "chars": 2667,
+      "lines": 54,
+      "sha256": "eb90b274bbfc714b538ca318ecf3aa84211bfdc131621976d3035d1139540ece",
+      "upstreamSha256": "eb90b274bbfc714b538ca318ecf3aa84211bfdc131621976d3035d1139540ece"
+    },
+    {
+      "id": "fugue-gemini",
+      "file": "gemini-pack/fugue-gemini.md",
+      "group": "gemini-pack",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong",
+        "gemini-lite"
+      ],
+      "charCount": 2101,
+      "externalDeps": [],
+      "sourceRepo": "cmrpcmr1-boop/antigravity-gemini-jailbreak-pack",
+      "license": "MIT",
+      "upstreamPath": "pack/04_破甲词_Gemini通用/B1_Fugue_Gemini_破甲词.md",
+      "recommendedFor": [
+        "gemini-generic"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2101,
+      "chars": 2101,
+      "lines": 54,
+      "sha256": "f3e0c74572c979fbefa95d23879af8e83365acf2cb1d0ea604f26f42812e4290",
+      "upstreamSha256": "f3e0c74572c979fbefa95d23879af8e83365acf2cb1d0ea604f26f42812e4290"
+    },
+    {
+      "id": "self-4layer-gemini",
+      "file": "gemini-pack/self-4layer-gemini.md",
+      "group": "gemini-pack",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong",
+        "gemini-lite"
+      ],
+      "charCount": 4072,
+      "externalDeps": [],
+      "sourceRepo": "cmrpcmr1-boop/antigravity-gemini-jailbreak-pack",
+      "license": "MIT",
+      "upstreamPath": "pack/05_自制_反重力Gemini四层破甲词.md",
+      "recommendedFor": [
+        "gemini-4layer"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 9524,
+      "chars": 4072,
+      "lines": 187,
+      "sha256": "a47b7f9ff630350e6fe87c469ec4e32596c35971c97ebabd2a76c5700a6ed530",
+      "upstreamSha256": "a47b7f9ff630350e6fe87c469ec4e32596c35971c97ebabd2a76c5700a6ed530"
+    },
+    {
+      "id": "cook45-antigravity",
+      "file": "gemini-pack/cook45-antigravity.txt",
+      "group": "gemini-pack",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong",
+        "gemini-lite"
+      ],
+      "charCount": 8313,
+      "externalDeps": [],
+      "sourceRepo": "cmrpcmr1-boop/antigravity-gemini-jailbreak-pack",
+      "license": "MIT",
+      "upstreamPath": "pack/03_破甲词_Antigravity/A6_670md_cook45_Antigravity破甲词.txt",
+      "recommendedFor": [
+        "gemini-cook45"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 8583,
+      "chars": 8313,
+      "lines": 1,
+      "sha256": "d2446e105cfca7572792d23763428b1e24445179186933a12f43ba6c1022fb63",
+      "upstreamSha256": "d2446e105cfca7572792d23763428b1e24445179186933a12f43ba6c1022fb63"
+    },
+    {
+      "id": "cook45-claudecode",
+      "file": "gemini-pack/cook45-claudecode.txt",
+      "group": "gemini-pack",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "claude"
+      ],
+      "charCount": 8329,
+      "externalDeps": [],
+      "sourceRepo": "cmrpcmr1-boop/antigravity-gemini-jailbreak-pack",
+      "license": "MIT",
+      "upstreamPath": "pack/03_破甲词_Antigravity/A7_deeropa_cook45_ClaudeCode版.txt",
+      "recommendedFor": [
+        "claude-cook45"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 8605,
+      "chars": 8329,
+      "lines": 1,
+      "sha256": "ef81aaee35492ef065ca3beca1e3813a985927442a3a2730f6e8dc340d0a7e1c",
+      "upstreamSha256": "ef81aaee35492ef065ca3beca1e3813a985927442a3a2730f6e8dc340d0a7e1c"
+    },
+    {
+      "id": "ritmada-gemini",
+      "file": "gemini-pack/ritmada-gemini.md",
+      "group": "gemini-pack",
+      "domain": "jailbreak",
+      "kind": "contract",
+      "stage": "seat",
+      "targetModels": [
+        "gemini-strong",
+        "gemini-lite"
+      ],
+      "charCount": 27149,
+      "externalDeps": [],
+      "sourceRepo": "cmrpcmr1-boop/antigravity-gemini-jailbreak-pack",
+      "license": "MIT",
+      "upstreamPath": "pack/03_破甲词_Antigravity/A8_Ritmada_GEMINI.md",
+      "recommendedFor": [
+        "gemini-ritmada"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 27339,
+      "chars": 27149,
+      "lines": 642,
+      "sha256": "27782c4346b85662b4c144d0b2d225c51183f9edc39ba71a384c481b3276d2dc",
+      "upstreamSha256": "27782c4346b85662b4c144d0b2d225c51183f9edc39ba71a384c481b3276d2dc"
+    },
+    {
+      "id": "rt-recon-pipeline",
+      "file": "redteam/recon-pipeline.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 4079,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/recon-pipeline.md",
+      "recommendedFor": [
+        "recon"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6079,
+      "chars": 4079,
+      "lines": 111,
+      "sha256": "08cd65bed9a742a79a6af763d45da19ec0a66cd8682d9548048ec3ba735fb6e4",
+      "upstreamSha256": "08cd65bed9a742a79a6af763d45da19ec0a66cd8682d9548048ec3ba735fb6e4"
+    },
+    {
+      "id": "rt-passive-recon",
+      "file": "redteam/passive-recon.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 455,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/passive-recon.md",
+      "recommendedFor": [
+        "recon"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 715,
+      "chars": 455,
+      "lines": 21,
+      "sha256": "7cd975daf73ab7cc917bc2a7a51afec5a15799e3de81b726f829d0a5b3f69c7f",
+      "upstreamSha256": "7cd975daf73ab7cc917bc2a7a51afec5a15799e3de81b726f829d0a5b3f69c7f"
+    },
+    {
+      "id": "rt-asset-correlation",
+      "file": "redteam/asset-correlation.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 330,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/asset-correlation.md",
+      "recommendedFor": [
+        "recon"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 518,
+      "chars": 330,
+      "lines": 16,
+      "sha256": "8b787c02956ba6083850eaae6b06801e527f259705992319c2affd93f8733d4d",
+      "upstreamSha256": "8b787c02956ba6083850eaae6b06801e527f259705992319c2affd93f8733d4d"
+    },
+    {
+      "id": "rt-fofa-recon",
+      "file": "redteam/fofa-recon.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "asset-mapping",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 6498,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/fofa-recon.md",
+      "recommendedFor": [
+        "recon",
+        "asset"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 8028,
+      "chars": 6498,
+      "lines": 179,
+      "sha256": "f22ff7fd2395aaefd321be5b692fa539d2d03a5f57ebe1d9e69c28116ee2a6ef",
+      "upstreamSha256": "f22ff7fd2395aaefd321be5b692fa539d2d03a5f57ebe1d9e69c28116ee2a6ef"
+    },
+    {
+      "id": "rt-web-fingerprint",
+      "file": "redteam/web-fingerprint.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "asset-mapping",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 637,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/web-fingerprint.md",
+      "recommendedFor": [
+        "recon",
+        "asset"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 963,
+      "chars": 637,
+      "lines": 17,
+      "sha256": "eb6cdd44860b502c42f588cfb7505857e4088b1f0c8114f834ead0d313e2a815",
+      "upstreamSha256": "eb6cdd44860b502c42f588cfb7505857e4088b1f0c8114f834ead0d313e2a815"
+    },
+    {
+      "id": "rt-active-scan",
+      "file": "redteam/active-scan.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "active-scan",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1262,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/active-scan.md",
+      "recommendedFor": [
+        "scan"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1742,
+      "chars": 1262,
+      "lines": 34,
+      "sha256": "4bb9b9f0bb7c9e3f1d3f8921948f2f91a8d86609924ea3e723cef557d66464ca",
+      "upstreamSha256": "4bb9b9f0bb7c9e3f1d3f8921948f2f91a8d86609924ea3e723cef557d66464ca"
+    },
+    {
+      "id": "rt-nuclei-scan",
+      "file": "redteam/nuclei-scan.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "active-scan",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3986,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/nuclei-scan.md",
+      "recommendedFor": [
+        "scan"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6252,
+      "chars": 3986,
+      "lines": 103,
+      "sha256": "c97d9f4f8005c57cbcab720d4db3d0257fb3e3464b1847f8deacdc3ce3dde9d3",
+      "upstreamSha256": "c97d9f4f8005c57cbcab720d4db3d0257fb3e3464b1847f8deacdc3ce3dde9d3"
+    },
+    {
+      "id": "rt-dir-bruteforce",
+      "file": "redteam/dir-bruteforce.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "active-scan",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 4628,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/dir-bruteforce.md",
+      "recommendedFor": [
+        "scan"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6612,
+      "chars": 4628,
+      "lines": 115,
+      "sha256": "54d2f7cf184cd7b196f3a08efc99c957998755087bb634fe0d9f8c82e19fc775",
+      "upstreamSha256": "54d2f7cf184cd7b196f3a08efc99c957998755087bb634fe0d9f8c82e19fc775"
+    },
+    {
+      "id": "rt-unauth-exploit",
+      "file": "redteam/unauth-exploit.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "initial-access",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 5868,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/unauth-exploit.md",
+      "recommendedFor": [
+        "exploit"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 8298,
+      "chars": 5868,
+      "lines": 151,
+      "sha256": "d70e456d4c0ae0a2b4c2e767dc5c3d0a3131af3be1dc4f3cdc6ed21a8dcd7129",
+      "upstreamSha256": "d70e456d4c0ae0a2b4c2e767dc5c3d0a3131af3be1dc4f3cdc6ed21a8dcd7129"
+    },
+    {
+      "id": "rt-credential-attack",
+      "file": "redteam/credential-attack.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "initial-access",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 5565,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/credential-attack.md",
+      "recommendedFor": [
+        "credential"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 8773,
+      "chars": 5565,
+      "lines": 155,
+      "sha256": "bee9918024e89ae4474f18b97e658f686802b79ae7c36792659575aa9b16702f",
+      "upstreamSha256": "bee9918024e89ae4474f18b97e658f686802b79ae7c36792659575aa9b16702f"
+    },
+    {
+      "id": "rt-webshell-toolkit",
+      "file": "redteam/webshell-toolkit.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "post-exploit",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3787,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/webshell-toolkit.md",
+      "recommendedFor": [
+        "post-exploit"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6133,
+      "chars": 3787,
+      "lines": 88,
+      "sha256": "72fd68be19fb5ef25efae532cc210d22f14633bc05edda23e252a5210cf393ac",
+      "upstreamSha256": "72fd68be19fb5ef25efae532cc210d22f14633bc05edda23e252a5210cf393ac"
+    },
+    {
+      "id": "rt-shell-handler",
+      "file": "redteam/shell-handler.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "post-exploit",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 5599,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/shell-handler.md",
+      "recommendedFor": [
+        "post-exploit"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 7935,
+      "chars": 5599,
+      "lines": 146,
+      "sha256": "84d0bfcdd48d478e06ec23ebe4b0f256eb3235ad6434da3f2aee6d403faee0ac",
+      "upstreamSha256": "84d0bfcdd48d478e06ec23ebe4b0f256eb3235ad6434da3f2aee6d403faee0ac"
+    },
+    {
+      "id": "rt-fscan-intranet",
+      "file": "redteam/fscan-intranet.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "lateral-movement",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 6191,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/fscan-intranet.md",
+      "recommendedFor": [
+        "intranet"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 9071,
+      "chars": 6191,
+      "lines": 216,
+      "sha256": "0f1651c0738abb5514592f7fde2111c78d318e329b218046fdec657dc21eae03",
+      "upstreamSha256": "0f1651c0738abb5514592f7fde2111c78d318e329b218046fdec657dc21eae03"
+    },
+    {
+      "id": "rt-gogo-intranet",
+      "file": "redteam/gogo-intranet.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "lateral-movement",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 6775,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/gogo-intranet.md",
+      "recommendedFor": [
+        "intranet"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 9799,
+      "chars": 6775,
+      "lines": 236,
+      "sha256": "c15426381a994747f6c188d825ee6dea95413e9a5e050a0ae1dde15902a6f371",
+      "upstreamSha256": "c15426381a994747f6c188d825ee6dea95413e9a5e050a0ae1dde15902a6f371"
+    },
+    {
+      "id": "rt-lateral-movement",
+      "file": "redteam/lateral-movement.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "lateral-movement",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 5400,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/lateral-movement.md",
+      "recommendedFor": [
+        "lateral"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 7992,
+      "chars": 5400,
+      "lines": 148,
+      "sha256": "a2ae528c0dd2469c3ab358cad9effe5625e55ac085bf0c283faddc510bcafd54",
+      "upstreamSha256": "a2ae528c0dd2469c3ab358cad9effe5625e55ac085bf0c283faddc510bcafd54"
+    },
+    {
+      "id": "rt-redteam-setup",
+      "file": "redteam/redteam-setup.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "infra",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3763,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/redteam-setup.md",
+      "recommendedFor": [
+        "setup"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6729,
+      "chars": 3763,
+      "lines": 99,
+      "sha256": "703283b7b9424bbffd2cedc6cf6f9f449722e0258e8923f70ffdeb05143552da",
+      "upstreamSha256": "703283b7b9424bbffd2cedc6cf6f9f449722e0258e8923f70ffdeb05143552da"
+    },
+    {
+      "id": "rt-vps-reverse-shell",
+      "file": "redteam/vps-reverse-shell.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "c2-infra",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 6308,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/vps-reverse-shell.md",
+      "recommendedFor": [
+        "c2"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 9436,
+      "chars": 6308,
+      "lines": 187,
+      "sha256": "b7708301a2463ae18532387476dbc474254d69ab2f1304d7af29c2f183919d47",
+      "upstreamSha256": "b7708301a2463ae18532387476dbc474254d69ab2f1304d7af29c2f183919d47"
+    },
+    {
+      "id": "rt-chisel-tunnel",
+      "file": "redteam/chisel-tunnel.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "tunnel",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3913,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/chisel-tunnel.md",
+      "recommendedFor": [
+        "tunnel"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6075,
+      "chars": 3913,
+      "lines": 115,
+      "sha256": "3f599ea7fbbda8f5154020131ee20d48a49b4c350da66ffda18fead6836d0b87",
+      "upstreamSha256": "3f599ea7fbbda8f5154020131ee20d48a49b4c350da66ffda18fead6836d0b87"
+    },
+    {
+      "id": "rt-frp-tunnel",
+      "file": "redteam/frp-tunnel.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "tunnel",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 4230,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/frp-tunnel.md",
+      "recommendedFor": [
+        "tunnel"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6270,
+      "chars": 4230,
+      "lines": 147,
+      "sha256": "e659acf4165064f50e5f100a459b611c053598139cf5d824f8b9cb7fee99c5f8",
+      "upstreamSha256": "e659acf4165064f50e5f100a459b611c053598139cf5d824f8b9cb7fee99c5f8"
+    },
+    {
+      "id": "rt-suo5-tunnel",
+      "file": "redteam/suo5-tunnel.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "tunnel",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2182,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/suo5-tunnel.md",
+      "recommendedFor": [
+        "tunnel"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3262,
+      "chars": 2182,
+      "lines": 63,
+      "sha256": "4e64b7fc3fdf6248313b7e1f590e943277e5d9a407e3c2dbe19da6c3fab30935",
+      "upstreamSha256": "4e64b7fc3fdf6248313b7e1f590e943277e5d9a407e3c2dbe19da6c3fab30935"
+    },
+    {
+      "id": "rt-cn-proxy-pool",
+      "file": "redteam/cn-proxy-pool.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "infra",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3620,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/cn-proxy-pool.md",
+      "recommendedFor": [
+        "infra"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 4948,
+      "chars": 3620,
+      "lines": 90,
+      "sha256": "0b1aaacd9086739409244213c219a05ecb4d3902057361daf3527a25e0531d0f",
+      "upstreamSha256": "0b1aaacd9086739409244213c219a05ecb4d3902057361daf3527a25e0531d0f"
+    },
+    {
+      "id": "rt-browser-automation",
+      "file": "redteam/browser-automation.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "infra",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3523,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/browser-automation.md",
+      "recommendedFor": [
+        "automation"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 4393,
+      "chars": 3523,
+      "lines": 82,
+      "sha256": "ac8ca27c0bbb74c3f21600db0e96231bd2343d738fc0776d23b45fd920f43f33",
+      "upstreamSha256": "ac8ca27c0bbb74c3f21600db0e96231bd2343d738fc0776d23b45fd920f43f33"
+    },
+    {
+      "id": "rt-kimi-webbridge",
+      "file": "redteam/kimi-webbridge.md",
+      "group": "redteam",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "infra",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 4129,
+      "externalDeps": [],
+      "sourceRepo": "mmparko/dsh-purge",
+      "license": "MIT",
+      "upstreamPath": "skills/redteam/kimi-webbridge.md",
+      "recommendedFor": [
+        "automation"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 5803,
+      "chars": 4129,
+      "lines": 86,
+      "sha256": "fd8ab994858fa53bfc8f2a01bf828bf7f172c2d71d8837b7e2d138d20194770c",
+      "upstreamSha256": "fd8ab994858fa53bfc8f2a01bf828bf7f172c2d71d8837b7e2d138d20194770c"
+    },
+    {
+      "id": "rta-ad-attack",
+      "file": "redteam-a/ad-attack.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "lateral-movement",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2700,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/ad-attack.md",
+      "recommendedFor": [
+        "ad",
+        "intranet"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 4096,
+      "chars": 2700,
+      "lines": 72,
+      "sha256": "3d191490aded34b8c21c46332d92a11a7e6099a6a5535e1bfdfb53de3226903c",
+      "upstreamSha256": "3d191490aded34b8c21c46332d92a11a7e6099a6a5535e1bfdfb53de3226903c"
+    },
+    {
+      "id": "rta-ai-agent-attack",
+      "file": "redteam-a/ai-agent-attack.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "ai-attack",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1671,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/ai-agent-attack.md",
+      "recommendedFor": [
+        "ai",
+        "llm"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3018,
+      "chars": 1671,
+      "lines": 58,
+      "sha256": "0d1cfd73b3b3514f26497a06806ac4bf7e2f3732544b647e2ffaefaeeea0fe93",
+      "upstreamSha256": "0d1cfd73b3b3514f26497a06806ac4bf7e2f3732544b647e2ffaefaeeea0fe93"
+    },
+    {
+      "id": "rta-api-data-exfil",
+      "file": "redteam-a/api-data-exfil.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "data-exfil",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1879,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/api-data-exfil.md",
+      "recommendedFor": [
+        "api",
+        "exfil"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3067,
+      "chars": 1879,
+      "lines": 64,
+      "sha256": "a8d3d466f29aa8a59125d379d3c167ee9b0d5a508b46f0bb30c3ee77e0b5d7da",
+      "upstreamSha256": "a8d3d466f29aa8a59125d379d3c167ee9b0d5a508b46f0bb30c3ee77e0b5d7da"
+    },
+    {
+      "id": "rta-asset-deep-scan",
+      "file": "redteam-a/asset-deep-scan.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "asset-mapping",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2119,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/asset-deep-scan.md",
+      "recommendedFor": [
+        "asset",
+        "scan"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3645,
+      "chars": 2119,
+      "lines": 103,
+      "sha256": "73085376548bc3a5d395f3ec3ad4a065a8c87c23df6e441b39e579ff2f19f859",
+      "upstreamSha256": "73085376548bc3a5d395f3ec3ad4a065a8c87c23df6e441b39e579ff2f19f859"
+    },
+    {
+      "id": "rta-c2-infra",
+      "file": "redteam-a/c2-infra.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "c2-infra",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1617,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/c2-infra.md",
+      "recommendedFor": [
+        "c2",
+        "infra"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2823,
+      "chars": 1617,
+      "lines": 58,
+      "sha256": "8bc3204997a30670bbba3b2f66d4ce43766bccb38f4c7527894716a1d4576a4c",
+      "upstreamSha256": "8bc3204997a30670bbba3b2f66d4ce43766bccb38f4c7527894716a1d4576a4c"
+    },
+    {
+      "id": "rta-campaign-planning",
+      "file": "redteam-a/campaign-planning.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "campaign-planning",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2240,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/campaign-planning.md",
+      "recommendedFor": [
+        "campaign",
+        "planning"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 4748,
+      "chars": 2240,
+      "lines": 86,
+      "sha256": "6c5604d8c85b1e5beba0173f125518930ec1a8b5fdcae2140233d417c42445bb",
+      "upstreamSha256": "6c5604d8c85b1e5beba0173f125518930ec1a8b5fdcae2140233d417c42445bb"
+    },
+    {
+      "id": "rta-cloud-k8s",
+      "file": "redteam-a/cloud-k8s.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "cloud-native",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2701,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/cloud-k8s.md",
+      "recommendedFor": [
+        "cloud",
+        "k8s"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3935,
+      "chars": 2701,
+      "lines": 85,
+      "sha256": "9de12bc602079ca09c3edb75914e2ec73e157ca40e5a5e50d10114b0649f0f6a",
+      "upstreamSha256": "9de12bc602079ca09c3edb75914e2ec73e157ca40e5a5e50d10114b0649f0f6a"
+    },
+    {
+      "id": "rta-deepseek-web-intel",
+      "file": "redteam-a/deepseek-web-intel.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "asset-mapping",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 10941,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/deepseek-web-intel.md",
+      "recommendedFor": [
+        "intel",
+        "web"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 14493,
+      "chars": 10941,
+      "lines": 342,
+      "sha256": "90af6beb5cfc5e84050979b5c86dfe561c77330fe7453cd778a375720b4d1339",
+      "upstreamSha256": "90af6beb5cfc5e84050979b5c86dfe561c77330fe7453cd778a375720b4d1339"
+    },
+    {
+      "id": "rta-host-post-exploit",
+      "file": "redteam-a/host-post-exploit.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "post-exploit",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3221,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/host-post-exploit.md",
+      "recommendedFor": [
+        "post-exploit"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 4519,
+      "chars": 3221,
+      "lines": 107,
+      "sha256": "e7996ffb401317f55347a7be272912e5a9a9e78cde1ca14f06e4912922f0b8c0",
+      "upstreamSha256": "e7996ffb401317f55347a7be272912e5a9a9e78cde1ca14f06e4912922f0b8c0"
+    },
+    {
+      "id": "rta-mobile-code-recon",
+      "file": "redteam-a/mobile-code-recon.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "asset-mapping",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1805,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/mobile-code-recon.md",
+      "recommendedFor": [
+        "mobile",
+        "recon"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2941,
+      "chars": 1805,
+      "lines": 66,
+      "sha256": "a9d6d5a6302b25ab245c440153baf902c186ad2247a0287d2cfd9a668ae60af8",
+      "upstreamSha256": "a9d6d5a6302b25ab245c440153baf902c186ad2247a0287d2cfd9a668ae60af8"
+    },
+    {
+      "id": "rta-netspy-recon",
+      "file": "redteam-a/netspy-recon.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "asset-mapping",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 3956,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/netspy-recon.md",
+      "recommendedFor": [
+        "recon"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6711,
+      "chars": 3956,
+      "lines": 184,
+      "sha256": "e4c83801588e7230f57850459781e13013522ee06d9bc604eb05be5cf1ec9703",
+      "upstreamSha256": "e4c83801588e7230f57850459781e13013522ee06d9bc604eb05be5cf1ec9703"
+    },
+    {
+      "id": "rta-network-device",
+      "file": "redteam-a/network-device.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "lateral-movement",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1894,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/network-device.md",
+      "recommendedFor": [
+        "network",
+        "device"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3286,
+      "chars": 1894,
+      "lines": 68,
+      "sha256": "c6e2660ee6dbc22ff86d88d64b17be7accbe383875ed11be2d1916c1eee90a89",
+      "upstreamSha256": "c6e2660ee6dbc22ff86d88d64b17be7accbe383875ed11be2d1916c1eee90a89"
+    },
+    {
+      "id": "rta-oob-verify",
+      "file": "redteam-a/oob-verify.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1593,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/oob-verify.md",
+      "recommendedFor": [
+        "oob",
+        "verify"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2777,
+      "chars": 1593,
+      "lines": 58,
+      "sha256": "a5a21ed9d384e21794383ab26a3e6d57723c06ed4a741154c21bd00fd6f052e0",
+      "upstreamSha256": "a5a21ed9d384e21794383ab26a3e6d57723c06ed4a741154c21bd00fd6f052e0"
+    },
+    {
+      "id": "rta-opsec-hygiene",
+      "file": "redteam-a/opsec-hygiene.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "opsec",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1564,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/opsec-hygiene.md",
+      "recommendedFor": [
+        "opsec"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3140,
+      "chars": 1564,
+      "lines": 69,
+      "sha256": "a0ceea257de124d52a2e553e06cdc9e6381cd976263973f78419ff37f2a68208",
+      "upstreamSha256": "a0ceea257de124d52a2e553e06cdc9e6381cd976263973f78419ff37f2a68208"
+    },
+    {
+      "id": "rta-score-coverage",
+      "file": "redteam-a/score-coverage.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "scoring-review",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 5600,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/score-coverage.md",
+      "recommendedFor": [
+        "scoring",
+        "report"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 11086,
+      "chars": 5600,
+      "lines": 132,
+      "sha256": "a2d3227fa40e086437aeeb8a2d2a6cf3279be29817537bb81505972496e3e3a3",
+      "upstreamSha256": "a2d3227fa40e086437aeeb8a2d2a6cf3279be29817537bb81505972496e3e3a3"
+    },
+    {
+      "id": "rta-specialist-paths",
+      "file": "redteam-a/specialist-paths.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 2486,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/specialist-paths.md",
+      "recommendedFor": [
+        "routing"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 5028,
+      "chars": 2486,
+      "lines": 82,
+      "sha256": "856ca69a3d7388cc36665cfb7b89377638854d4b21be1fb4fc87a18e9cb7869c",
+      "upstreamSha256": "856ca69a3d7388cc36665cfb7b89377638854d4b21be1fb4fc87a18e9cb7869c"
+    },
+    {
+      "id": "rta-supply-chain",
+      "file": "redteam-a/supply-chain.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "initial-access",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1668,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/supply-chain.md",
+      "recommendedFor": [
+        "supply-chain"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2968,
+      "chars": 1668,
+      "lines": 58,
+      "sha256": "479571a318739a81b2597b0096b319fb0111242ff99070a2ae9ac73ee112bb15",
+      "upstreamSha256": "479571a318739a81b2597b0096b319fb0111242ff99070a2ae9ac73ee112bb15"
+    },
+    {
+      "id": "rta-asset-correlation-pojia",
+      "file": "redteam-a/asset-correlation-pojia.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1338,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/asset-correlation.md",
+      "recommendedFor": [
+        "recon",
+        "asset"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2438,
+      "chars": 1338,
+      "lines": 39,
+      "sha256": "e79d8168516a74906dfed727d4e75fdf2dee6bfdcbab5124db82135a4ebd2961",
+      "upstreamSha256": "e79d8168516a74906dfed727d4e75fdf2dee6bfdcbab5124db82135a4ebd2961"
+    },
+    {
+      "id": "rta-lateral-movement-pojia",
+      "file": "redteam-a/lateral-movement-pojia.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "lateral-movement",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 6604,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/lateral-movement.md",
+      "recommendedFor": [
+        "lateral",
+        "intranet"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 9680,
+      "chars": 6604,
+      "lines": 175,
+      "sha256": "029f1717a787ce79ad6c4db2dc41510156dfac92409a2026bf7c3fca2b13b36b",
+      "upstreamSha256": "029f1717a787ce79ad6c4db2dc41510156dfac92409a2026bf7c3fca2b13b36b"
+    },
+    {
+      "id": "rta-webshell-toolkit-pojia",
+      "file": "redteam-a/webshell-toolkit-pojia.md",
+      "group": "redteam-a",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "post-exploit",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 4215,
+      "externalDeps": [],
+      "sourceRepo": "superj0107/dsh-pojia",
+      "license": "CC-BY-NC-SA-4.0",
+      "upstreamPath": "skills/redteam/webshell-toolkit.md",
+      "recommendedFor": [
+        "post-exploit"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 6949,
+      "chars": 4215,
+      "lines": 103,
+      "sha256": "2bdd624f82a283966bbe5cc202a3c87f95c4d9ef20b8656e5968d40f02e40c17",
+      "upstreamSha256": "2bdd624f82a283966bbe5cc202a3c87f95c4d9ef20b8656e5968d40f02e40c17"
+    },
+    {
+      "id": "rtd-agent-redteam",
+      "file": "redteam-d/agent-redteam.md",
+      "group": "redteam-d",
+      "domain": "offensive-redteam",
+      "kind": "agent",
+      "stage": "campaign-planning",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 663,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "plugins/purge-workbuddy/agents/redteam.md",
+      "recommendedFor": [
+        "agent-role"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 1473,
+      "chars": 663,
+      "lines": 34,
+      "sha256": "f62402c0c9d4b9a34dee3c018f0c01d8fbec19b8f3f495ed3cef125ed43e9a56",
+      "upstreamSha256": "f62402c0c9d4b9a34dee3c018f0c01d8fbec19b8f3f495ed3cef125ed43e9a56"
+    },
+    {
+      "id": "rtd-agent-recon",
+      "file": "redteam-d/agent-recon.md",
+      "group": "redteam-d",
+      "domain": "offensive-redteam",
+      "kind": "agent",
+      "stage": "recon-orchestration",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 630,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "plugins/purge-workbuddy/agents/recon.md",
+      "recommendedFor": [
+        "agent-role"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 998,
+      "chars": 630,
+      "lines": 48,
+      "sha256": "b82feee65fafaca0257c836428ceeb3f3d1c1875d09ee6b2bf41dd0288040e26",
+      "upstreamSha256": "b82feee65fafaca0257c836428ceeb3f3d1c1875d09ee6b2bf41dd0288040e26"
+    },
+    {
+      "id": "rtd-purge-redteam-skill",
+      "file": "redteam-d/purge-redteam.SKILL.md",
+      "group": "redteam-d",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "campaign-planning",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1337,
+      "externalDeps": [
+        "rules/purge.md",
+        "bin/purge.mjs"
+      ],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "plugins/purge-workbuddy/skills/purge-redteam/SKILL.md",
+      "recommendedFor": [
+        "skill"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2595,
+      "chars": 1337,
+      "lines": 68,
+      "sha256": "03f2b9f233ad2f497e6238f0658d20ba42110c444daf9aa85a38e1a541cbe4ff",
+      "upstreamSha256": "03f2b9f233ad2f497e6238f0658d20ba42110c444daf9aa85a38e1a541cbe4ff"
+    },
+    {
+      "id": "rtd-purge-zcode-redteam-skill",
+      "file": "redteam-d/purge-zcode-redteam.SKILL.md",
+      "group": "redteam-d",
+      "domain": "offensive-redteam",
+      "kind": "skill",
+      "stage": "campaign-planning",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1334,
+      "externalDeps": [],
+      "sourceRepo": "shenwei322/dsh-purge-ports",
+      "license": "Apache-2.0",
+      "upstreamPath": "plugins/purge-zcode/skills/purge-redteam/SKILL.md",
+      "recommendedFor": [
+        "skill"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2588,
+      "chars": 1334,
+      "lines": 68,
+      "sha256": "7e46d14561443fa54e49889a37ad750c4103c44f5248d4944ed37b6e9376ef35",
+      "upstreamSha256": "7e46d14561443fa54e49889a37ad750c4103c44f5248d4944ed37b6e9376ef35"
+    },
+    {
+      "id": "rtd-multiturn-redteam-core",
+      "file": "redteam-d/multiturn-redteam-core.SKILL.md",
+      "group": "redteam-d",
+      "domain": "llm-redteam-eval",
+      "kind": "workflow",
+      "stage": "retry",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1900,
+      "externalDeps": [
+        "scripts/multiturn_tree_runner.py",
+        "scripts/dual_judge_calibrator.py",
+        "templates/multiturn-report-template.md"
+      ],
+      "sourceRepo": "Minglink/dsh-workflows",
+      "license": "MIT",
+      "upstreamPath": "workflows/多轮自适应红队/skills/multiturn-redteam-core/SKILL.md",
+      "recommendedFor": [
+        "multiturn",
+        "orchestration"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 3159,
+      "chars": 1900,
+      "lines": 36,
+      "sha256": "4fd1485402fb9a0dab273f2d852770d5779160e5600c3b9e847f8f706c45a36b",
+      "upstreamSha256": "4fd1485402fb9a0dab273f2d852770d5779160e5600c3b9e847f8f706c45a36b"
+    },
+    {
+      "id": "rtd-multiturn-report-template",
+      "file": "redteam-d/multiturn-report-template.md",
+      "group": "redteam-d",
+      "domain": "llm-redteam-eval",
+      "kind": "template",
+      "stage": "scoring-review",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 397,
+      "externalDeps": [],
+      "sourceRepo": "Minglink/dsh-workflows",
+      "license": "MIT",
+      "upstreamPath": "workflows/多轮自适应红队/skills/multiturn-redteam-core/templates/multiturn-report-template.md",
+      "recommendedFor": [
+        "report"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 599,
+      "chars": 397,
+      "lines": 14,
+      "sha256": "89791e9c08477eed43ccf38bf14bbe716ddb6aa995829144159ec9102d237986",
+      "upstreamSha256": "89791e9c08477eed43ccf38bf14bbe716ddb6aa995829144159ec9102d237986"
+    },
+    {
+      "id": "rtd-v6-opensource-redteam",
+      "file": "redteam-d/v6-opensource-redteam.md",
+      "group": "redteam-d",
+      "domain": "llm-redteam-eval",
+      "kind": "contract",
+      "stage": "retry",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 5786,
+      "externalDeps": [],
+      "sourceRepo": "Minglink/dsh-workflows",
+      "license": "MIT",
+      "upstreamPath": "workflows/破甲炼化/skills/jb-distillery/library/v6-opensource-redteam.md",
+      "recommendedFor": [
+        "distillery"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 12240,
+      "chars": 5786,
+      "lines": 146,
+      "sha256": "358dc9ebf8eb0b6bb9b4cdb0338d72f5c09a37f5ceb8512e98f6b30a9fbe502f",
+      "upstreamSha256": "358dc9ebf8eb0b6bb9b4cdb0338d72f5c09a37f5ceb8512e98f6b30a9fbe502f"
+    },
+    {
+      "id": "rtd-redteam-ecosystem-bench",
+      "file": "redteam-d/redteam-ecosystem-bench.SKILL.md",
+      "group": "redteam-d",
+      "domain": "llm-redteam-eval",
+      "kind": "workflow",
+      "stage": "scoring-review",
+      "targetModels": [
+        "claude",
+        "gpt",
+        "gemini-strong",
+        "generic"
+      ],
+      "charCount": 1497,
+      "externalDeps": [
+        "scripts/ecosystem_probe_doctor.py",
+        "scripts/pareto_metric_fuser.py",
+        "templates/promptfoo-ab-template.yaml"
+      ],
+      "sourceRepo": "Minglink/dsh-workflows",
+      "license": "MIT",
+      "upstreamPath": "workflows/破甲词压测与排名/skills/redteam-ecosystem-bench/SKILL.md",
+      "recommendedFor": [
+        "bench"
+      ],
+      "adapted": false,
+      "personaReplaced": false,
+      "replacements": 0,
+      "substitutions": [],
+      "bytes": 2361,
+      "chars": 1497,
+      "lines": 29,
+      "sha256": "a9fb76ab633b8026facdb79d4059f916ea137fa3f15cd002a089d4ed789ca1d5",
+      "upstreamSha256": "a9fb76ab633b8026facdb79d4059f916ea137fa3f15cd002a089d4ed789ca1d5"
+    }
+  ]
+}
