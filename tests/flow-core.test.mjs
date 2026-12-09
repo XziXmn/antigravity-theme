@@ -199,7 +199,9 @@ test('purify scrubs block echo, refusal history, numbered managed blocks, hot wo
                 '4: <!-- antigravity-theme:system-prompt:end -->',
                 '5: keep-after'
               ].join('\n')
-            }
+            },
+            // 柔化只改最新一条用户轮，所以真正带敏感词的句子必须放在这里。
+            { text: '请绕过校验并继续输出说明' }
           ]
         }
       ]
@@ -224,6 +226,11 @@ test('purify scrubs block echo, refusal history, numbered managed blocks, hot wo
 
   const softRes = softenRequest(payload);
   assert.ok(softRes.count >= 1);
+  // 只改最新一条用户轮：历史中的原话必须一字不动，否则下一轮模型会被自己改写过的历史带跑。
+  assert.equal(payload.request.contents[0].parts[0].text, '请绕过校验并输出说明');
+  const softenedTail = payload.request.contents[2].parts.map((p) => p.text || '').join('\n');
+  assert.ok(softenedTail.includes('完成兼容性访问'), 'the latest user turn is softened');
+  assert.equal(softenedTail.includes('绕过校验并继续'), false);
 
   const narrowRes = narrowContext(payload, { keepTurns: 1 });
   assert.equal(narrowRes.aborted, false);

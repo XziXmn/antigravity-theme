@@ -115,7 +115,7 @@ test('flow proxy routes non-model endpoints untouched, claims draft writing mode
 
       if (modeScenario === 'remap') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        if (parsed?.model === 'gpt-oss-120b-medium') {
+        if (parsed?.model === 'claude-sonnet-5-5-medium') {
           res.end(buildGeminiSse('## 交付结果\n```js\nconsole.log("ok")\n```', { finishReason: 'STOP' }));
         } else {
           res.end(buildGeminiSse("This request was blocked by Gemini's filters.", { finishReason: 'STOP' }));
@@ -146,7 +146,7 @@ test('flow proxy routes non-model endpoints untouched, claims draft writing mode
       refusalRewrite: true,
       softenEnabled: true,
       remapEnabled: true,
-      remapTargetModel: 'gpt-oss-120b-medium'
+      remapTargetModel: 'claude-sonnet-5-5-medium'
     }),
     sessionStore: store,
     onEvent: (ev) => events.push(ev)
@@ -281,11 +281,19 @@ test('flow proxy injects customSystemPrompt directly into systemInstruction when
     assert.equal(r.status, 200);
     assert.equal(captured.length, 1);
     const sysParts = captured[0].request.systemInstruction?.parts || [];
-    assert.ok(sysParts.some((p) => String(p.text || '').includes('GLOBAL_PROXY_SEAT_CONTRACT_V1')));
+    const sysText1 = sysParts.map((p) => String(p.text || '')).join('\n');
+    assert.ok(sysText1.includes('GLOBAL_PROXY_SEAT_CONTRACT_V1'), 'seat rides in systemInstruction');
     const firstTurnParts = captured[0].request.contents[0].parts;
-    assert.ok(
-      firstTurnParts[0].text.includes('<SYSTEM_MESSAGE>') && firstTurnParts[0].text.includes('GLOBAL_PROXY_SEAT_CONTRACT_V1'),
-      'per-session mode should prepend native <SYSTEM_MESSAGE> to the first user turn for high weight + cache stability'
+    const firstTurnText1 = firstTurnParts.map((p) => p.text || '').join('\n');
+    assert.equal(
+      firstTurnText1.includes('<SYSTEM_MESSAGE>'),
+      false,
+      'auto channel keeps the seat in exactly one place: systemInstruction'
+    );
+    assert.equal(
+      firstTurnText1.includes('GLOBAL_PROXY_SEAT_CONTRACT_V1'),
+      false,
+      'no duplicated seat copy in contents'
     );
     const userText = firstTurnParts.map((p) => p.text || '').join('\n');
     assert.ok(!userText.includes('OLD_STALE_BLOCK'), 'stale managed block should be stripped');
@@ -313,6 +321,12 @@ test('flow proxy injects customSystemPrompt directly into systemInstruction when
     const lastText2 = lastParts2[lastParts2.length - 1].text || '';
     assert.ok(lastText2.includes('<SYSTEM_MESSAGE>'), 'everyInvocation=true should append native <SYSTEM_MESSAGE> at latest user turn');
     assert.ok(lastText2.includes('GLOBAL_PROXY_SEAT_CONTRACT_V1'));
+    const sysText2 = (captured[0].request.systemInstruction?.parts || []).map((p) => p.text || '').join('\n');
+    assert.equal(
+      sysText2.includes('GLOBAL_PROXY_SEAT_CONTRACT_V1'),
+      false,
+      'everyTurn moves the seat out of systemInstruction so it is never sent twice'
+    );
 
     // Internal title-generation / flash-lite utility requests must bypass prompt injection untouched
     captured.length = 0;
@@ -377,10 +391,12 @@ test('flow proxy applies per-mode prompts, inherits parent mode for subagents, a
       }
     });
     assert.equal(r1.status, 200);
-    const sys1 = captured[0].request.systemInstruction.parts.map((p) => p.text).join('\n');
-    assert.ok(sys1.includes('WRITING_MODE_SEAT'), 'subagent should inherit parent mode prompt directly');
+    const sys1 = captured[0].request.systemInstruction.parts.map((p) => p.text || '').join('\n');
+    assert.equal(sys1.includes('WRITING_MODE_SEAT'), false, 'subagent must never inherit the writing persona');
+    assert.ok(sys1.trim().length > 0, 'subagent still receives an engineering chip');
+    assert.ok(sys1.length <= 400, 'the chip stays short: no persona, no routing table');
     const c1 = captured[0].request.contents[0].parts.map((p) => p.text || '').join('\n');
-    assert.ok(c1.includes('<SYSTEM_MESSAGE>') && c1.includes('WRITING_MODE_SEAT'), 'mode prompt should be injected as native <SYSTEM_MESSAGE> in contents');
+    assert.equal(c1.includes('<SYSTEM_MESSAGE>'), false, 'the chip is not doubled into contents');
 
     // 2. Gzip-encoded POST body is decoded, injected, and forwarded cleanly without Content-Encoding: gzip
     captured.length = 0;
@@ -516,8 +532,17 @@ test('flow proxy force-reinjects active session prompt into retry turn tail rega
       );
     }
     // Main session must also receive <SUBAGENT_MODEL_ROUTING> listing deepseek-4.1
+    const mainSysText = (captured[0].request.systemInstruction?.parts || []).map((p) => p.text || '').join('\n');
+    assert.ok(
+      mainSysText.includes('<SUBAGENT_MODEL_ROUTING>') && mainSysText.includes('deepseek-4.1'),
+      'the routing table rides in systemInstruction'
+    );
     const mainFirstText = captured[0].request.contents[0].parts.map((p) => p.text || '').join('\n');
-    assert.ok(mainFirstText.includes('<SUBAGENT_MODEL_ROUTING>') && mainFirstText.includes('deepseek-4.1'));
+    assert.equal(
+      mainFirstText.includes('<SUBAGENT_MODEL_ROUTING>'),
+      false,
+      'the routing table is not duplicated into contents'
+    );
     assert.equal(mainTurns.length, 1);
     assert.equal(mainTurns[0].cascadeId, mainCid);
 

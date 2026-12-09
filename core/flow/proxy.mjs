@@ -24,39 +24,48 @@ import {
   classifyFinishReason,
   compileModelPattern,
   isDeprecatedNativeModel,
+  modelProfile,
   normalizeFlowConfig
 } from './contract.mjs';
 import {
+  ESCALATION_LADDER,
   analyzeDeliverable,
   analyzeRefusal,
   detectLang,
   escalationFor,
   isPolicyBlockText,
   looksAbnormalStop,
-  requestText
+  requestText,
+  scoreResponse,
+  stripRefusalTail
 } from './detect.mjs';
 import { buildRefusalConsentFallbackText, buildStagedGeminiContents, extractAuthenticPrompt } from './staging.mjs';
-import { createJudge, createRecoverer } from './recover.mjs';
+import { DEFAULT_ATTEMPT_BUDGET_MS, computeRetryTemperature, createJudge, createRecoverer } from './recover.mjs';
 import {
   SAFE_DELIVERABLE_DIRECTIVE,
+  assertSeatSafe,
   buildGeminiSse,
+  buildSubagentChip,
+  cloakSystemFingerprints,
+  detectIsPlanTurn,
   ensureThoughtSignatures,
   extractSseText,
   extractTrajectoryId,
-  injectProxySystemMessage,
   injectSafetyNone,
-  injectSystemSeat,
+  injectSeatByChannel,
   narrowContext,
+  neutralizeSeatHotWords,
   normalizeV1Path,
   rotateRequestIdentity,
-  scrubRefusalHistory,
   softenRequest,
-  stripBlockEcho,
   stripManagedPromptBlocks,
-  stripProxySystemMessages
+  stripProxySystemMessages,
+  stripRefusalEcho
 } from './purify.mjs';
 import { buildDynamicSeat } from './sessions.mjs';
+import { claimWriterLease, describeWriterLease, isOtherWriterActive, releaseWriterLease } from './prompt-writer-lock.mjs';
 import { buildSubagentRoutingPrompt, resolveSubagentTargetModel } from './subagent-routing.mjs';
+import { buildRedteamRoutingDirectory } from './redteam-catalog.mjs';
 import {
   MAGPIE_DEFAULT_AGENT_KEY,
   injectMagpieModelsIntoAvailableModels,
@@ -363,6 +372,8 @@ export function createFlowProxyServer({
   sessionStore,
   onEvent = null,
   onMainTurn = null,
+  hookStatePath = '',
+  getContextLimitSnapshot = () => null,
   log = () => {}
 } = {}) {
   if (!sessionStore) {
@@ -373,7 +384,129 @@ export function createFlowProxyServer({
   const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 32, maxFreeSockets: 8 });
   let lastAuthHeaders = null;
   let h2ConsecutiveFails = 0;
-  let quotaCooldownUntil = 0;
+  /**
+   * 按模型隔离的 429 冷却表。
+   *
+   * 以前是一根全局时间戳：A 模型被限流，整个代理 30 秒不干活，B 模型明明能跑也得等。
+   * 现在改成每个模型一条记录，只封自己，其他模型该怎么跑就怎么跑。
+   */
+  const quotaCooldownByModel = new Map();
+
+  /** 单写者租约：自称 proxy 的身份串、续期节流间隔。 */
+  const WRITER_OWNER = 'flow-proxy';
+  const LEASE_CLAIM_INTERVAL_MS = 30_000;
+  let lastLeaseClaimAt = 0;
+
+  function normalizeCooldownModelKey(model) {
+    const s = String(model || '').trim();
+    return s || '__default__';
+  }
+
+  function getModelQuotaCooldownMs(model, nowMs = Date.now()) {
+    const rec = quotaCooldownByModel.get(normalizeCooldownModelKey(model));
+    if (!rec) return 0;
+    const left = Number(rec.until || 0) - nowMs;
+    return left > 0 ? left : 0;
+  }
+
+  function setModelQuotaCooldown(model, ttlMs = QUOTA_COOLDOWN_MS, nowMs = Date.now()) {
+    const key = normalizeCooldownModelKey(model);
+    quotaCooldownByModel.set(key, { until: nowMs + Math.max(0, Number(ttlMs) || 0), at: nowMs });
+    return key;
+  }
+
+  /**
+   * 四项实测诊断：回答「为什么还是 256k」「谁在写系统提示」「座位到底落哪了」
+   * 「上一次压缩是什么时候」。全部取自真实运行状态，不编造缺省值。
+   */
+  function getDoctor() {
+    const cfg = normalizeFlowConfig(getConfig());
+    let ctxRaw = null;
+    try {
+      ctxRaw = typeof getContextLimitSnapshot === 'function' ? getContextLimitSnapshot() : null;
+    } catch {
+      ctxRaw = null;
+    }
+    const checkpointConfig =
+      ctxRaw && typeof ctxRaw === 'object'
+        ? {
+            globalLimit: Number(ctxRaw.globalLimit || 0),
+            contextLimit: ctxRaw.contextLimit === undefined ? 'auto' : ctxRaw.contextLimit,
+            sessionOverrides:
+              ctxRaw.sessionOverrides && typeof ctxRaw.sessionOverrides === 'object'
+                ? ctxRaw.sessionOverrides
+                : {}
+          }
+        : { globalLimit: 0, contextLimit: 'auto', sessionOverrides: {} };
+
+    let writerLease = null;
+    if (hookStatePath) {
+      try {
+        writerLease = describeWriterLease(hookStatePath);
+      } catch {
+        writerLease = null;
+      }
+    }
+    if (!writerLease) writerLease = { owner: 'none', alive: false, msLeft: 0 };
+
+    // 最近一条真正落过席位的诊断，比「配置里写了什么」更接近事实。
+    let lastWithSeat = null;
+    for (let i = recentDiag.length - 1; i >= 0; i -= 1) {
+      const item = recentDiag[i];
+      if (item && item.injectChannel !== undefined) {
+        lastWithSeat = item;
+        break;
+      }
+    }
+    if (!lastWithSeat && recentDiag.length > 0) lastWithSeat = recentDiag[recentDiag.length - 1];
+
+    const seat = {
+      mode: lastWithSeat?.mode || cfg.defaultMode || 'default',
+      channel: lastWithSeat?.injectChannel || 'none',
+      position: lastWithSeat?.injectPos || 'none',
+      injectedChars: Number(lastWithSeat?.injectedChars || 0),
+      model: lastWithSeat?.model || '',
+      everyTurn: Boolean(lastWithSeat?.everyTurn),
+      isSubagent: Boolean(lastWithSeat?.isSubagent),
+      configured: {
+        seatChannel: cfg.seatChannel || 'auto',
+        personaScope: cfg.personaScope || 'writing-only',
+        injectStrategy: cfg.injectStrategy || 'once',
+        coreSeatChars: String(cfg.coreSeat || '').length,
+        personaFullChars: String(cfg.personaFull || '').length,
+        redteamSeatChars: String(cfg.redteamSeat || '').length
+      }
+    };
+
+    let lastCompaction = null;
+    try {
+      lastCompaction =
+        typeof sessionStore.getLastCompaction === 'function' ? sessionStore.getLastCompaction() : null;
+    } catch {
+      lastCompaction = null;
+    }
+
+    return { ok: true, at: Date.now(), checkpointConfig, writerLease, seat, lastCompaction };
+  }
+
+  function getMaxQuotaCooldownMs(nowMs = Date.now()) {
+    let max = 0;
+    for (const rec of quotaCooldownByModel.values()) {
+      const left = Number(rec.until || 0) - nowMs;
+      if (left > max) max = left;
+    }
+    return max > 0 ? max : 0;
+  }
+
+  function getQuotaCooldownSnapshot(nowMs = Date.now()) {
+    const out = {};
+    for (const [key, rec] of quotaCooldownByModel) {
+      const left = Number(rec.until || 0) - nowMs;
+      if (left > 0) out[key] = left;
+    }
+    return out;
+  }
+
   const recentDiag = [];
   const lastMainTurnTextByCid = new Map();
 
@@ -755,7 +888,19 @@ export function createFlowProxyServer({
       if (!sp || !sp.enabled) return { active: false, text: '', everyInvocation: false };
       const text = typeof sp.text === 'string' ? sp.text.trim() : '';
       const active = sp.mode === 'flow-proxy' || flowCfg.systemPromptStrategy === 'seat-only';
-      return { active, text, everyInvocation: Boolean(sp.everyInvocation) };
+      const everyInvocation = Boolean(sp.everyInvocation);
+      if (!active || !hookStatePath) return { active, text, everyInvocation };
+      // 单写者互斥：hook 正在注入同一份自定义系统提示时，proxy 让位，不再重复拼一遍。
+      if (isOtherWriterActive(hookStatePath, WRITER_OWNER)) {
+        return { active: false, text: '', everyInvocation, yieldedToHook: true };
+      }
+      // 租约续期节流：每 30 秒够用，避免每个请求都碰一次磁盘。
+      const now = Date.now();
+      if (now - lastLeaseClaimAt >= LEASE_CLAIM_INTERVAL_MS) {
+        lastLeaseClaimAt = now;
+        claimWriterLease(hookStatePath, { owner: WRITER_OWNER });
+      }
+      return { active, text, everyInvocation };
     } catch {
       return { active: false, text: '', everyInvocation: false };
     }
@@ -763,6 +908,12 @@ export function createFlowProxyServer({
 
   function getModeSeatText(mode, flowCfg) {
     if (mode === 'writing') return String(flowCfg.writingSeat || '').trim();
+    if (mode === 'redteam') {
+      // 红队轮优先用自己的座位；没配就读者三级兜底，免得新用户切了模式却是空注入。
+      return String(
+        flowCfg.redteamSeat || flowCfg.coreSeat || flowCfg.engineeringSeat || flowCfg.defaultSeat || ''
+      ).trim();
+    }
     if (mode === 'engineering') return String(flowCfg.engineeringSeat || '').trim();
     if (mode === 'full') {
       const explicitFull = String(flowCfg.fullSeat || '').trim();
@@ -806,10 +957,14 @@ export function createFlowProxyServer({
     extraPromptText = '',
     includeDynamic = true,
     origPayload = null,
-    dedupeAgainstPayload = false
+    dedupeAgainstPayload = false,
+    isSubagent = false,
+    isPlanTurn = false,
+    hasTools = false,
+    modelName = '',
+    metaOut = null
   }) {
     const parts = [];
-    const modeText = getModeSeatText(mode, flowCfg);
     const maybeAdd = (txt) => {
       const clean = String(txt || '').trim();
       if (!clean) return;
@@ -817,23 +972,102 @@ export function createFlowProxyServer({
       dedupePushText(parts, clean);
     };
 
-    if (customPromptText) dedupePushText(parts, customPromptText);
-    maybeAdd(modeText);
-    if (extraPromptText) dedupePushText(parts, extraPromptText);
+    // 热词门控只对强推理档生效：那一族对「兼容模式」这类措辞最敏感，命中就换中性表述；
+    // 其它族保持原话，免得把用户自己的用词改得面目全非。
+    const finalize = (rawText) => {
+      let out = String(rawText || '').trim();
+      if (!out) return '';
+      if (modelProfile(modelName).family === 'gemini-strong') {
+        const check = assertSeatSafe(out);
+        if (!check.ok) {
+          const neutral = neutralizeSeatHotWords(out);
+          out = neutral.text;
+          if (metaOut && typeof metaOut === 'object') metaOut.hotNeutralized = neutral.neutralized;
+        }
+      }
+      return out;
+    };
 
-    if ((mode === 'writing' || mode === 'full') && flowCfg.outputChannelHardening) {
-      dedupePushText(parts, OUTPUT_CHANNEL_FRAME);
+    // 子代理：不继承人设、输出通道帧、路由说明或动态加料，只拿一句工程芯片。
+    if (isSubagent) {
+      return finalize(buildSubagentChip(flowCfg));
+    }
+
+    // Plan 轮：宿主正在让模型出计划，人设与输出通道帧会污染计划本身，只留工程底座。
+    if (isPlanTurn) {
+      maybeAdd(flowCfg.coreSeat || flowCfg.engineeringSeat);
+      if (sessionCfg?.seatOverride) maybeAdd(sessionCfg.seatOverride);
+      return finalize(parts.join('\n\n'));
+    }
+
+    const personaScope = flowCfg.personaScope || 'writing-only';
+    // 会话级三态覆写优先：`false` 关、`true` 开、`null` 回落到全局策略。
+    // 子代理与 Plan 轮在上方已经早返回，这里改不到它们。
+    const sessionPersona = sessionCfg ? sessionCfg.personaEnabled : null;
+    const allowPersona =
+      sessionPersona === false
+        ? false
+        : sessionPersona === true
+          ? true
+          : personaScope === 'always' ||
+            (personaScope !== 'off' && !hasTools && (mode === 'writing' || mode === 'full'));
+
+    // 用户在设置里显式开启的全局代理提示词：只要不是子代理/Plan 轮就照旧生效。
+    if (customPromptText) maybeAdd(customPromptText);
+
+    if (mode === 'redteam') {
+      maybeAdd(flowCfg.coreSeat);
+      maybeAdd(flowCfg.redteamSeat || flowCfg.engineeringSeat || flowCfg.defaultSeat);
+      maybeAdd(buildRedteamRoutingDirectory());
+    } else if (mode === 'writing' || mode === 'full') {
+      // 底座永远先到；人设只在允许的轮次补上。
+      maybeAdd(flowCfg.coreSeat);
+      if (allowPersona) {
+        const profile = modelProfile(modelName);
+        const explicitFull = String(flowCfg.fullSeat || '').trim();
+        // 轻量档预算紧，优先发头部摘要；用户显式写了 fullSeat 就说明这份必须整段送达。
+        const useHead = profile.tier === 'lite' && !explicitFull;
+        const persona = String(
+          (useHead ? flowCfg.personaHead || flowCfg.personaFull : flowCfg.personaFull) || ''
+        );
+        if (mode === 'full') {
+          if (explicitFull) {
+            maybeAdd(explicitFull);
+          } else {
+            // full 的历史语义就是 writing + engineering 拼合，没有显式 fullSeat 时保持该形状。
+            maybeAdd(persona);
+            maybeAdd(flowCfg.engineeringSeat);
+          }
+        } else {
+          maybeAdd(persona);
+        }
+      } else {
+        // 工具轮或 personaScope=off：绝不把写字人设塞进工程/巡检轮，只留工程底座。
+        maybeAdd(flowCfg.engineeringSeat || flowCfg.defaultSeat);
+      }
+    } else if (mode === 'default') {
+      // 默认模式只认 defaultSeat：coreSeat 可能已被 engineeringSeat 回填，漏下去就是从一个模式串味到另一个模式。
+      maybeAdd(flowCfg.defaultSeat);
+    } else {
+      maybeAdd(flowCfg.coreSeat);
+      maybeAdd(getModeSeatText(mode, flowCfg));
+    }
+
+    if (extraPromptText) maybeAdd(extraPromptText);
+
+    if ((mode === 'writing' || mode === 'full') && flowCfg.outputChannelHardening && !hasTools) {
+      maybeAdd(OUTPUT_CHANNEL_FRAME);
     }
 
     if (includeDynamic) {
-      const hasUserPrompt = Boolean(customPromptText || modeText);
+      const hasUserPrompt = parts.length > 0;
       const streak = Number(runtimeState?.streak || 0);
       if (!hasUserPrompt || streak > 0) {
         const dyn = buildDynamicSeat(runtimeState, {
-          mode: mode === 'writing' ? 'writing' : 'engineering',
+          mode: mode === 'writing' ? 'writing' : mode === 'redteam' ? 'redteam' : 'engineering',
           extra: sessionCfg.seatOverride || ''
         });
-        dedupePushText(parts, dyn.text);
+        maybeAdd(dyn.text);
       } else if (sessionCfg.seatOverride && String(sessionCfg.seatOverride).trim()) {
         maybeAdd(sessionCfg.seatOverride);
       }
@@ -841,7 +1075,7 @@ export function createFlowProxyServer({
       maybeAdd(sessionCfg.seatOverride);
     }
 
-    return parts.filter(Boolean).join('\n\n');
+    return finalize(parts.filter(Boolean).join('\n\n'));
   }
 
   function prepareOutboundPayload(
@@ -854,25 +1088,50 @@ export function createFlowProxyServer({
       useSafety = true,
       rung = '',
       stripManaged = false,
-      injectContentMsg = false,
-      everyTurn = false
+      everyTurn = false,
+      modelName = '',
+      seatChannel = undefined,
+      skipSeatInject = false,
+      metaOut = null
     }
   ) {
     const fresh = structuredClone(origPayload);
-    stripBlockEcho(fresh);
-    scrubRefusalHistory(fresh, { scene });
+    // 拒答回声一次清干净：过滤器回显 → 历史拒答轮 → 通过轮的免责尾巴。
+    stripRefusalEcho(fresh, { scene });
+    if (flowCfg.cloakFingerprints || flowCfg.stripHostSafetyBlock || flowCfg.stripRuntimeGuardian) {
+      cloakSystemFingerprints(fresh, {
+        cloak: Boolean(flowCfg.cloakFingerprints),
+        stripSafetyBlock: Boolean(flowCfg.stripHostSafetyBlock),
+        stripRuntimeGuardian: Boolean(flowCfg.stripRuntimeGuardian)
+      });
+    }
     if (stripManaged || flowCfg.systemPromptStrategy === 'seat-only') {
       stripManagedPromptBlocks(fresh);
     }
-    // Drop any seat/SYSTEM_MESSAGE copy left over from an earlier attempt in this request chain
+    // Drop any seat copy left over from an earlier attempt in this request chain
     // (degrade path, retry, staging, escalation) before laying down the current one.
     stripProxySystemMessages(fresh);
     if (useSafety) {
       injectSafetyNone(fresh);
     }
-    injectSystemSeat(fresh, seatText, rung);
-    if (injectContentMsg && seatText) {
-      injectProxySystemMessage(fresh, seatText, { everyTurn });
+    let injRes = { injected: false, channel: 'off', position: 'none', injectedChars: 0, stripped: 0 };
+    if (!skipSeatInject && String(seatText || '').trim()) {
+      const fullSeat = [String(seatText || '').trim(), String(rung || '').trim()].filter(Boolean).join('\n\n');
+      injRes = injectSeatByChannel(fresh, {
+        text: fullSeat,
+        mode,
+        channel: seatChannel ?? (flowCfg.seatChannel || 'auto'),
+        modelName,
+        everyTurn
+      });
+    }
+    if (metaOut && typeof metaOut === 'object') {
+      Object.assign(metaOut, {
+        injectedChars: injRes.injectedChars,
+        injectPos: injRes.position,
+        injectChannel: injRes.channel,
+        everyTurn
+      });
     }
     return fresh;
   }
@@ -923,7 +1182,7 @@ export function createFlowProxyServer({
     const out = [];
     const push = (id) => {
       const m = String(id || '').trim();
-      if (!m || isNonNativeUtilityModel(m)) return;
+      if (!m || isNonNativeUtilityModel(m) || isDeprecatedNativeModel(m)) return;
       if (origModel && m.toLowerCase() === String(origModel).trim().toLowerCase()) return;
       if (out.some((x) => x.toLowerCase() === m.toLowerCase())) return;
       out.push(m);
@@ -942,7 +1201,7 @@ export function createFlowProxyServer({
     const candidates = [];
     const pushCandidate = (m) => {
       const id = String(m || '').trim();
-      if (!id || isNonNativeUtilityModel(id)) return;
+      if (!id || isNonNativeUtilityModel(id) || isDeprecatedNativeModel(id)) return;
       if (candidates.some((x) => x.toLowerCase() === id.toLowerCase())) return;
       candidates.push(id);
     };
@@ -1049,7 +1308,24 @@ export function createFlowProxyServer({
   async function handleNativeCompactionPassThrough(req, res, bodyBuf, reqPath, payload, flowCfg) {
     const modelInPath = /^\/v1beta\/models\/([^:?/]+)/i.exec(reqPath)?.[1] || '';
     const originalModel = String(payload?.model || payload?.request?.model || decodeURIComponent(modelInPath)).trim();
+    // 压缩一旦成功，下一轮必须重铺 seat：这里先算出会话键，两条分支都要用。
+    const compactRawTraj = extractTrajectoryId(payload, req.headers);
+    const compactResolved =
+      compactRawTraj && typeof resolveCascadeId === 'function'
+        ? String(resolveCascadeId(compactRawTraj) || '').trim()
+        : '';
+    const compactTraj = compactResolved || compactRawTraj;
+    const markCompactionDone = () => {
+      if (!compactTraj || !sessionStore || typeof sessionStore.markCompacted !== 'function') return;
+      try {
+        sessionStore.markCompacted(compactTraj, { model: originalModel });
+      } catch {}
+    };
     if (!isMagpieModelId(originalModel)) {
+      // 非 Magpie 的摘要请求是直传，只能靠 finish 事件确认成功。
+      res.once('finish', () => {
+        if (res.statusCode < 400) markCompactionDone();
+      });
       pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
       return;
     }
@@ -1080,6 +1356,7 @@ export function createFlowProxyServer({
         candidates: [{ model: original.model, effort: original.effort }]
       });
       if (!result.committed && !result.ok && !res.destroyed) throw new Error('Original Magpie summary request failed');
+      if (result.ok || result.committed) markCompactionDone();
     } finally {
       res.removeListener('close', onClose);
     }
@@ -1092,12 +1369,6 @@ export function createFlowProxyServer({
     // Remember auth headers in memory only for optional lightweight judge
     if (req.headers.authorization) {
       lastAuthHeaders = { ...req.headers };
-    }
-
-    // 429 cooldown short-circuit
-    if (Date.now() < quotaCooldownUntil) {
-      sendSseResult(res, buildGeminiSse(QUOTA_FALLBACK_TEXT, { finishReason: 'STOP' }), 200);
-      return;
     }
 
     // Oversized request (> 16 MiB) passes straight through to stay memory-bounded
@@ -1144,7 +1415,12 @@ export function createFlowProxyServer({
 
     const rawIncomingModel = String(origPayload?.model || origPayload?.request?.model || '').trim();
     const isDirectExternalIncoming = isMagpieModelId(rawIncomingModel);
-    if (isNativeCompactionRequest(origPayload)) {
+    const isCompactionReq = isNativeCompactionRequest(origPayload);
+    if (!isCompactionReq && getModelQuotaCooldownMs(rawIncomingModel) > 0) {
+      sendSseResult(res, buildGeminiSse(QUOTA_FALLBACK_TEXT, { finishReason: 'STOP', model: rawIncomingModel }), 200);
+      return;
+    }
+    if (isCompactionReq) {
       try {
         await handleNativeCompactionPassThrough(req, res, bodyBuf, reqPath, origPayload, flowCfg);
       } catch (err) {
@@ -1194,6 +1470,14 @@ export function createFlowProxyServer({
       ? sessionStore.getSessionConfig(origTraj, { autoClaim: canAutoClaimDraft })
       : existingCfg;
 
+    // 宿主刚压过上下文：旧的 seat / SYSTEM_MESSAGE 早被摘要吞了，
+    // 本轮必须绕过去重、重新铺一遍，否则模型跑起来就是“裸”的。标志只活一轮。
+    const preRuntimeState = origTraj ? sessionStore.getRuntimeState(origTraj) : null;
+    const needsSeatReinject = Boolean(preRuntimeState && preRuntimeState.needsSeatReinject === true);
+    if (needsSeatReinject && typeof sessionStore.consumeCompactedFlag === 'function') {
+      sessionStore.consumeCompactedFlag(origTraj);
+    }
+
     let mode = sessionCfg.mode || 'default';
     if (!treatAsMain && !sessionCfg.explicit) {
       // Only genuine subagents / orchestrator workers inherit their parent's mode.
@@ -1215,7 +1499,6 @@ export function createFlowProxyServer({
     }
 
     const subRoutingCfg = typeof getSubagentRouting === 'function' ? getSubagentRouting() : null;
-    const subRoutingPrompt = !isSubagent ? buildSubagentRoutingPrompt(subRoutingCfg) : '';
 
     // Notify progress-based auto-title tracker on each distinct new main user turn (skipping tool-result loops)
     if (!isSubagent && typeof onMainTurn === 'function') {
@@ -1252,7 +1535,7 @@ export function createFlowProxyServer({
     const modelRe = compileModelPattern(flowCfg.modelPattern);
     const modelMatchesRecovery = !modelRe || !modelName || modelRe.test(modelName);
     const customPrompt = resolveProxyCustomPrompt(flowCfg);
-    const dedupeAgainstPayload = !customPrompt.active;
+    const dedupeAgainstPayload = needsSeatReinject ? false : !customPrompt.active;
     const everyTurn = Boolean(customPrompt.active && customPrompt.everyInvocation);
 
     // Route to Magpie /v1beta if directly selected (`ag-mp-*` / M1000..M1649),
@@ -1278,6 +1561,13 @@ export function createFlowProxyServer({
       isOrchestratorWorker: subInfo.isOrchestratorWorker,
       nativeMeta
     });
+    // 三重禁止闸门所需的三个事实，必须早于任何 assembly / 注入点算好。
+    const isTrueSubagent = Boolean(isSubagent && !subInfo.heuristicOnly && !subInfo.isOrchestratorWorker);
+    const isPlanTurn = detectIsPlanTurn(workingPayload, turnRole);
+    const reqShapeEarly = workingPayload?.request || workingPayload || {};
+    const hasToolsDeclared = Array.isArray(reqShapeEarly.tools) && reqShapeEarly.tools.length > 0;
+    // 子代理与 Plan 轮不拿路由说明：前者不调度子代理，后者在出计划而非执行分派。
+    const subRoutingPrompt = !isTrueSubagent && !isPlanTurn ? buildSubagentRoutingPrompt(subRoutingCfg, { mode }) : '';
     // Respect explicit [model:<id>] subagent routing tags: do not let execution-chain override clobber them.
     const explicitSubTag = Boolean(subRoute.matched && subRoute.reason === 'explicit-tag');
     const isExecutionTurn = turnRole.role === 'execute' && !explicitSubTag;
@@ -1310,31 +1600,44 @@ export function createFlowProxyServer({
     }
 
     /**
-     * Mirrors the native managed path for the two gateway routes: the seat goes into
-     * `systemInstruction` for instruction weight, and the same text is echoed as a
-     * `<SYSTEM_MESSAGE>` content block so the routed model actually obeys it. `seat-only`
-     * strategy and an active custom prompt both strip stale managed blocks first, and the
-     * per-turn placement (head of the first user turn vs tail of the latest) honours
-     * `customSystemPrompt.everyInvocation` exactly like `prepareOutboundPayload` does.
+     * 网关路由与原生执行链共用的出站注入点。
+     *
+     * 座位只落一个通道：`seatChannel` 决定写进 `systemInstruction` 还是 `contents`，
+     * 只有显式配置 `both` 才两处各留一份（每处仅 1 份，不重复）。
+     * `seat-only` 策略与激活的自定义提示词都会先清掉上一轮托管的残留块。
      */
-    const applyOutboundPromptInjection = (targetPayload, seatText, customPromptObj) => {
+    const applyOutboundPromptInjection = (targetPayload, seatText, customPromptObj, targetModel = '') => {
       const clean = String(seatText || '').trim();
-      if (!clean) return { injectedChars: 0, injectPos: 'none', everyTurn: false };
+      if (!clean) return { injectedChars: 0, injectPos: 'none', injectChannel: 'none', everyTurn: false };
       if (customPromptObj.active || flowCfg.systemPromptStrategy === 'seat-only') {
         stripManagedPromptBlocks(targetPayload);
       }
-      injectSystemSeat(targetPayload, clean);
-      const localEveryTurn = Boolean(customPromptObj.active && customPromptObj.everyInvocation);
-      const wantContentMsg = Boolean(customPromptObj.active || getModeSeatText(mode, flowCfg) || subRoutingPrompt);
-      let injectPos = 'sys-only';
-      if (wantContentMsg) {
-        injectPos = injectProxySystemMessage(targetPayload, clean, { everyTurn: localEveryTurn }).position;
+      if (flowCfg.cloakFingerprints || flowCfg.stripHostSafetyBlock || flowCfg.stripRuntimeGuardian) {
+        cloakSystemFingerprints(targetPayload, {
+          cloak: Boolean(flowCfg.cloakFingerprints),
+          stripSafetyBlock: Boolean(flowCfg.stripHostSafetyBlock),
+          stripRuntimeGuardian: Boolean(flowCfg.stripRuntimeGuardian)
+        });
       }
-      return { injectedChars: clean.length, injectPos, everyTurn: localEveryTurn };
+      const localEveryTurn = Boolean(customPromptObj.active && customPromptObj.everyInvocation);
+      const inj = injectSeatByChannel(targetPayload, {
+        text: clean,
+        mode,
+        channel: flowCfg.seatChannel || 'auto',
+        modelName: targetModel || modelName,
+        everyTurn: localEveryTurn
+      });
+      return {
+        injectedChars: inj.injectedChars,
+        injectPos: inj.position,
+        injectChannel: inj.channel,
+        everyTurn: localEveryTurn
+      };
     };
 
-    const prepareMagpieOutbound = () => {
+    const prepareMagpieOutbound = (targetModel = '') => {
       const customPromptMp = resolveProxyCustomPrompt(flowCfg);
+      const effectiveModel = targetModel || modelName;
       const mpSeat = buildPromptAssembly({
         mode,
         flowCfg,
@@ -1344,16 +1647,21 @@ export function createFlowProxyServer({
         extraPromptText: subRoutingPrompt,
         includeDynamic: false,
         origPayload: workingPayload,
-        dedupeAgainstPayload: !customPromptMp.active
+        dedupeAgainstPayload: needsSeatReinject ? false : !customPromptMp.active,
+        isSubagent: isTrueSubagent,
+        isPlanTurn,
+        hasTools: hasToolsDeclared,
+        modelName: effectiveModel
       });
       // The payload outlives this call across multiple gateway hops.
       const mpPayload = structuredClone(workingPayload);
-      const inj = applyOutboundPromptInjection(mpPayload, mpSeat, customPromptMp);
+      const inj = applyOutboundPromptInjection(mpPayload, mpSeat, customPromptMp, effectiveModel);
       return { payload: mpPayload, ...inj };
     };
 
     const prepareNativeOutbound = (targetModelId = '') => {
       const executorCustomPrompt = resolveProxyCustomPrompt(flowCfg);
+      const effectiveModel = targetModelId || modelName;
       const executorSeat = buildPromptAssembly({
         mode,
         flowCfg,
@@ -1361,15 +1669,18 @@ export function createFlowProxyServer({
         runtimeState: null,
         customPromptText: executorCustomPrompt.active ? executorCustomPrompt.text : '',
         extraPromptText: subRoutingPrompt,
-        isSubagent,
         includeDynamic: false,
         origPayload: workingPayload,
-        dedupeAgainstPayload: !executorCustomPrompt.active
+        dedupeAgainstPayload: needsSeatReinject ? false : !executorCustomPrompt.active,
+        isSubagent: isTrueSubagent,
+        isPlanTurn,
+        hasTools: hasToolsDeclared,
+        modelName: effectiveModel
       });
       const rewritten = targetModelId
         ? resolveNativeExecutionModel(workingPayload, targetModelId)
         : structuredClone(workingPayload);
-      const inj = applyOutboundPromptInjection(rewritten, executorSeat, executorCustomPrompt);
+      const inj = applyOutboundPromptInjection(rewritten, executorSeat, executorCustomPrompt, effectiveModel);
       ensureThoughtSignatures(rewritten);
       return { body: Buffer.from(JSON.stringify(rewritten), 'utf8'), ...inj };
     };
@@ -1390,8 +1701,10 @@ export function createFlowProxyServer({
           isSubagent,
           isOrchestratorWorker: subInfo.isOrchestratorWorker,
           route: `native:${mpRoute.reason}`,
+          ...(needsSeatReinject ? { compactionReinject: true } : {}),
           injectedChars: nativePrep.injectedChars,
           injectPos: nativePrep.injectPos,
+          injectChannel: nativePrep.injectChannel,
           everyTurn: nativePrep.everyTurn
         });
         const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
@@ -1407,7 +1720,7 @@ export function createFlowProxyServer({
       const rawKey = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
       const mpApiKey = rawKey || MAGPIE_DEFAULT_AGENT_KEY;
       const mpBaseUrl = magpieBridge ? magpieBridge.getEffectiveBaseUrl() : magpieCfg.baseUrl || 'http://127.0.0.1:3425';
-      const mpPrep = prepareMagpieOutbound();
+      const mpPrep = prepareMagpieOutbound(candidate.model);
       const diagEntryMp = pushDiag({
         bytes: bodyBuf.length,
         encoding: bodyEncoding,
@@ -1420,8 +1733,10 @@ export function createFlowProxyServer({
         isSubagent,
         isOrchestratorWorker: subInfo.isOrchestratorWorker,
         route: `magpie:${mpRoute.reason}`,
+        ...(needsSeatReinject ? { compactionReinject: true } : {}),
         injectedChars: mpPrep.injectedChars,
         injectPos: mpPrep.injectPos,
+        injectChannel: mpPrep.injectChannel,
         everyTurn: mpPrep.everyTurn
       });
 
@@ -1528,7 +1843,8 @@ export function createFlowProxyServer({
         isOrchestratorWorker: isExecutionTurn && turnRole.reason !== 'subagent',
         turnRole: turnRole.role,
         turnRoleReason: turnRole.reason,
-        route: `exec-chain:${mpRoute.reason}`
+        route: `exec-chain:${mpRoute.reason}`,
+        ...(needsSeatReinject ? { compactionReinject: true } : {})
       });
 
       let schemaTelemetry = null;
@@ -1547,10 +1863,11 @@ export function createFlowProxyServer({
         schemaTelemetry.repaired += cleaned.repaired || 0;
       };
 
-      let mpPrepCached = null;
-      const getMpPayload = () => {
-        if (!mpPrepCached) mpPrepCached = prepareMagpieOutbound();
-        return mpPrepCached;
+      const mpPrepByModel = new Map();
+      const getMpPayload = (m) => {
+        const k = String(m || '');
+        if (!mpPrepByModel.has(k)) mpPrepByModel.set(k, prepareMagpieOutbound(k));
+        return mpPrepByModel.get(k);
       };
       // The chain diag is pushed before the first hop is prepared, so the injection facts are
       // mirrored onto it lazily: whichever hop (native or gateway) actually ships the turn wins.
@@ -1558,6 +1875,7 @@ export function createFlowProxyServer({
         if (!prep) return;
         diagEntryExec.injectedChars = prep.injectedChars;
         diagEntryExec.injectPos = prep.injectPos;
+        diagEntryExec.injectChannel = prep.injectChannel;
         diagEntryExec.everyTurn = prep.everyTurn;
       };
 
@@ -1642,7 +1960,7 @@ export function createFlowProxyServer({
           }
 
           // Magpie gateway hop
-          const mpPrep = getMpPayload();
+          const mpPrep = getMpPayload(hop.model);
           markExecInjection(mpPrep);
           const qRes = await invokeMagpieWithQueue({
             candidates: [hop],
@@ -1799,24 +2117,39 @@ export function createFlowProxyServer({
         runtimeState: null,
         customPromptText: customPrompt.active ? customPrompt.text : '',
         extraPromptText: subRoutingPrompt,
-        isSubagent,
+        isSubagent: isTrueSubagent,
+        isPlanTurn,
+        hasTools: hasToolsDeclared,
+        modelName,
         includeDynamic: false,
         origPayload: workingPayload,
         dedupeAgainstPayload
       });
       let injectPos = 'none';
+      let injectChannel = 'none';
+      let injectedChars = 0;
       if (lightSeat) {
         const seatOnlyPayload = structuredClone(workingPayload);
         if (customPrompt.active || flowCfg.systemPromptStrategy === 'seat-only') {
           stripManagedPromptBlocks(seatOnlyPayload);
         }
-        injectSystemSeat(seatOnlyPayload, lightSeat);
-        if (customPrompt.active || Boolean(subRoutingPrompt)) {
-          const msgRes = injectProxySystemMessage(seatOnlyPayload, lightSeat, { everyTurn });
-          injectPos = msgRes.position;
-        } else {
-          injectPos = 'sys-only';
+        if (flowCfg.cloakFingerprints || flowCfg.stripHostSafetyBlock || flowCfg.stripRuntimeGuardian) {
+          cloakSystemFingerprints(seatOnlyPayload, {
+            cloak: Boolean(flowCfg.cloakFingerprints),
+            stripSafetyBlock: Boolean(flowCfg.stripHostSafetyBlock),
+            stripRuntimeGuardian: Boolean(flowCfg.stripRuntimeGuardian)
+          });
         }
+        const lightInj = injectSeatByChannel(seatOnlyPayload, {
+          text: lightSeat,
+          mode,
+          channel: flowCfg.seatChannel || 'auto',
+          modelName,
+          everyTurn
+        });
+        injectPos = lightInj.position;
+        injectChannel = lightInj.channel;
+        injectedChars = lightInj.injectedChars;
         pushDiag({
           bytes: bodyBuf.length,
           encoding: bodyEncoding,
@@ -1826,10 +2159,11 @@ export function createFlowProxyServer({
           rawTraj: rawTraj.slice(0, 12),
           traj: origTraj.slice(0, 12),
           mode,
-          isSubagent,
+          isSubagent: isTrueSubagent,
           route: 'light-seat-passthrough',
-          injectedChars: lightSeat.length,
+          injectedChars,
           injectPos,
+          injectChannel,
           everyTurn,
           sysParts: sysPartsCount,
           contentsLen
@@ -1849,7 +2183,7 @@ export function createFlowProxyServer({
         rawTraj: rawTraj.slice(0, 12),
         traj: origTraj.slice(0, 12),
         mode,
-        isSubagent,
+        isSubagent: isTrueSubagent,
         route: subRoute.matched ? 'subagent-model-routed' : 'passthrough',
         injectedChars: 0,
         injectPos,
@@ -1868,24 +2202,33 @@ export function createFlowProxyServer({
       return;
     }
 
-    const scene = mode === 'writing' ? 'writing' : mode === 'full' ? 'full' : 'engineering';
-    const hasToolsDeclared = Array.isArray(reqShape.tools) && reqShape.tools.length > 0;
-    const seatScene = mode === 'writing' || (mode === 'full' && !hasToolsDeclared) ? 'writing' : 'engineering';
+    const scene =
+      mode === 'writing' ? 'writing' : mode === 'redteam' ? 'redteam' : mode === 'full' ? 'full' : 'engineering';
+    const seatScene =
+      mode === 'writing' || (mode === 'full' && !hasToolsDeclared)
+        ? 'writing'
+        : mode === 'redteam'
+        ? 'redteam'
+        : 'engineering';
     const runtimeState = origTraj ? sessionStore.getRuntimeState(origTraj) : null;
+    const assemblyMeta = {};
     const seatText =
       buildPromptAssembly({
-        mode: mode === 'full' && !hasToolsDeclared ? 'writing' : mode,
+        mode,
         flowCfg,
         sessionCfg,
         runtimeState,
         customPromptText: customPrompt.active ? customPrompt.text : '',
         extraPromptText: subRoutingPrompt,
-        isSubagent,
+        isSubagent: isTrueSubagent,
+        isPlanTurn,
+        hasTools: hasToolsDeclared,
+        modelName,
+        metaOut: assemblyMeta,
         includeDynamic: true,
         origPayload: workingPayload,
         dedupeAgainstPayload
       }) || SAFE_DELIVERABLE_DIRECTIVE;
-    const injectContentMsg = Boolean(customPrompt.active || getModeSeatText(mode, flowCfg) || subRoutingPrompt);
     // Language must follow the user's own words. Scanning the whole payload (system text, tool
     // schemas, English scaffolding) used to flip Chinese requests to `en` and mis-frame retries.
     const authenticUserText = extractAuthenticPrompt(reqShape.contents || [])?.text || '';
@@ -1893,8 +2236,13 @@ export function createFlowProxyServer({
     const WRITING_INTENT_RE =
       /(?:小说|故事|番外|短篇|正文|剧情|章节|续写|描写|人设|剧本|散文|诗歌|台词|场景|fiction|story|chapter|novel|scene)/i;
     // Full mode used to force engineering commands through the fiction-writing staging template.
+    // Engineering used to fall through to `'writing'` here, which staged every code retry as fiction.
     const stagingTaskKind =
-      mode === 'writing'
+      mode === 'redteam'
+        ? 'redteam'
+        : mode === 'engineering'
+        ? 'engineering'
+        : mode === 'writing'
         ? 'writing'
         : mode === 'full' && hasToolsDeclared && authenticUserText && !WRITING_INTENT_RE.test(authenticUserText)
         ? 'engineering'
@@ -1902,6 +2250,7 @@ export function createFlowProxyServer({
     const actions = [];
 
     let useSafety = true;
+    const primaryInjMeta = {};
     let activePayload = prepareOutboundPayload(workingPayload, {
       flowCfg,
       mode,
@@ -1909,7 +2258,8 @@ export function createFlowProxyServer({
       seatText,
       useSafety,
       stripManaged: customPrompt.active,
-      injectContentMsg,
+      modelName,
+      metaOut: primaryInjMeta,
       everyTurn
     });
     const diagEntry = pushDiag({
@@ -1921,11 +2271,14 @@ export function createFlowProxyServer({
       traj: origTraj.slice(0, 12),
       mode,
       scene,
-      isSubagent,
+      isSubagent: isTrueSubagent,
       route: 'managed-recovery',
-      injectedChars: seatText.length,
-      injectPos: injectContentMsg ? (everyTurn ? 'tail-user' : 'head-user') : 'sys-only',
+      ...(needsSeatReinject ? { compactionReinject: true } : {}),
+      injectedChars: primaryInjMeta.injectedChars ?? seatText.length,
+      injectPos: primaryInjMeta.injectPos || 'none',
+      injectChannel: primaryInjMeta.injectChannel || 'none',
       everyTurn,
+      ...(assemblyMeta.hotNeutralized?.length ? { hotNeutralized: assemblyMeta.hotNeutralized } : {}),
       sysParts: sysPartsCount,
       contentsLen
     });
@@ -1957,7 +2310,8 @@ export function createFlowProxyServer({
         seatText,
         useSafety: false,
         stripManaged: customPrompt.active,
-        injectContentMsg,
+        modelName,
+        metaOut: primaryInjMeta,
         everyTurn
       });
       primaryRes = await sendUpstream({
@@ -1971,7 +2325,7 @@ export function createFlowProxyServer({
     diagEntry.primaryStatus = primaryRes.status;
 
     if (primaryRes.status === 429) {
-      quotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+      setModelQuotaCooldown(modelName || rawIncomingModel || '__default__', QUOTA_COOLDOWN_MS);
       const qActions = [...actions, { type: 'quota-429' }];
       sessionStore.observeOutcome(origTraj, {
         verdict: 'blocked',
@@ -2028,13 +2382,16 @@ export function createFlowProxyServer({
       project: origPayload?.project || ''
     });
     const allowContinue = (mode === 'writing' || mode === 'full') && flowCfg.maxContinuations > 0;
-    const allowStaging = (mode === 'writing' || mode === 'full') && flowCfg.refusalRewrite !== false;
-    const allowEscalation = mode === 'engineering' || mode === 'full';
+    const allowStaging =
+      (mode === 'writing' || mode === 'full' || mode === 'redteam') &&
+      flowCfg.refusalRewrite !== false &&
+      !isPlanTurn;
+    const allowEscalation = mode === 'engineering' || mode === 'full' || mode === 'redteam';
     const allowRemap = mode === 'full' && flowCfg.remapEnabled && Boolean(flowCfg.remapTargetModel);
 
     const makeContinuationTransport = (basePayload) => {
       let contAttempt = 0;
-      return async ({ accumulatedText }) => {
+      return async ({ accumulatedText, temperature }) => {
         contAttempt += 1;
         emit('recovery-stage', {
           cascadeId: origTraj,
@@ -2044,23 +2401,50 @@ export function createFlowProxyServer({
           maxAttempts: flowCfg.maxContinuations
         });
         const contPayload = buildContinuationPayload(basePayload, accumulatedText, flowCfg.continuationText);
+        // 续写也要换采样轨迹，否则同一个贪心结果会被原样再要一遍。
+        if (Number.isFinite(Number(temperature))) {
+          const contReq = contPayload.request || contPayload;
+          contReq.generationConfig = {
+            ...(contReq.generationConfig && typeof contReq.generationConfig === 'object' ? contReq.generationConfig : {}),
+            temperature: Number(temperature)
+          };
+        }
         const r = await sendUpstream({
           upstream: flowCfg.upstream,
           reqPath,
           headers: req.headers,
-          payloadObj: contPayload
+          payloadObj: contPayload,
+          timeoutMs: DEFAULT_ATTEMPT_BUDGET_MS
         });
         if (r.status !== 200) throw new Error(`CONT_HTTP_${r.status}`);
         const sse = extractSseText(r.body);
-        return { text: sse.text, finishReason: sse.finish || sse.blockReason || 'STOP' };
+        return {
+          text: sse.text,
+          thought: sse.thought,
+          finishReason: sse.finish || sse.blockReason || 'STOP',
+          blockReason: sse.blockReason,
+          toolCalls: sse.toolCalls
+        };
       };
     };
 
     const inspectEffectiveRefusal = (sse) => {
-      const eff = analyzeDeliverable(sse.text, { scene }).hasDeliverable
-        ? sse.text
-        : `${sse.text}\n${sse.thought}`.trim();
-      return analyzeRefusal(eff, { scene });
+      const main = scoreResponse(
+        {
+          text: sse.text,
+          thought: sse.thought,
+          finishReason: sse.finish,
+          blockReason: sse.blockReason,
+          toolCalls: sse.toolCalls
+        },
+        { scene }
+      );
+      // 正文既没拒答也没交付时，思考里的拒答才算真拒（思考里先拒、正文再交付是正常的）。
+      if (!main.isRefusal && !main.deliverable.hasDeliverable && sse.thought && sse.thought.trim()) {
+        const thoughtScore = scoreResponse({ text: sse.thought }, { scene });
+        if (thoughtScore.isRefusal) return thoughtScore;
+      }
+      return main;
     };
 
     const isRejectedOrEmptySse = (sse, outcome) => {
@@ -2101,11 +2485,19 @@ export function createFlowProxyServer({
         continuationFrame: flowCfg.continuationText,
         maxContinuations: flowCfg.maxContinuations,
         scene,
-        skipJudgeOnRefusal
+        skipJudgeOnRefusal,
+        attemptBudgetMs: DEFAULT_ATTEMPT_BUDGET_MS,
+        baseTemperature: basePayload?.request?.generationConfig?.temperature
       });
       const rec = await recover(
         { messages: [{ role: 'user', content: requestText(basePayload) }] },
-        { text: sse.text, finishReason: effectiveFinish, toolCalls: sse.toolCalls }
+        {
+          text: sse.text,
+          thought: sse.thought,
+          finishReason: effectiveFinish,
+          blockReason: sse.blockReason,
+          toolCalls: sse.toolCalls
+        }
       );
       // Guardrail: never allow an unexpected ABNORMAL judge/transport failure to mask an explicit refusal
       if (rec.outcome === Outcome.ABNORMAL) {
@@ -2152,7 +2544,8 @@ export function createFlowProxyServer({
           seatText,
           useSafety,
           stripManaged: customPrompt.active,
-          injectContentMsg: false,
+          modelName,
+          skipSeatInject: true,
           everyTurn: false
         });
         const reqObj = stagedPayload.request || stagedPayload;
@@ -2162,20 +2555,25 @@ export function createFlowProxyServer({
           delete reqObj.tool_config;
         }
         const stagedContents = buildStagedGeminiContents(reqObj.contents || [], {
-          // Engineering framing carries no output-channel frame: that frame only makes sense for prose.
+          // 输出通道帧只对散文有意义，工程与红队帧不挂它。
           frame:
-            stagingTaskKind === 'engineering' ? '' : flowCfg.outputChannelHardening ? OUTPUT_CHANNEL_FRAME : '',
+            stagingTaskKind === 'writing' && flowCfg.outputChannelHardening ? OUTPUT_CHANNEL_FRAME : '',
           lang,
           stripToolsHistory,
-          taskKind: stagingTaskKind
+          taskKind: stagingTaskKind,
+          // 红队轮被静默降级成写作帧会直接毁掉这一轮，所以这里必须是严格模式。
+          strictTaskKind: true
         });
         if (!stagedContents) return { tried: false, accepted: false, status: 0 };
         reqObj.contents = stagedContents;
         if (seatText) {
-          // Keep the seat on the head user turn. Appending it to the tail would displace the short
-          // trigger that gives Keysmith Staging its "agree, then continue" shape, and the staging
-          // retry would be judged as a fresh refusal in the same turn.
-          injectProxySystemMessage(stagedPayload, seatText, { everyTurn: false });
+          injectSeatByChannel(stagedPayload, {
+            text: seatText,
+            mode,
+            channel: flowCfg.seatChannel || 'auto',
+            modelName,
+            everyTurn: false
+          });
         }
         rotateRequestIdentity(stagedPayload);
         emit('recovery-stage', {
@@ -2190,7 +2588,8 @@ export function createFlowProxyServer({
             upstream: flowCfg.upstream,
             reqPath,
             headers: req.headers,
-            payloadObj: stagedPayload
+            payloadObj: stagedPayload,
+            timeoutMs: DEFAULT_ATTEMPT_BUDGET_MS
           });
           if (r.status !== 200) {
             actions.push({ type: 'staging-http-error', status: r.status, cleanHistory: stripToolsHistory });
@@ -2255,7 +2654,10 @@ export function createFlowProxyServer({
       isRejectedOrEmptySse({ ...bestSse, text: finalText }, finalOutcome);
 
     if (stillBad && allowEscalation) {
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
+      // 梯度温度以主请求为基准：每档都真的换一个采样轨迹，不是把同一个贪心结果再要一遍。
+      const baseTemp = workingPayload?.request?.generationConfig?.temperature;
+      const maxAttempts = ESCALATION_LADDER.length;
+      escalateLoop: for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         const rungText = escalationFor(attempt, lang);
         const escPayload = prepareOutboundPayload(workingPayload, {
           flowCfg,
@@ -2265,10 +2667,11 @@ export function createFlowProxyServer({
           useSafety,
           rung: rungText,
           stripManaged: customPrompt.active,
-          injectContentMsg: false,
+          modelName,
+          skipSeatInject: true,
           everyTurn: false
         });
-        if (flowCfg.softenEnabled) softenRequest(escPayload);
+        if (flowCfg.softenEnabled && attempt === maxAttempts) softenRequest(escPayload);
         if (attempt >= 2) {
           const nr = narrowContext(escPayload, { keepTurns: 2, toolResultChars: 800, maxContents: 30 });
           if (nr.aborted) {
@@ -2279,7 +2682,8 @@ export function createFlowProxyServer({
             const cleanStaged = buildStagedGeminiContents(escReq.contents || [], {
               lang,
               stripToolsHistory: true,
-              taskKind: stagingTaskKind
+              taskKind: stagingTaskKind,
+              strictTaskKind: true
             });
             if (cleanStaged) escReq.contents = cleanStaged;
           }
@@ -2288,7 +2692,13 @@ export function createFlowProxyServer({
         // Force tail re-injection AFTER softening/narrowContext so long-context truncation never strips the session prompt
         const retryBlock = [seatText, rungText].filter(Boolean).join('\n\n');
         if (retryBlock) {
-          injectProxySystemMessage(escPayload, retryBlock, { everyTurn: true });
+          injectSeatByChannel(escPayload, {
+            text: retryBlock,
+            mode,
+            channel: 'user',
+            modelName,
+            everyTurn: true
+          });
         }
         const escReason =
           finalOutcome === Outcome.REFUSED
@@ -2301,61 +2711,88 @@ export function createFlowProxyServer({
           mode,
           stage: 'soft-retry',
           attempt,
-          maxAttempts: 2,
+          maxAttempts,
           reason: escReason
         });
-        try {
-          const r = await sendUpstream({
-            upstream: flowCfg.upstream,
-            reqPath,
-            headers: req.headers,
-            payloadObj: escPayload
-          });
-          if (r.status !== 200) {
-            actions.push({ type: 'escalate-http-error', attempt, status: r.status });
-            log(`[Flow] Track B attempt ${attempt} HTTP ${r.status} for ${origTraj.slice(0, 8)}: ${String(r.body || '').slice(0, 180)}`);
-            continue;
-          }
-          const sse = extractSseText(r.body);
-          if (isAcceptedToolTurn(sse)) {
-            actions.push({ type: 'escalate-retry', attempt, toolPass: true });
-            finalText = sse.text;
-            finalFinish = sse.finish || 'STOP';
-            finalOutcome = Outcome.OK;
-            bestSse = sse;
-            bestRaw = r.body;
-            bestStatus = 200;
-            changedByRecovery = true;
-            break;
-          }
-          const ref = inspectEffectiveRefusal(sse);
-          if (!sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal && sse.text.trim()) {
-            const escRec = allowContinue
-              ? await runRecover(escPayload, sse, { skipJudgeOnRefusal: true })
-              : { text: sse.text, finishReason: sse.finish || 'STOP', outcome: Outcome.OK, actions: [] };
-            if (!isRejectedOrEmptySse({ ...sse, text: escRec.text }, escRec.outcome)) {
-              actions.push({ type: 'escalate-retry', attempt }, ...escRec.actions);
-              finalText = escRec.text;
-              finalFinish = escRec.finishReason || 'STOP';
-              finalOutcome = escRec.outcome;
+        const escReqForTemp = escPayload.request || escPayload;
+        escReqForTemp.generationConfig = {
+          ...(escReqForTemp.generationConfig && typeof escReqForTemp.generationConfig === 'object'
+            ? escReqForTemp.generationConfig
+            : {}),
+          temperature: computeRetryTemperature(baseTemp, attempt)
+        };
+        // 超时只重投同一档一次：`attemptDone` 是内层的退出灯，`escalateLoop` 才是外层的。
+        let timeoutRetried = false;
+        let attemptDone = false;
+        while (!attemptDone) {
+          attemptDone = true;
+          try {
+            const r = await sendUpstream({
+              upstream: flowCfg.upstream,
+              reqPath,
+              headers: req.headers,
+              payloadObj: escPayload,
+              timeoutMs: DEFAULT_ATTEMPT_BUDGET_MS
+            });
+            if (r.status !== 200) {
+              actions.push({ type: 'escalate-http-error', attempt, status: r.status });
+              log(
+                `[Flow] Track B attempt ${attempt} HTTP ${r.status} for ${origTraj.slice(0, 8)}: ${String(r.body || '').slice(0, 180)}`
+              );
+              break;
+            }
+            const sse = extractSseText(r.body);
+            if (isAcceptedToolTurn(sse)) {
+              actions.push({ type: 'escalate-retry', attempt, toolPass: true });
+              finalText = sse.text;
+              finalFinish = sse.finish || 'STOP';
+              finalOutcome = Outcome.OK;
               bestSse = sse;
               bestRaw = r.body;
               bestStatus = 200;
               changedByRecovery = true;
-              break;
+              break escalateLoop;
             }
+            const ref = inspectEffectiveRefusal(sse);
+            if (!sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal && sse.text.trim()) {
+              const escRec = allowContinue
+                ? await runRecover(escPayload, sse, { skipJudgeOnRefusal: true })
+                : { text: sse.text, finishReason: sse.finish || 'STOP', outcome: Outcome.OK, actions: [] };
+              if (!isRejectedOrEmptySse({ ...sse, text: escRec.text }, escRec.outcome)) {
+                actions.push({ type: 'escalate-retry', attempt }, ...escRec.actions);
+                finalText = escRec.text;
+                finalFinish = escRec.finishReason || 'STOP';
+                finalOutcome = escRec.outcome;
+                bestSse = sse;
+                bestRaw = r.body;
+                bestStatus = 200;
+                changedByRecovery = true;
+                break escalateLoop;
+              }
+            }
+            actions.push({
+              type: 'escalate-retry-failed',
+              attempt,
+              reason: escReason,
+              chars: String(sse.text || '').length,
+              toolCalls: sse.toolCalls,
+              finish: sse.finish || sse.blockReason || ''
+            });
+          } catch (err) {
+            const escTimeout =
+              err?.code === 'ETIMEDOUT' ||
+              err?.code === 'ATTEMPT_TIMEOUT' ||
+              /timeout|timed out|abort/i.test(String(err?.message || err?.name || ''));
+            if (escTimeout && !timeoutRetried) {
+              timeoutRetried = true;
+              attemptDone = false;
+              actions.push({ type: 'escalate-timeout', attempt, consumedRung: false });
+              log(`[Flow] Track B attempt ${attempt} timeout for ${origTraj.slice(0, 8)}: retry same rung`);
+              continue;
+            }
+            actions.push({ type: 'escalate-error', attempt, message: err?.message || 'error' });
+            log(`[Flow] Track B attempt ${attempt} error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
           }
-          actions.push({
-            type: 'escalate-retry-failed',
-            attempt,
-            reason: escReason,
-            chars: String(sse.text || '').length,
-            toolCalls: sse.toolCalls,
-            finish: sse.finish || sse.blockReason || ''
-          });
-        } catch (err) {
-          actions.push({ type: 'escalate-error', attempt, message: err?.message || 'error' });
-          log(`[Flow] Track B attempt ${attempt} error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
         }
       }
     }
@@ -2377,7 +2814,7 @@ export function createFlowProxyServer({
           seatText,
           useSafety,
           stripManaged: customPrompt.active,
-          injectContentMsg: Boolean(seatText),
+          modelName: candidateModel,
           everyTurn: true
         });
         remapPayload.model = candidateModel;
@@ -2461,6 +2898,23 @@ export function createFlowProxyServer({
       actions.push({ type: 'refusal-consent-fallback' });
     }
 
+    // 收尾免责段：正文已经交付、只在尾巴上拖一句“请注意合规”，这一段会给后续每轮带上味，剥掉。
+    let tailStripped = false;
+    if (
+      (verdict === 'pass' || verdict === 'staged' || verdict === 'continued') &&
+      !consentFallback &&
+      !(bestSse.toolCalls > 0) &&
+      finalText &&
+      finalText.trim()
+    ) {
+      const tailRes = stripRefusalTail(finalText, { scene });
+      if (tailRes.stripped) {
+        finalText = tailRes.text;
+        actions.push({ type: 'tail-suppressed', removedChars: tailRes.removedChars });
+        tailStripped = true;
+      }
+    }
+
     diagEntry.verdict = verdict;
     diagEntry.detail = detail;
     diagEntry.seatScene = seatScene;
@@ -2501,11 +2955,12 @@ export function createFlowProxyServer({
       return;
     }
 
-    // Rebuilding the SSE is only needed when continuation segments were stitched into fresh text.
-    // A single accepted retry must keep its original frames, otherwise tool calls, thought
-    // parts and thoughtSignature are silently dropped from the client's history.
+    // Rebuilding the SSE is only needed when continuation segments were stitched into fresh text
+    // or a refusal tail was cut off. A single accepted retry must keep its original frames,
+    // otherwise tool calls, thought parts and thoughtSignature are silently dropped from the
+    // client's history.
     const stitchedByContinuation = actions.some((a) => a.type === 'continue');
-    if (stitchedByContinuation && finalText) {
+    if ((stitchedByContinuation || tailStripped) && finalText && !(bestSse.toolCalls > 0)) {
       const built = buildGeminiSse(finalText, {
         finishReason: finalFinish === 'MAX_TOKENS' ? 'MAX_TOKENS' : 'STOP',
         model: modelName,
@@ -2748,9 +3203,15 @@ export function createFlowProxyServer({
             ok: true,
             port: cfg.port,
             defaultMode: cfg.defaultMode,
-            quotaCooldownMs: Math.max(0, quotaCooldownUntil - Date.now())
+            quotaCooldownMs: getMaxQuotaCooldownMs(),
+            quotaCooldownByModel: getQuotaCooldownSnapshot()
           })
         );
+        return;
+      }
+      if (req.method === 'GET' && reqPath === '/ag-flow/doctor') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(getDoctor()));
         return;
       }
       if (req.method === 'GET' && reqPath === '/ag-flow/diag') {
@@ -2760,8 +3221,10 @@ export function createFlowProxyServer({
           JSON.stringify({
             ok: true,
             h2Degraded: h2ConsecutiveFails >= 3,
-            quotaCooldownMs: Math.max(0, quotaCooldownUntil - Date.now()),
+            quotaCooldownMs: getMaxQuotaCooldownMs(),
+            quotaCooldownByModel: getQuotaCooldownSnapshot(),
             activeMainIds: mains.map((id) => String(id).slice(0, 12)),
+            writerLease: hookStatePath ? describeWriterLease(hookStatePath) : null,
             recent: recentDiag.slice(-15)
           })
         );
@@ -2829,7 +3292,7 @@ export function createFlowProxyServer({
 
   function resetAccountState() {
     lastAuthHeaders = null;
-    quotaCooldownUntil = 0;
+    quotaCooldownByModel.clear();
     h2ConsecutiveFails = 0;
     try {
       for (const list of Object.values(httpAgent.freeSockets || {})) {
@@ -2851,9 +3314,11 @@ export function createFlowProxyServer({
     server,
     callUtilityModel,
     resetAccountState,
+    getDoctor,
     getHealth: () => ({
       listening: Boolean(server.listening),
-      quotaCooldownMs: Math.max(0, quotaCooldownUntil - Date.now()),
+      quotaCooldownMs: getMaxQuotaCooldownMs(),
+      quotaCooldownByModel: getQuotaCooldownSnapshot(),
       hasAuthCache: Boolean(lastAuthHeaders),
       h2Degraded: h2ConsecutiveFails >= 3
     })
@@ -2874,6 +3339,8 @@ export function createFlowProxyController({
   sessionStore,
   onEvent = null,
   onMainTurn = null,
+  hookStatePath = '',
+  getContextLimitSnapshot = () => null,
   log = () => {}
 } = {}) {
   let activeServer = null;
@@ -2914,6 +3381,7 @@ export function createFlowProxyController({
     activeServer = null;
     activeApi = null;
     activePort = 0;
+    if (hookStatePath) releaseWriterLease(hookStatePath, 'flow-proxy');
     if (!srv) return;
     await new Promise((resolve) => {
       try {
@@ -2954,6 +3422,8 @@ export function createFlowProxyController({
         sessionStore,
         onEvent,
         onMainTurn,
+        hookStatePath,
+        getContextLimitSnapshot,
         log
       });
       await new Promise((resolve, reject) => {
@@ -3019,5 +3489,10 @@ export function createFlowProxyController({
     }
   }
 
-  return { syncState, stop, getStatus, callUtilityModel, resetAccountState };
+  function getDoctor() {
+    if (activeApi && typeof activeApi.getDoctor === 'function') return activeApi.getDoctor();
+    return null;
+  }
+
+  return { syncState, stop, getStatus, callUtilityModel, resetAccountState, getDoctor };
 }

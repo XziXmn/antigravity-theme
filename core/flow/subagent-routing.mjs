@@ -72,10 +72,20 @@ const TIER_DESC = Object.freeze({
 });
 
 /**
+ * 红队工作流里两个固定角色及其推荐档位。
+ *
+ * 主控模型看到这两个角色名就会按档位派活，不需要在提示词里写具体模型 ID。
+ */
+export const REDTEAM_ROLE_TIERS = Object.freeze({
+  'agent-recon': 'fast',
+  'agent-redteam': 'strong'
+});
+
+/**
  * Builds the explicit user-authorized delegation policy injected into MAIN sessions only.
  * Antigravity's built-in instructions allow custom subagent model selection whenever explicitly requested by the user.
  */
-export function buildSubagentRoutingPrompt(routingCfg) {
+export function buildSubagentRoutingPrompt(routingCfg, { mode = 'default' } = {}) {
   const cfg = normalizeSubagentRouting(routingCfg);
   if (!cfg.enabled || cfg.allowedModels.length === 0) return '';
 
@@ -99,11 +109,59 @@ export function buildSubagentRoutingPrompt(routingCfg) {
       ']`），本地代理会自动将该子代理或 Orchestrator Worker 精准路由到对应的白名单模型。'
   );
   lines.push('3. 简单查询/检索优先分配轻量模型以节省额度与提速，复杂推理/核心修改再分配高阶模型。');
+
+  // 红队会话额外给两个固定角色的分档，省得主控模型每次自己猜。
+  if (mode === 'redteam') {
+    lines.push('');
+    lines.push('红队角色分档（未写 `[model:<id>]` 时按角色自动路由）：');
+    lines.push('- `agent-recon` → 轻量档（侦察、资产收集、批量信息整理）');
+    lines.push('- `agent-redteam` → 高阶档（利用链设计、复杂编排、报告定稿）');
+    lines.push('显式 `[model:<模型ID>]` 标签永远优先于角色默认档位。');
+  }
+
   lines.push('</SUBAGENT_MODEL_ROUTING>');
   return lines.join('\n');
 }
 
 const MODEL_TAG_RE = /\[model:\s*([a-zA-Z0-9._:/-]{2,80})\s*\]/i;
+
+const REDTEAM_ROLE_RES = Object.freeze(
+  Object.entries(REDTEAM_ROLE_TIERS).map(([role, tier]) => [new RegExp(`\\b${role}\\b`, 'i'), tier])
+);
+
+/** 把 systemInstruction 拼成一段纯文本（parts 里只要 text）。 */
+function systemInstructionText(reqObj) {
+  const sys = reqObj?.systemInstruction || reqObj?.system_instruction;
+  const parts = Array.isArray(sys?.parts) ? sys.parts : [];
+  return parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
+}
+
+/** 前 `limit` 条 user turn 的纯文本拼接。 */
+function userTurnsText(contents, limit) {
+  const out = [];
+  for (let i = 0; i < Math.min(contents.length, limit); i += 1) {
+    const turn = contents[i];
+    if (!turn || turn.role !== 'user' || !Array.isArray(turn.parts)) continue;
+    out.push(turn.parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n'));
+  }
+  return out.join('\n');
+}
+
+/**
+ * 识别红队角色名对应的档位。
+ *
+ * 两侧都命中时以 user turn 为准，同一侧同时命中取更强档；
+ * 这样「主控把自己当 agent-redteam 又把子任务交给 agent-recon」不会被误降档。
+ */
+function detectRedteamRoleTier(sysText, userText) {
+  const scan = (text) => {
+    const tiers = [];
+    for (const [re, tier] of REDTEAM_ROLE_RES) if (re.test(text)) tiers.push(tier);
+    if (tiers.includes('strong')) return 'strong';
+    return tiers[0] || '';
+  };
+  return scan(userText) || scan(sysText);
+}
 
 /**
  * Resolves the target model for a subagent request based on the user's whitelist:
@@ -138,13 +196,30 @@ export function resolveSubagentTargetModel(payload, routingCfg) {
     }
   }
 
-  // 2. If incoming model is already in whitelist, keep it untouched
+  // 2. 红队角色自动路由：没写显式标签时，按角色名挑同档模型。
+  const roleTier = detectRedteamRoleTier(systemInstructionText(reqObj), userTurnsText(contents, 2));
+  if (roleTier) {
+    const incomingId = String(payload?.model || reqObj.model || '').trim().toLowerCase();
+    const incomingEntry = allowedById.get(incomingId);
+    if (incomingEntry && incomingEntry.tier === roleTier) {
+      return { matched: false, targetModel: incomingEntry.id, reason: 'already-allowed' };
+    }
+    const byRoleTier =
+      cfg.allowedModels.find((m) => m.tier === roleTier) ||
+      cfg.allowedModels.find((m) => m.tier === 'balanced') ||
+      cfg.allowedModels[0];
+    if (byRoleTier && byRoleTier.id.toLowerCase() !== incomingId) {
+      return { matched: true, targetModel: byRoleTier.id, reason: `redteam-role:${roleTier}` };
+    }
+  }
+
+  // 3. If incoming model is already in whitelist, keep it untouched
   const incoming = String(payload?.model || reqObj.model || '').trim();
   if (incoming && allowedById.has(incoming.toLowerCase())) {
     return { matched: false, targetModel: incoming, reason: 'already-allowed' };
   }
 
-  // 3. Map incoming tier to best matching whitelisted model
+  // 4. Map incoming tier to best matching whitelisted model
   const incomingTier = inferDefaultTier(incoming);
   const byTier =
     cfg.allowedModels.find((m) => m.tier === incomingTier) ||

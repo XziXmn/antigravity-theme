@@ -84,7 +84,12 @@ export const DEFAULT_MAGPIE_CONFIG = Object.freeze({
   executorModel: '',
   executorQueue: [],
   fallbackCooldownSec: 120,
-  fallbackToNative: true
+  fallbackToNative: true,
+  /**
+   * Per-model window overrides, keyed by gateway model id. A gateway that under-reports its window
+   * (or only advertises `max_tokens`) can be corrected here without touching the probe.
+   */
+  modelContextOverrides: {}
 });
 
 const NON_CHAT_KINDS = new Set(['image', 'images', 'audio', 'speech', 'tts', 'embedding', 'embeddings', 'video']);
@@ -93,6 +98,91 @@ function clampInt(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+/**
+ * Keeps `maxOutputTokens` strictly below `maxTokens`.
+ *
+ * Antigravity validates `config.MaxTokenLimit <= maxTokens - maxOutputTokens` before it builds an
+ * executor, so a gateway that advertises its window only as `max_tokens` used to produce a model
+ * where both fields were the same number and every request died with:
+ *
+ *   config.MaxTokenLimit (216000) cannot exceed the planner model's context window limit (256000)
+ *   minus the planner model's MaxOutputTokens (256000)
+ *
+ * The output budget is capped at a quarter of the window so the prompt always keeps at least 75%.
+ */
+export function clampMagpieTokenBudget({ contextWindow = 0, maxOutputTokens = 0 } = {}) {
+  const rawCtx = Math.round(Number(contextWindow));
+  const ctx = Number.isFinite(rawCtx) && rawCtx > 0 ? rawCtx : 200000;
+  const defaultOut = Math.min(65536, Math.max(1024, Math.floor(ctx * 0.25)));
+  const rawOut = Math.round(Number(maxOutputTokens));
+  let out = Number.isFinite(rawOut) && rawOut > 0 ? rawOut : defaultOut;
+  const reservedInput = Math.min(4096, Math.floor(ctx * 0.25));
+  if (out >= ctx || ctx - out < reservedInput) {
+    out = Math.max(1, Math.min(ctx - 1, Math.floor(ctx * 0.25)));
+  }
+  return { contextWindow: ctx, maxOutputTokens: out };
+}
+
+/**
+ * Resolves the advertised window for one model name.
+ *
+ * The host only ever sees the variant keys this plugin injected (`ag-mp-<hash>[-<effort>]`) or the
+ * `MODEL_PLACEHOLDER_M1xxx` slot that variant lives on, while the gateway reports the upstream id
+ * (`claude-sonnet-4.5`, …). Matching on all four spellings is what lets the telemetry layer show the
+ * real denominator instead of the 256k fallback.
+ */
+export function lookupMagpieModelContextWindow(modelName, { catalogIndex = null, cachedModels = [], magpieCfg = null } = {}) {
+  const wanted = String(modelName || '').trim();
+  if (!wanted) return 0;
+  const overrides = normalizeMagpieConfig(magpieCfg).modelContextOverrides || {};
+
+  const resolveOverride = (candidates) => {
+    for (const c of candidates) {
+      const key = String(c || '').trim();
+      if (!key) continue;
+      const hit = Number(overrides[key]);
+      if (Number.isFinite(hit) && hit > 0) return hit;
+    }
+    return 0;
+  };
+
+  if (catalogIndex) {
+    const byId = catalogIndex.variantsById instanceof Map ? catalogIndex.variantsById.get(wanted) : null;
+    const byEnum = catalogIndex.variantsByEnum instanceof Map ? catalogIndex.variantsByEnum.get(wanted) : null;
+    const entry = byId || byEnum;
+    if (entry) {
+      const override = resolveOverride([entry.variantId, entry.placeholder, entry.model]);
+      if (override > 0) return override;
+      const window = Number(entry.contextWindow);
+      if (Number.isFinite(window) && window > 0) return window;
+    }
+    if (catalogIndex.allModelsById instanceof Map) {
+      for (const m of catalogIndex.allModelsById.values()) {
+        if (!m) continue;
+        const ids = [m.id, m.displayName, m.ownedBy && `${m.ownedBy}/${m.id}`];
+        if (!ids.some((x) => String(x || '').trim().toLowerCase() === wanted.toLowerCase())) continue;
+        const override = resolveOverride(ids);
+        if (override > 0) return override;
+        const window = Number(m.contextWindow);
+        if (Number.isFinite(window) && window > 0) return window;
+      }
+    }
+  }
+
+  for (const m of cachedModels || []) {
+    if (!m) continue;
+    const ids = [m.id, m.displayName, m.ownedBy && `${m.ownedBy}/${m.id}`];
+    if (!ids.some((x) => String(x || '').trim().toLowerCase() === wanted.toLowerCase())) continue;
+    const override = resolveOverride(ids);
+    if (override > 0) return override;
+    const window = Number(m.contextWindow);
+    if (Number.isFinite(window) && window > 0) return window;
+  }
+
+  const direct = resolveOverride([wanted]);
+  return direct > 0 ? direct : 0;
 }
 
 function normalizeBaseUrl(raw) {
@@ -158,6 +248,14 @@ export function normalizeMagpieConfig(raw) {
   );
   const orchestratorModel = String(src.orchestratorModel || '').trim();
   const executorModel = String(src.executorModel || '').trim();
+  const modelContextOverrides = {};
+  if (src.modelContextOverrides && typeof src.modelContextOverrides === 'object') {
+    for (const [k, v] of Object.entries(src.modelContextOverrides)) {
+      const mk = String(k || '').trim();
+      const mv = clampInt(v, 8192, 4000000, 0);
+      if (mk && mv > 0) modelContextOverrides[mk] = mv;
+    }
+  }
 
   return {
     enabled: Boolean(src.enabled),
@@ -169,7 +267,8 @@ export function normalizeMagpieConfig(raw) {
     executorModel,
     executorQueue,
     fallbackCooldownSec: clampInt(src.fallbackCooldownSec, 15, 1800, DEFAULT_MAGPIE_CONFIG.fallbackCooldownSec),
-    fallbackToNative: src.fallbackToNative === undefined ? true : Boolean(src.fallbackToNative)
+    fallbackToNative: src.fallbackToNative === undefined ? true : Boolean(src.fallbackToNative),
+    modelContextOverrides
   };
 }
 
@@ -204,6 +303,17 @@ export function sanitizeMagpiePatch(patch) {
     out.fallbackCooldownSec = clampInt(patch.fallbackCooldownSec, 15, 1800, DEFAULT_MAGPIE_CONFIG.fallbackCooldownSec);
   }
   if (patch.fallbackToNative !== undefined) out.fallbackToNative = Boolean(patch.fallbackToNative);
+  if (patch.modelContextOverrides !== undefined) {
+    const clean = {};
+    if (patch.modelContextOverrides && typeof patch.modelContextOverrides === 'object') {
+      for (const [k, v] of Object.entries(patch.modelContextOverrides)) {
+        const mk = String(k || '').trim();
+        const mv = clampInt(v, 8192, 4000000, 0);
+        if (mk && mv > 0) clean[mk] = mv;
+      }
+    }
+    out.modelContextOverrides = clean;
+  }
   return out;
 }
 
@@ -383,8 +493,12 @@ export async function probeMagpieGateway({
       const levels = normalizeModelEfforts(item.reasoning_levels || item.efforts);
       const displayName = String(item.magpie_label || item.display_name || item.name || id).trim();
       const ownedBy = String(item.owned_by || id.split('/')[0] || 'magpie').trim();
-      const contextWindow = Number(item.context_window || item.context_length || item.max_tokens || 200000);
-      const maxOutputTokens = Number(item.max_output_tokens || item.max_tokens || 65536);
+      // `max_tokens` is deliberately NOT a fallback for `maxOutputTokens`: gateways that advertise
+      // their window only as `max_tokens` used to yield contextWindow === maxOutputTokens, which the
+      // host rejects when it validates `MaxTokenLimit <= maxTokens - maxOutputTokens`.
+      const rawCtx = Number(item.context_window || item.context_length || item.max_tokens || 200000);
+      const rawOut = Number(item.max_output_tokens || item.max_completion_tokens || 0);
+      const tokenBudget = clampMagpieTokenBudget({ contextWindow: rawCtx, maxOutputTokens: rawOut });
       const nativeEndpoints = Array.isArray(item.native_endpoints)
         ? item.native_endpoints.map((x) => String(x || '').trim()).filter(Boolean)
         : [];
@@ -392,8 +506,8 @@ export async function probeMagpieGateway({
         id,
         displayName,
         ownedBy,
-        contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 200000,
-        maxOutputTokens: Number.isFinite(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : 65536,
+        contextWindow: tokenBudget.contextWindow,
+        maxOutputTokens: tokenBudget.maxOutputTokens,
         reasoning: Boolean(item.reasoning) || levels.length > 0,
         reasoningLevels: levels,
         supportsImages: item.supports_images !== false,
@@ -461,6 +575,20 @@ function createSlotAllocator(slotMap) {
   };
 }
 
+/**
+ * Applies the per-model window override and re-clamps the pair before it reaches the catalogue.
+ *
+ * `modelContextOverrides` is the escape hatch for gateways that under-report their window; the clamp
+ * keeps the host's `MaxTokenLimit <= maxTokens - maxOutputTokens` invariant intact afterwards.
+ */
+function resolveCatalogTokenBudget(model, cfg) {
+  const override = Number(cfg?.modelContextOverrides?.[model?.id]) || 0;
+  return clampMagpieTokenBudget({
+    contextWindow: override > 0 ? override : model?.contextWindow || 200000,
+    maxOutputTokens: model?.maxOutputTokens || 0
+  });
+}
+
 export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAULT_MAGPIE_CONFIG, options = {}) {
   const cfg = normalizeMagpieConfig(magpieCfg);
   // `slotMap` is optional: without it the historical sequential numbering (1000, 1001, …) is
@@ -491,6 +619,7 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
     if (!allocator && slot > MAGPIE_PLACEHOLDER_MAX) break;
     const baseKey = magpieBaseKeyForModel(m.id);
     const levels = normalizeModelEfforts(m.reasoningLevels);
+    const tokenBudget = resolveCatalogTokenBudget(m, cfg);
 
     if (levels.length >= 2) {
       const supportedThinkingLevels = [];
@@ -511,8 +640,8 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
           displayName,
           baseDisplayName: m.displayName,
           ownedBy: m.ownedBy || 'magpie',
-          contextWindow: m.contextWindow || 200000,
-          maxOutputTokens: m.maxOutputTokens || 65536,
+          contextWindow: tokenBudget.contextWindow,
+          maxOutputTokens: tokenBudget.maxOutputTokens,
           supportsImages: m.supportsImages !== false,
           supportsThinking: lvl !== 'none'
         };
@@ -546,8 +675,8 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
         displayName: m.displayName,
         baseDisplayName: m.displayName,
         ownedBy: m.ownedBy || 'magpie',
-        contextWindow: m.contextWindow || 200000,
-        maxOutputTokens: m.maxOutputTokens || 65536,
+        contextWindow: tokenBudget.contextWindow,
+        maxOutputTokens: tokenBudget.maxOutputTokens,
         supportsImages: m.supportsImages !== false,
         supportsThinking: Boolean(m.reasoning && lvl !== 'none')
       };
@@ -600,6 +729,11 @@ export function injectMagpieModelsIntoAvailableModels(availData, magpieCfg, disc
   }
 
   for (const [variantId, meta] of Object.entries(index.modelEntries)) {
+    // Second clamp: the entries may come from a cached index built before an override changed.
+    const tokenBudget = clampMagpieTokenBudget({
+      contextWindow: meta.contextWindow,
+      maxOutputTokens: meta.maxOutputTokens
+    });
     const modelObj = {
       displayName: meta.displayName,
       model: meta.placeholder,
@@ -608,8 +742,8 @@ export function injectMagpieModelsIntoAvailableModels(availData, magpieCfg, disc
       recommended: true,
       supportsImages: meta.supportsImages,
       supportsThinking: meta.supportsThinking,
-      maxTokens: meta.contextWindow,
-      maxOutputTokens: meta.maxOutputTokens,
+      maxTokens: tokenBudget.contextWindow,
+      maxOutputTokens: tokenBudget.maxOutputTokens,
       quotaInfo: { remainingFraction: 1 },
       tagTitle: 'Magpie',
       tagDescription: `${meta.ownedBy} · ${meta.model}`
