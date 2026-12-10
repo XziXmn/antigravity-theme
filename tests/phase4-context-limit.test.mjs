@@ -18,10 +18,12 @@ import vm from 'node:vm';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 
+import { DatabaseSync } from 'node:sqlite';
+
 import { clampMagpieTokenBudget, lookupMagpieModelContextWindow } from '../core/flow/magpie-client.mjs';
 import { sanitizeConfigPatch } from '../core/daemon/paths.mjs';
-import { resolveContextLimitWithSource } from '../core/daemon/sqlite-metrics.mjs';
-import { buildTurnSummaries, buildMetricsTooltipHtml } from '../core/daemon/telemetry-renderer.mjs';
+import { createMetricsReader, resolveContextLimitWithSource } from '../core/daemon/sqlite-metrics.mjs';
+import { buildTurnSummaries, buildMetricsTooltipHtml, shortModelDisplaySafe } from '../core/daemon/telemetry-renderer.mjs';
 import { createFlowSessionStore } from '../core/flow/sessions.mjs';
 import { createFlowProxyServer } from '../core/flow/proxy.mjs';
 import { buildGeminiSse } from '../core/flow/purify.mjs';
@@ -376,6 +378,84 @@ test('telemetry tooltip: source badge and the four quick tiers are rendered', ()
   assert.ok(html.includes('会话覆写'), 'source badge must be readable');
   assert.equal((html.match(/data-ag-ctx-limit="/g) || []).length, 4);
   assert.match(html, /data-ag-ctx-limit="500000" aria-pressed="true"/);
+  // 单模型会话没有左下角「当前」徽章，右列顶行才需要补一个模型名；多模型的断言见下一条用例。
+  assert.ok(html.includes('<span class="ag-tt-col-title">运行指标</span>'), 'right column keeps its label');
+  assert.match(html, /<span class="ag-tt-col-sub" title="m">m<\/span>/, 'a single-model session still names the model');
+  assert.ok(html.includes('会话累计（全模型合计）'), 'session totals must be labelled as cross-model');
+});
+
+test('telemetry tooltip: the orchestrator block owns the active model in a multi-model session', () => {
+  const base = {
+    genIdx: 1,
+    streamTps: 20,
+    e2eTps: 10,
+    streamTpsValid: true,
+    last: {
+      idx: 0,
+      ctx: 128000,
+      cacheWrite: 0,
+      inTok: 1000,
+      cacheRead: 100000,
+      ttft: 0.5,
+      stream: 5,
+      thinkTok: 0,
+      respTok: 100,
+      modelName: 'DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)',
+      totDur: 5,
+      outTok: 100,
+      replace: (x) => x
+    },
+    lastCacheRate: '90.0%',
+    ctxPct: 25,
+    contextLimitTokens: 1000000,
+    limitKStr: '1M',
+    remainCtx: 872000,
+    compactedPending: false,
+    compactSummaryKb: 0,
+    compactingNow: false,
+    generatingPending: false,
+    pendingRetrying: false,
+    lastErrorMsg: '',
+    turnSteps: 1,
+    turnOut: 100,
+    turnThink: 0,
+    turnResp: 100,
+    turnDur: 5,
+    userStepsCount: 1,
+    validCount: 2,
+    totalStepsCount: 2,
+    totalIn: 1000,
+    totalCacheWrite: 0,
+    totalCache: 100000,
+    totalPrompt: 101000,
+    sessionCacheRate: '90.0%',
+    totalOut: 200,
+    totalThink: 0,
+    totalResp: 200,
+    multiModels: {
+      hasOrchestrator: true,
+      models: [
+        { role: 'planner', shortName: 'Neon', fullName: 'Gemini 4 Neon (High)', usedPercent: 37, isCurrent: false },
+        {
+          role: 'planner',
+          shortName: 'DeepSeek V4.1 Flash · Command Code Plan',
+          fullName: 'DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)',
+          usedPercent: 64.4,
+          isCurrent: true
+        }
+      ]
+    }
+  };
+  const html = buildMetricsTooltipHtml(base);
+  // 左下有「当前」徽章了，右列顶行就不再重复挂模型名。
+  assert.ok(html.includes('<span class="ag-tt-col-title">运行指标</span>'), 'label stays');
+  assert.equal(html.includes('ag-tt-col-sub'), false, 'multi-model session must not repeat the model in the header');
+  // 左下角的名称走统一清洗，且「当前」徽章完整可见。
+  assert.ok(html.includes('<span class="ag-tt-orch-label">DeepSeek V4.1 Flash</span>'), 'orch label must be cleaned');
+  assert.ok(html.includes('<span class="ag-tt-orch-label">Neon</span>'), 'short Gemini names stay compact');
+  assert.ok(/<span class="ag-tt-active-pill">当前<\/span>/.test(html), 'the active badge must still render');
+  // 完整原文只留在 title 上。
+  assert.ok(html.includes('title="DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)"'), 'full name stays in title');
 });
 
 /* -------------------------------------------------------------------------------------------- */
@@ -713,4 +793,145 @@ test('config patch: contextLimit normalises to auto or a real token count', () =
   assert.deepEqual(sanitizeConfigPatch({}, { contextLimit: 1000000 }), { contextLimit: 1000000 });
   // 小于 8192 的数是脏数据，宁可继续用旧值也不要写进去把门槛压到 100。
   assert.deepEqual(sanitizeConfigPatch({ contextLimit: 500000 }, { contextLimit: 100 }), { contextLimit: 500000 });
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 7. 遥测读取器：外部会话覆写必须压过自身缓存                                                    */
+/* -------------------------------------------------------------------------------------------- */
+
+function encodeVarint(v) {
+  const out = [];
+  let n = Math.max(0, Number(v) || 0);
+  while (n >= 0x80) {
+    out.push((n & 0x7f) | 0x80);
+    n = Math.floor(n / 128);
+  }
+  out.push(n);
+  return Buffer.from(out);
+}
+
+function pbVarintField(fn, val) {
+  return Buffer.concat([encodeVarint((fn << 3) | 0), encodeVarint(val)]);
+}
+
+function pbBytesField(fn, buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+  return Buffer.concat([encodeVarint((fn << 3) | 2), encodeVarint(b.length), b]);
+}
+
+function genRowProto({ inTok, outTok, cacheRead, maxCtx, maxStepIdx, model }) {
+  const usage = Buffer.concat([pbVarintField(2, inTok), pbVarintField(3, outTok), pbVarintField(5, cacheRead)]);
+  const chatStart = pbBytesField(10, pbVarintField(4, maxCtx));
+  const chat = Buffer.concat([pbBytesField(4, usage), pbBytesField(9, chatStart), pbBytesField(21, model)]);
+  return Buffer.concat([pbBytesField(1, chat), pbVarintField(2, maxStepIdx)]);
+}
+
+/**
+ * 一个最小的会话库：一张 gen_metadata（模型窗口从这里读）+ 一张 steps（用户轮次）。
+ * `parseConversationMetrics` 读完会 close()，所以每次 openDb 都造一份新的内存库。
+ */
+function createMetricsFixture(rows, userSteps = [0]) {
+  return () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT)');
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, size INTEGER, data BLOB)');
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB, error_details TEXT)');
+    const insGen = db.prepare('INSERT INTO gen_metadata (idx, size, data) VALUES (?, ?, ?)');
+    for (const r of rows) {
+      const buf = genRowProto(r);
+      insGen.run(r.idx, buf.length, buf);
+    }
+    const insStep = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload, error_details) VALUES (?, ?, ?, ?, ?, ?)');
+    for (const idx of userSteps) insStep.run(idx, 14, 3, null, null, null);
+    db.exec('CREATE INDEX IF NOT EXISTS ix_gen_idx ON gen_metadata (idx)');
+    return db;
+  };
+}
+
+test('metrics reader: an external session override is read, never the reader own cache', () => {
+  const cid = '11111111-2222-3333-4444-555555555555';
+  const firstRows = [{ idx: 0, inTok: 10000, outTok: 300, cacheRead: 50000, maxCtx: 256000, maxStepIdx: 1, model: 'DeepSeek V4.1 Flash' }];
+  const secondRows = firstRows.concat([
+    { idx: 1, inTok: 12000, outTok: 400, cacheRead: 60000, maxCtx: 512000, maxStepIdx: 3, model: 'Gemini 4 Neon (High)' }
+  ]);
+
+  let override = 0;
+  let fixture = createMetricsFixture(firstRows);
+  let sigSeq = 0;
+  const reader = createMetricsReader({
+    getDatabaseSync: () => null,
+    getConfig: () => ({ manualContextLimit: 0, fallbackContextLimit: 256000, telemetryLayout: 'compact', telemetryCacheMode: 'session', contextLimit: 'auto' }),
+    getSessionContextLimit: () => override,
+    getMagpieContextWindow: () => 0,
+    getMagpieCatalogSig: () => ''
+  });
+
+  const read = () => reader.parseConversationMetrics(cid, '/nonexistent', { cacheKey: `mem://${cid}`, rawDbSig: `sig-${++sigSeq}`, openDb: fixture });
+
+  // 第一跳：宿主上报 256k 的执行模型，没有覆写。
+  const r1 = read();
+  assert.equal(r1.stats.contextLimit, 256000, 'first read must use the host-reported window');
+  assert.equal(r1.stats.contextLimitSource, 'protobuf', 'first read must be attributed to the host');
+  assert.equal(r1.stats.sessionContextLimit, 0, 'no override was ever set');
+
+  // 第二跳：主模型换成 512k 的 Neon。旧代码会先把自己上一跳缓存的 256k 当成“会话覆写”锁死，
+  // 于是这里永远是 256000 / 'session'；修复后必须跟着宿主上报走回 512k。
+  fixture = createMetricsFixture(secondRows);
+  const r2 = read();
+  assert.equal(r2.stats.contextLimit, 512000, 'a cached window must not pose as a session override');
+  assert.equal(r2.stats.contextLimitSource, 'protobuf', 'stale cache must not outrank the host report');
+  assert.equal(r2.stats.sessionContextLimit, 0, 'reader cache must never be reported as an override');
+
+  // 第三跳：真的设了 500k 覆写，必须立刻生效。
+  override = 500000;
+  const r3 = read();
+  assert.equal(r3.stats.contextLimit, 500000, 'explicit override must win');
+  assert.equal(r3.stats.contextLimitSource, 'session', 'explicit override must be attributed to the session');
+  assert.equal(r3.stats.sessionContextLimit, 500000);
+
+  // 第四跳：撤掉覆写，回到宿主上报。
+  override = 0;
+  const r4 = read();
+  assert.equal(r4.stats.contextLimit, 512000, 'clearing the override must fall back to the host window');
+  assert.equal(r4.stats.contextLimitSource, 'protobuf');
+  assert.equal(r4.stats.sessionContextLimit, 0);
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 8. 运行模型名清洗                                                                              */
+/* -------------------------------------------------------------------------------------------- */
+
+test('shortModelDisplaySafe: regex cleans published and gateway model labels', () => {
+  const cases = [
+    // 宿主 side：已发布 Gemini 家族（带档位）
+    ['Gemini 4 Neon (High)', 'Gemini 4 Neon'],
+    ['Gemini 4 Hydrogen (Medium)', 'Gemini 4 Hydrogen'],
+    ['Gemini 4 Carbon (High)', 'Gemini 4 Carbon'],
+    ['Orchestrator (Neon)', 'Orchestrator Neon'],
+    // 宿主 side：原始 slug
+    ['gemini-4-neon-high', 'Gemini 4 Neon'],
+    ['gemini-3.8-flash-n', 'Gemini 3.8 Flash'],
+    ['gemini-pro-orchestrator-neon', 'Gemini Pro Orchestrator Neon'],
+    // 第三方：直连标签（带渠道与档位）
+    ['DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)', 'DeepSeek V4.1 Flash'],
+    ['GPT-6.2-Sol · ChatGPT (High)', 'GPT-6.2-Sol'],
+    ['GLM-5.3-Flash · ZCode', 'GLM-5.3-Flash'],
+    // 第三方：网关原始 id
+    ['commandcode-plan/deepseek/deepseek-v4.1-flash:max', 'DeepSeek V4.1 Flash'],
+    ['codex/gpt-6.2-sol:medium', 'GPT-6.2-Sol'],
+    ['zcode/GLM-5.4:high', 'GLM-5.4'],
+    // 其它厂商：连字符版本号与日期戳
+    ['claude-sonnet-5-5-medium', 'Claude Sonnet 5.5'],
+    ['claude-opus-4-6-20260115', 'Claude Opus 4.6'],
+    ['gpt-oss-120b-medium', 'GPT-OSS-120B'],
+    // 内部占位标识保持原样，避免把路由槽位伪装成模型
+    ['ag-flow-local', 'ag-flow-local'],
+    ['ag-mp-dbb9899470-max', 'ag-mp-dbb9899470-max'],
+    // 空值与未知标签
+    ['', ''],
+    ['some-new-model-name', 'Some New Model Name']
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(shortModelDisplaySafe(input), expected, `unexpected clean result for ${JSON.stringify(input)}`);
+  }
 });

@@ -125,17 +125,40 @@ export function clampMagpieTokenBudget({ contextWindow = 0, maxOutputTokens = 0 
   return { contextWindow: ctx, maxOutputTokens: out };
 }
 
+function normalizeLookupCandidates(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  const out = new Set();
+  const push = (v) => {
+    const t = String(v || '').trim().toLowerCase();
+    if (t) out.add(t);
+  };
+  push(s);
+  const noTailParen = s.replace(/\s*\((?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)\)\s*$/i, '').trim();
+  push(noTailParen);
+  const noAnyParen = s.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  push(noAnyParen);
+  const noColonEffort = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)\s*$/i, '').trim();
+  push(noColonEffort);
+  const noProviderTail = noTailParen.replace(/\s*[·•|]\s*.*$/, '').trim();
+  push(noProviderTail);
+  push(noAnyParen.replace(/\s*[·•|]\s*.*$/, '').trim());
+  return Array.from(out);
+}
+
 /**
  * Resolves the advertised window for one model name.
  *
  * The host only ever sees the variant keys this plugin injected (`ag-mp-<hash>[-<effort>]`) or the
  * `MODEL_PLACEHOLDER_M1xxx` slot that variant lives on, while the gateway reports the upstream id
- * (`claude-sonnet-4.5`, …). Matching on all four spellings is what lets the telemetry layer show the
- * real denominator instead of the 256k fallback.
+ * (`claude-sonnet-4.5`, …) and the DB stores display labels with `(Max)` or `:max` suffixes.
+ * Normalizing across all spellings lets telemetry show the real denominator instead of 256k.
  */
 export function lookupMagpieModelContextWindow(modelName, { catalogIndex = null, cachedModels = [], magpieCfg = null } = {}) {
   const wanted = String(modelName || '').trim();
   if (!wanted) return 0;
+  const candidatesLower = normalizeLookupCandidates(wanted);
+  const candidateSet = new Set(candidatesLower);
   const overrides = normalizeMagpieConfig(magpieCfg).modelContextOverrides || {};
 
   const resolveOverride = (candidates) => {
@@ -148,10 +171,30 @@ export function lookupMagpieModelContextWindow(modelName, { catalogIndex = null,
     return 0;
   };
 
+  const matchModelRecord = (m) => {
+    if (!m) return false;
+    const rawIds = [m.id, m.displayName, m.ownedBy && `${m.ownedBy}/${m.id}`].filter(Boolean);
+    for (const rawId of rawIds) {
+      const keys = normalizeLookupCandidates(rawId);
+      if (keys.some((k) => candidateSet.has(k))) return true;
+    }
+    return false;
+  };
+
   if (catalogIndex) {
     const byId = catalogIndex.variantsById instanceof Map ? catalogIndex.variantsById.get(wanted) : null;
     const byEnum = catalogIndex.variantsByEnum instanceof Map ? catalogIndex.variantsByEnum.get(wanted) : null;
-    const entry = byId || byEnum;
+    let byDisplay = null;
+    if (!byId && !byEnum && catalogIndex.variantsByDisplay instanceof Map) {
+      for (const k of candidatesLower) {
+        const hit = catalogIndex.variantsByDisplay.get(k);
+        if (hit) {
+          byDisplay = hit;
+          break;
+        }
+      }
+    }
+    const entry = byId || byEnum || byDisplay;
     if (entry) {
       const override = resolveOverride([entry.variantId, entry.placeholder, entry.model]);
       if (override > 0) return override;
@@ -160,9 +203,8 @@ export function lookupMagpieModelContextWindow(modelName, { catalogIndex = null,
     }
     if (catalogIndex.allModelsById instanceof Map) {
       for (const m of catalogIndex.allModelsById.values()) {
-        if (!m) continue;
+        if (!matchModelRecord(m)) continue;
         const ids = [m.id, m.displayName, m.ownedBy && `${m.ownedBy}/${m.id}`];
-        if (!ids.some((x) => String(x || '').trim().toLowerCase() === wanted.toLowerCase())) continue;
         const override = resolveOverride(ids);
         if (override > 0) return override;
         const window = Number(m.contextWindow);
@@ -172,16 +214,15 @@ export function lookupMagpieModelContextWindow(modelName, { catalogIndex = null,
   }
 
   for (const m of cachedModels || []) {
-    if (!m) continue;
+    if (!matchModelRecord(m)) continue;
     const ids = [m.id, m.displayName, m.ownedBy && `${m.ownedBy}/${m.id}`];
-    if (!ids.some((x) => String(x || '').trim().toLowerCase() === wanted.toLowerCase())) continue;
     const override = resolveOverride(ids);
     if (override > 0) return override;
     const window = Number(m.contextWindow);
     if (Number.isFinite(window) && window > 0) return window;
   }
 
-  const direct = resolveOverride([wanted]);
+  const direct = resolveOverride([wanted, ...candidatesLower]);
   return direct > 0 ? direct : 0;
 }
 
@@ -493,10 +534,8 @@ export async function probeMagpieGateway({
       const levels = normalizeModelEfforts(item.reasoning_levels || item.efforts);
       const displayName = String(item.magpie_label || item.display_name || item.name || id).trim();
       const ownedBy = String(item.owned_by || id.split('/')[0] || 'magpie').trim();
-      // `max_tokens` is deliberately NOT a fallback for `maxOutputTokens`: gateways that advertise
-      // their window only as `max_tokens` used to yield contextWindow === maxOutputTokens, which the
-      // host rejects when it validates `MaxTokenLimit <= maxTokens - maxOutputTokens`.
-      const rawCtx = Number(item.context_window || item.context_length || item.max_tokens || 200000);
+      // OpenAI 语义里 `max_tokens` 是输出上限而非上下文窗长，不把它当 contextWindow 回退。
+      const rawCtx = Number(item.context_window || item.context_length || item.max_input_tokens || 200000);
       const rawOut = Number(item.max_output_tokens || item.max_completion_tokens || 0);
       const tokenBudget = clampMagpieTokenBudget({ contextWindow: rawCtx, maxOutputTokens: rawOut });
       const nativeEndpoints = Array.isArray(item.native_endpoints)
@@ -612,6 +651,18 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
   const orchSortModelIds = [];
   const variantsById = new Map();
   const variantsByEnum = new Map();
+  const variantsByDisplay = new Map();
+  const indexVariantDisplay = (entryMeta) => {
+    for (const k of normalizeLookupCandidates(entryMeta.displayName)) {
+      if (!variantsByDisplay.has(k)) variantsByDisplay.set(k, entryMeta);
+    }
+    for (const k of normalizeLookupCandidates(entryMeta.baseDisplayName)) {
+      if (!variantsByDisplay.has(k)) variantsByDisplay.set(k, entryMeta);
+    }
+    for (const k of normalizeLookupCandidates(entryMeta.model)) {
+      if (!variantsByDisplay.has(k)) variantsByDisplay.set(k, entryMeta);
+    }
+  };
   let slot = MAGPIE_PLACEHOLDER_START;
   let injectedModelCount = 0;
 
@@ -648,6 +699,7 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
         modelEntries[variantId] = entryMeta;
         variantsById.set(variantId, entryMeta);
         variantsByEnum.set(placeholder, entryMeta);
+        indexVariantDisplay(entryMeta);
         sortModelIds.push(variantId);
         supportedThinkingLevels.push({ thinkingSuffix: lvl, thinkingDisplayName: effortLabel });
         anyEmitted = true;
@@ -683,6 +735,7 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
       modelEntries[variantId] = entryMeta;
       variantsById.set(variantId, entryMeta);
       variantsByEnum.set(placeholder, entryMeta);
+      indexVariantDisplay(entryMeta);
       sortModelIds.push(variantId);
       injectedModelCount++;
     }
@@ -696,6 +749,7 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
     orchSortModelIds: [],
     variantsById,
     variantsByEnum,
+    variantsByDisplay,
     allModelsById,
     nativeModels: [],
     injectedModelCount,

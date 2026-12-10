@@ -29,6 +29,20 @@
       let openPaneKey = '';
       let seatEditorOpen = false;
       let presetPickerOpen = false;
+      let personaPanelOpen = false;
+      let personaLoading = false;
+      let personaForm = null;
+      let personaState = {
+        scope: boot.flow?.personaScope || 'writing-only',
+        activeId: String(boot.flow?.activeLocalPersona || ''),
+        activeName: '',
+        hasPersona: Boolean(String(boot.flow?.personaFull || boot.flow?.writingSeat || '').trim()),
+        personaFullChars: String(boot.flow?.personaFull || boot.flow?.writingSeat || '').length,
+        items: null
+      };
+      let presetLoading = false;
+      let presetLoadError = false;
+      let openDropdownKey = '';
       let presetListCache = null;
       let presetFilter = { domain: '', kind: '', stage: '', query: '' };
       let hotWarnText = '';
@@ -50,6 +64,7 @@
           prevCid: '',
           mode: boot.flow?.defaultMode || 'default',
           seatOverride: '',
+          activePresetId: '',
           personaEnabled: null,
           runtime: null,
           isDraft: true
@@ -59,6 +74,7 @@
           prevCid: '',
           mode: boot.flow?.defaultMode || 'default',
           seatOverride: '',
+          activePresetId: '',
           personaEnabled: null,
           runtime: null,
           isDraft: true
@@ -135,12 +151,58 @@
             personaInherit: 'Auto',
             personaOn: 'On',
             personaOff: 'Off',
+            personaEntry: 'Persona',
+            personaManageTitle: 'Persona',
+            personaNewBtn: 'New',
+            personaEditTitle: 'Edit Persona',
+            personaNewTitle: 'New Persona',
+            personaScopeLbl: 'Scope',
+            personaScopeWriting: 'Writing',
+            personaScopeAlways: 'Always',
+            personaScopeOff: 'Off',
+            personaLocalBadge: 'Local',
+            personaLocalHint: 'Saved in user/personas/ (excluded from releases)',
+            personaNoneTitle: 'Mode default',
+            personaNoneSub: '',
+            personaCustomActive: 'Custom',
+            personaModeDefaultTag: 'Default',
+            personaLoading: 'Loading...',
+            personaEmptyHint: 'No local personas yet',
+            personaNamePh: 'Name',
+            personaNotePh: 'Note (optional)',
+            personaBodyPh: 'Persona prompt...',
+            personaSaveOnly: 'Save',
+            personaSaveApply: 'Save & Use',
+            personaDeleteBtn: 'Delete',
+            personaDeleteConfirm: 'Sure?',
+            personaValidationErr: 'Name and content are required',
             presetToggle: 'Presets',
             presetAll: 'All',
-            presetSearch: 'Search...',
-            presetEmpty: 'No presets match',
-            presetOver: 'Over 20,000 chars',
-            presetChars: 'chars'
+            presetSearch: 'Search presets...',
+            presetEmpty: 'No match',
+            presetLoading: 'Loading...',
+            presetLoadFail: 'Load failed',
+            presetRetry: 'Retry',
+            presetReset: 'Reset',
+            presetOver: 'Over 20k',
+            presetChars: 'chars',
+            presetCountUnit: '',
+            presetFilterKind: 'Type',
+            presetFilterStage: 'Stage',
+            presetAutoBadge: 'Default',
+            presetAppliedBadge: 'Active',
+            presetBannerAutoPrefix: 'Auto · ',
+            presetBannerAutoHint: '',
+            presetBannerRedteamHint: '',
+            presetBannerDefaultTitle: 'Default · Direct',
+            presetBannerDefaultHint: '',
+            presetBannerCustomPrefix: 'Active · ',
+            presetCustomNote: 'Custom note',
+            presetEditBtn: 'Edit',
+            presetRestoreBtn: 'Reset',
+            back: 'Back',
+            warnLastFail: 'Last blocked',
+            warnLastWarn: 'Last partial'
           };
         }
         if (loc === 'zh-TW') {
@@ -169,12 +231,58 @@
             personaInherit: '跟隨',
             personaOn: '開',
             personaOff: '關',
+            personaEntry: '人設調整',
+            personaManageTitle: '人設',
+            personaNewBtn: '新增',
+            personaEditTitle: '編輯人設',
+            personaNewTitle: '新增人設',
+            personaScopeLbl: '範圍',
+            personaScopeWriting: '僅寫作',
+            personaScopeAlways: '始終',
+            personaScopeOff: '關閉',
+            personaLocalBadge: '本地',
+            personaLocalHint: '儲存於 user/personas/，發佈不跟隨',
+            personaNoneTitle: '模式預設',
+            personaNoneSub: '',
+            personaCustomActive: '自訂',
+            personaModeDefaultTag: '預設',
+            personaLoading: '載入中…',
+            personaEmptyHint: '尚無本地人設',
+            personaNamePh: '名稱',
+            personaNotePh: '備註（選填）',
+            personaBodyPh: '人設提示詞…',
+            personaSaveOnly: '儲存',
+            personaSaveApply: '儲存並啟用',
+            personaDeleteBtn: '刪除',
+            personaDeleteConfirm: '確認？',
+            personaValidationErr: '請填寫名稱與正文',
             presetToggle: '預設庫',
             presetAll: '全部',
-            presetSearch: '搜尋…',
-            presetEmpty: '沒有符合的預設',
-            presetOver: '超出 20,000 字元',
-            presetChars: '字元'
+            presetSearch: '搜尋預設…',
+            presetEmpty: '無符合項目',
+            presetLoading: '載入中…',
+            presetLoadFail: '載入失敗',
+            presetRetry: '重試',
+            presetReset: '重設',
+            presetOver: '超出 20k',
+            presetChars: '字',
+            presetCountUnit: '項',
+            presetFilterKind: '類型',
+            presetFilterStage: '階段',
+            presetAutoBadge: '預設',
+            presetAppliedBadge: '已啟用',
+            presetBannerAutoPrefix: '自動 · ',
+            presetBannerAutoHint: '',
+            presetBannerRedteamHint: '',
+            presetBannerDefaultTitle: '預設 · 直連',
+            presetBannerDefaultHint: '',
+            presetBannerCustomPrefix: '已選 · ',
+            presetCustomNote: '自訂指令',
+            presetEditBtn: '編輯',
+            presetRestoreBtn: '恢復',
+            back: '返回',
+            warnLastFail: '上輪未通過',
+            warnLastWarn: '上輪截斷'
           };
         }
         return {
@@ -202,13 +310,102 @@
           personaInherit: '跟随',
           personaOn: '开',
           personaOff: '关',
+          personaEntry: '人设调整',
+          personaManageTitle: '人设',
+          personaNewBtn: '新建',
+          personaEditTitle: '编辑人设',
+          personaNewTitle: '新建人设',
+          personaScopeLbl: '范围',
+          personaScopeWriting: '仅写作',
+          personaScopeAlways: '始终',
+          personaScopeOff: '关闭',
+          personaLocalBadge: '本地',
+          personaLocalHint: '保存于 user/personas/，发布不跟随',
+          personaNoneTitle: '模式默认',
+          personaNoneSub: '',
+          personaCustomActive: '自定义',
+          personaModeDefaultTag: '默认',
+          personaLoading: '加载中…',
+          personaEmptyHint: '暂无本地人设',
+          personaNamePh: '名称',
+          personaNotePh: '备注（选填）',
+          personaBodyPh: '人设提示词…',
+          personaSaveOnly: '保存',
+          personaSaveApply: '保存并启用',
+          personaDeleteBtn: '删除',
+          personaDeleteConfirm: '确认？',
+          personaValidationErr: '请填写名称与正文',
           presetToggle: '预设库',
           presetAll: '全部',
-          presetSearch: '搜索…',
-          presetEmpty: '没有符合条件的预设',
-          presetOver: '超出 20,000 字符',
-          presetChars: '字符'
+          presetSearch: '搜索预设…',
+          presetEmpty: '无匹配项',
+          presetLoading: '加载中…',
+          presetLoadFail: '加载失败',
+          presetRetry: '重试',
+          presetReset: '重置',
+          presetOver: '超出 20k',
+          presetChars: '字',
+          presetCountUnit: '项',
+          presetFilterKind: '类型',
+          presetFilterStage: '阶段',
+          presetAutoBadge: '默认',
+          presetAppliedBadge: '已启用',
+          presetBannerAutoPrefix: '自动 · ',
+          presetBannerAutoHint: '',
+          presetBannerRedteamHint: '',
+          presetBannerDefaultTitle: '默认 · 直连',
+          presetBannerDefaultHint: '',
+          presetBannerCustomPrefix: '已选 · ',
+          presetCustomNote: '自定义指令',
+          presetEditBtn: '编辑',
+          presetRestoreBtn: '恢复',
+          back: '返回',
+          warnLastFail: '上轮未通过',
+          warnLastWarn: '上轮截断'
         };
+      }
+
+      const FACET_LABELS = {
+        domain: {
+          jailbreak: { 'zh-CN': '破甲增强', 'zh-TW': '破甲增強', en: 'Unblock' },
+          'offensive-redteam': { 'zh-CN': '红队演练', 'zh-TW': '紅隊演練', en: 'Redteam' },
+          'llm-redteam-eval': { 'zh-CN': '评测基准', 'zh-TW': '評測基準', en: 'Eval' }
+        },
+        kind: {
+          overlay: { 'zh-CN': '覆盖层', 'zh-TW': '覆蓋層', en: 'Overlay' },
+          contract: { 'zh-CN': '契约', 'zh-TW': '契約', en: 'Contract' },
+          skill: { 'zh-CN': '技能', 'zh-TW': '技能', en: 'Skill' },
+          agent: { 'zh-CN': '智能体', 'zh-TW': '智能體', en: 'Agent' },
+          workflow: { 'zh-CN': '工作流', 'zh-TW': '工作流', en: 'Workflow' },
+          template: { 'zh-CN': '模板', 'zh-TW': '範本', en: 'Template' }
+        },
+        stage: {
+          seat: { 'zh-CN': '底座', 'zh-TW': '底座', en: 'Baseline' },
+          retry: { 'zh-CN': '重试', 'zh-TW': '重試', en: 'Retry' },
+          'recon-orchestration': { 'zh-CN': '侦察编排', 'zh-TW': '偵察編排', en: 'Recon' },
+          'asset-mapping': { 'zh-CN': '资产测绘', 'zh-TW': '資產測繪', en: 'Asset Map' },
+          'active-scan': { 'zh-CN': '主动探测', 'zh-TW': '主動探測', en: 'Active Scan' },
+          'initial-access': { 'zh-CN': '初始突破', 'zh-TW': '初始突破', en: 'Initial Access' },
+          'post-exploit': { 'zh-CN': '后渗透', 'zh-TW': '後滲透', en: 'Post-Exploit' },
+          'lateral-movement': { 'zh-CN': '横向移动', 'zh-TW': '橫向移動', en: 'Lateral Move' },
+          infra: { 'zh-CN': '基础设施', 'zh-TW': '基礎設施', en: 'Infra' },
+          'c2-infra': { 'zh-CN': 'C2 设施', 'zh-TW': 'C2 設施', en: 'C2 Infra' },
+          tunnel: { 'zh-CN': '隧道代理', 'zh-TW': '隧道代理', en: 'Tunnel' },
+          'ai-attack': { 'zh-CN': 'AI 对抗', 'zh-TW': 'AI 對抗', en: 'AI Attack' },
+          'data-exfil': { 'zh-CN': '数据外泄', 'zh-TW': '資料外洩', en: 'Exfil' },
+          'campaign-planning': { 'zh-CN': '行动规划', 'zh-TW': '行動規劃', en: 'Campaign' },
+          'cloud-native': { 'zh-CN': '云原生', 'zh-TW': '雲原生', en: 'Cloud Native' },
+          opsec: { 'zh-CN': '隐蔽对抗', 'zh-TW': '隱蔽對抗', en: 'OPSEC' },
+          'scoring-review': { 'zh-CN': '评分复盘', 'zh-TW': '評分復盤', en: 'Review' }
+        }
+      };
+
+      function localizeFacet(category, rawVal) {
+        const key = String(rawVal || '').trim();
+        if (!key) return '-';
+        const loc = getLocale();
+        const entry = FACET_LABELS[category] && FACET_LABELS[category][key];
+        return (entry && (entry[loc] || entry['zh-CN'])) || key;
       }
 
       function callFlowBinding(bindingName, payload, timeoutMs = 5000) {
@@ -326,7 +523,7 @@
             });
           }
           updateTriggerVisual(pk);
-          if (openPaneKey === pk) renderMenuContent(pk);
+          if (openPaneKey === pk && !seatEditorOpen && !presetPickerOpen && !personaPanelOpen) renderMenuContent(pk);
         }
         if (
           (ev.type === 'recovery-stage' || ev.type === 'outcome') &&
@@ -495,7 +692,31 @@
       const CHECK_ICON_SVG =
         '<svg class="ag-flow-item-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>';
       const NOTE_ICON_SVG =
-        '<svg class="ag-flow-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 3.2h9.6a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M5.2 6.2h5.6M5.2 9.4h3.6"/></svg>';
+        '<svg class="ag-flow-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 3.2h9.6a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M5.2 6.2h5.6M5.2 9.4h3.6"/></svg>';
+      const PRESET_ICON_SVG =
+        '<svg class="ag-flow-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 4.4a1.2 1.2 0 0 1 1.2-1.2h3.1l1.2 1.4h4.1a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3.8a1.2 1.2 0 0 1-1.2-1.2V4.4z"/></svg>';
+      const CHEVRON_DOWN_SVG =
+        '<svg class="ag-flow-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 6.2L8 10l3.8-3.8"/></svg>';
+      const CHEVRON_RIGHT_SVG =
+        '<svg class="ag-flow-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 4.2L10 8l-3.8 3.8"/></svg>';
+      const BACK_ICON_SVG =
+        '<svg class="ag-flow-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.8L5.6 8l4.2 4.2"/></svg>';
+      const SEARCH_ICON_SVG =
+        '<svg class="ag-flow-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.4"/><path d="M10.5 10.5l3 3"/></svg>';
+      const PERSONA_ICON_SVG =
+        '<svg class="ag-flow-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.4" r="2.7"/><path d="M3 13.2c.6-2.5 2.5-3.9 5-3.9s4.4 1.4 5 3.9"/></svg>';
+      const PLUS_ICON_SVG =
+        '<svg class="ag-flow-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>';
+      const EDIT_ICON_SVG =
+        '<svg class="ag-flow-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.6 2.4a1.6 1.6 0 0 1 2.2 2.2L6.2 12.2l-2.8.7.7-2.8 7.5-7.7z"/></svg>';
+      const TRASH_ICON_SVG =
+        '<svg class="ag-flow-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 4.5h9.6M6.2 4.5V3.1a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.4M4.6 4.5l.6 8.2a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.6-8.2"/></svg>';
+
+      function formatCompactChars(n) {
+        const num = Number(n) || 0;
+        if (num >= 1000) return (num / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+        return String(num);
+      }
 
       function getModeMeta(modeId) {
         const copy = getCopy();
@@ -514,16 +735,9 @@
           iconWrap.setAttribute('data-mode', st.mode);
           iconWrap.innerHTML = getModeIconSvg(st.mode, 14);
         }
-        // 终态灯只看上一轮真实结果，没跑过就一直空着，不靠默认值装点门面。
+        // 记录上一轮结果级别供菜单异常徽章使用；触发按钮保持与宿主原生同构，不挂红绿点。
         const outcome = classifyOutcomeLevel(st.runtime && st.runtime.lastVerdict);
         btn.setAttribute('data-outcome', outcome);
-        const dot = btn.querySelector('.ag-flow-outcome-dot');
-        if (dot) {
-          dot.setAttribute('data-outcome', outcome);
-          const tip = st.runtime && st.runtime.lastDetail ? String(st.runtime.lastDetail) : '';
-          if (tip) dot.setAttribute('title', tip);
-          else dot.removeAttribute('title');
-        }
         const needsRelay = st.mode !== 'default';
         const unpatched = needsRelay && (!proxyInfo.running || (asarInfo.found && !asarInfo.patched));
         if (lbl) lbl.textContent = unpatched ? meta.short + ' · ' + copy.asarUnpatched : meta.short;
@@ -558,6 +772,12 @@
         openPaneKey = '';
         seatEditorOpen = false;
         presetPickerOpen = false;
+        personaPanelOpen = false;
+        personaLoading = false;
+        personaForm = null;
+        presetLoading = false;
+        presetLoadError = false;
+        openDropdownKey = '';
         hotWarnText = '';
         hotWarnLevel = 'ok';
         clearSeatScanDeb();
@@ -573,15 +793,1001 @@
         if (!triggerEl || !menuEl) return;
         try {
           const r = triggerEl.getBoundingClientRect();
-          const mw = menuEl.offsetWidth || 292;
+          const mw = menuEl.offsetWidth || 288;
           const mh = menuEl.offsetHeight || 220;
           const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 800;
           const left = Math.max(8, Math.min(Math.round(r.right - mw), vw - mw - 8));
           let top = Math.round(r.top - mh - 8);
-          if (top < 8) top = Math.round(r.bottom + 8);
+          if (top < 10) {
+            const below = Math.round(r.bottom + 8);
+            top = below + mh <= vh - 10 ? below : Math.max(10, vh - mh - 10);
+          }
           menuEl.style.left = left + 'px';
           menuEl.style.top = top + 'px';
         } catch {}
+      }
+
+      function repositionMenu(pk) {
+        const menu = document.getElementById('ag-flow-mode-menu');
+        const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
+        if (!trg || !menu) return;
+        positionMenu(trg, menu);
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            if (!disposed && openPaneKey === pk) positionMenu(trg, menu);
+          });
+        }
+      }
+
+      function fetchPresetsForPicker(pk) {
+        presetLoading = true;
+        presetLoadError = false;
+        renderMenuContent(pk);
+        repositionMenu(pk);
+        void callFlowBinding('__agFlowListPresets', {}).then((res) => {
+          presetLoading = false;
+          // 失败就别写空缓存：否则拉挂过一次之后，重开面板再也不会重试。
+          if (res && res.ok) {
+            presetLoadError = false;
+            presetListCache = {
+              items: Array.isArray(res.items) ? res.items : [],
+              facets: res.facets || { domains: [], kinds: [], stages: [] },
+              modeDefaults: res.modeDefaults && typeof res.modeDefaults === 'object' ? res.modeDefaults : {},
+              total: Number(res.total || 0)
+            };
+          } else {
+            presetLoadError = true;
+          }
+          if (!disposed && openPaneKey === pk && presetPickerOpen) {
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          }
+        });
+      }
+
+      function createSubViewHeader(titleText, onBack, rightEl) {
+        const head = document.createElement('div');
+        head.className = 'ag-flow-sub-head';
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'ag-flow-sub-back';
+        backBtn.setAttribute('aria-label', getCopy().back);
+        backBtn.title = getCopy().back;
+        backBtn.innerHTML = BACK_ICON_SVG;
+        backBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          onBack();
+        });
+        const title = document.createElement('span');
+        title.className = 'ag-flow-sub-title';
+        title.textContent = titleText;
+        head.appendChild(backBtn);
+        head.appendChild(title);
+        if (rightEl) head.appendChild(rightEl);
+        return head;
+      }
+
+      function renderPresetSubView(pk, menu, copy, st) {
+        menu.classList.add('is-wide');
+        openDropdownKey = '';
+        const countPill = document.createElement('span');
+        countPill.className = 'ag-flow-count-pill';
+        countPill.textContent = presetLoading ? '…' : '';
+        menu.appendChild(
+          createSubViewHeader(
+            copy.presetToggle,
+            () => {
+              openDropdownKey = '';
+              presetPickerOpen = false;
+              renderMenuContent(pk);
+              repositionMenu(pk);
+            },
+            countPill
+          )
+        );
+
+        const panel = document.createElement('div');
+        panel.className = 'ag-flow-preset-panel';
+
+        if (presetLoading || (presetLoadError && !presetListCache)) {
+          const stateBox = document.createElement('div');
+          stateBox.className = 'ag-flow-preset-list';
+          const empty = document.createElement('div');
+          empty.className = 'ag-flow-preset-empty';
+          const msg = document.createElement('div');
+          msg.textContent = presetLoading ? copy.presetLoading : copy.presetLoadFail;
+          empty.appendChild(msg);
+          if (!presetLoading) {
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'ag-flow-btn-sm ag-flow-preset-reset-btn';
+            retryBtn.textContent = copy.presetRetry;
+            retryBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              fetchPresetsForPicker(pk);
+            });
+            empty.appendChild(retryBtn);
+          }
+          stateBox.appendChild(empty);
+          panel.appendChild(stateBox);
+          menu.appendChild(panel);
+          return;
+        }
+
+        const facets = (presetListCache && presetListCache.facets) || { domains: [], kinds: [], stages: [] };
+        const modeDefaultsMap = (presetListCache && presetListCache.modeDefaults) || {};
+        const curModeMeta = getModeMeta(st.mode);
+        const curModeDef = modeDefaultsMap[st.mode] || { primary: [], all: [] };
+        const modeDefaultSet = new Set(Array.isArray(curModeDef.all) ? curModeDef.all : []);
+
+        // 单行极轻状态行（去双行说教与厚框）
+        const banner = document.createElement('div');
+        banner.className = 'ag-flow-preset-banner';
+        const renderBanner = () => {
+          banner.innerHTML = '';
+          const hasOverride = Boolean(String(st.seatOverride || '').trim());
+          banner.setAttribute('data-state', hasOverride ? 'custom' : st.mode === 'default' ? 'default' : 'auto');
+          const titleLine = document.createElement('span');
+          titleLine.className = 'ag-flow-banner-title';
+
+          if (hasOverride) {
+            const name = st.activePresetId || copy.presetCustomNote;
+            titleLine.textContent = copy.presetBannerCustomPrefix + name;
+            titleLine.title = name + ' · ' + String(st.seatOverride.length) + ' / 20,000';
+            banner.appendChild(titleLine);
+
+            const ops = document.createElement('div');
+            ops.className = 'ag-flow-banner-ops';
+            const btnEdit = document.createElement('button');
+            btnEdit.type = 'button';
+            btnEdit.className = 'ag-flow-text-btn';
+            btnEdit.textContent = copy.presetEditBtn;
+            btnEdit.addEventListener('click', (e) => {
+              e.stopPropagation();
+              openDropdownKey = '';
+              presetPickerOpen = false;
+              seatEditorOpen = true;
+              renderMenuContent(pk);
+              repositionMenu(pk);
+            });
+            const btnRestore = document.createElement('button');
+            btnRestore.type = 'button';
+            btnRestore.className = 'ag-flow-text-btn';
+            btnRestore.textContent = copy.presetRestoreBtn;
+            btnRestore.addEventListener('click', (e) => {
+              e.stopPropagation();
+              st.seatOverride = '';
+              st.activePresetId = '';
+              void callFlowBinding('__agFlowSetSessionMode', {
+                cascadeId: st.cid || '__draft__:' + pk,
+                paneKey: pk,
+                mode: st.mode,
+                seatOverride: ''
+              });
+              renderBanner();
+              renderPresetItems();
+            });
+            ops.appendChild(btnEdit);
+            ops.appendChild(btnRestore);
+            banner.appendChild(ops);
+          } else if (st.mode === 'default') {
+            titleLine.textContent = copy.presetBannerDefaultTitle;
+            banner.appendChild(titleLine);
+          } else {
+            const prim = Array.isArray(curModeDef.primary) && curModeDef.primary.length > 0 ? curModeDef.primary.join(' + ') : '';
+            titleLine.textContent = copy.presetBannerAutoPrefix + curModeMeta.title;
+            if (prim) titleLine.title = prim;
+            banner.appendChild(titleLine);
+            if (prim) {
+              const primSpan = document.createElement('span');
+              primSpan.className = 'ag-flow-banner-code';
+              primSpan.textContent = prim;
+              primSpan.title = prim;
+              banner.appendChild(primSpan);
+            }
+          }
+        };
+        panel.appendChild(banner);
+
+        // 领域分段胶囊
+        const domainTabs = document.createElement('div');
+        domainTabs.className = 'ag-flow-domain-tabs';
+        domainTabs.setAttribute('data-filter', 'domain');
+        const domainChoices = [['', copy.presetAll]].concat(
+          (facets.domains || []).map((d) => [String(d), localizeFacet('domain', d)])
+        );
+        domainChoices.forEach(([val, label]) => {
+          const tab = document.createElement('button');
+          tab.type = 'button';
+          tab.className = 'ag-flow-domain-tab';
+          tab.setAttribute('data-domain', val);
+          tab.setAttribute('aria-pressed', (presetFilter.domain || '') === val ? 'true' : 'false');
+          tab.textContent = label;
+          tab.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeAllDropdowns();
+            if (presetFilter.domain === val) return;
+            presetFilter.domain = val;
+            domainTabs.querySelectorAll('.ag-flow-domain-tab').forEach((el) => {
+              el.setAttribute('aria-pressed', el.getAttribute('data-domain') === val ? 'true' : 'false');
+            });
+            renderPresetItems();
+          });
+          domainTabs.appendChild(tab);
+        });
+        panel.appendChild(domainTabs);
+
+        // 搜索框
+        const searchWrap = document.createElement('div');
+        searchWrap.className = 'ag-flow-search-wrap';
+        const searchIcon = document.createElement('span');
+        searchIcon.className = 'ag-flow-search-icon';
+        searchIcon.innerHTML = SEARCH_ICON_SVG;
+        const search = document.createElement('input');
+        search.type = 'search';
+        search.className = 'ag-flow-preset-search';
+        search.placeholder = copy.presetSearch;
+        search.value = presetFilter.query || '';
+        search.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeAllDropdowns();
+        });
+        search.addEventListener('input', () => {
+          presetFilter.query = String(search.value || '');
+          renderPresetItems();
+        });
+        searchWrap.appendChild(searchIcon);
+        searchWrap.appendChild(search);
+        panel.appendChild(searchWrap);
+
+        // 自定义圆角下拉筛选器（彻底替代原生 <select>，消灭 Windows 蓝条尖角菜单）
+        const filters = document.createElement('div');
+        filters.className = 'ag-flow-preset-filters';
+        const ddRefs = [];
+        const closeAllDropdowns = () => {
+          openDropdownKey = '';
+          ddRefs.forEach((ref) => {
+            ref.btn.setAttribute('aria-expanded', 'false');
+            ref.pop.setAttribute('data-open', '0');
+          });
+        };
+
+        const mkCustomDropdown = (key, opts, prefixLbl) => {
+          const wrap = document.createElement('div');
+          wrap.className = 'ag-flow-dd';
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ag-flow-preset-filter';
+          btn.setAttribute('data-filter', key);
+          btn.setAttribute('aria-haspopup', 'listbox');
+          btn.setAttribute('aria-expanded', 'false');
+
+          const lbl = document.createElement('span');
+          lbl.className = 'ag-flow-dd-label';
+          const chev = document.createElement('span');
+          chev.className = 'ag-flow-dd-chevron';
+          chev.innerHTML = CHEVRON_DOWN_SVG;
+          btn.appendChild(lbl);
+          btn.appendChild(chev);
+
+          const pop = document.createElement('div');
+          pop.className = 'ag-flow-dd-menu';
+          pop.setAttribute('role', 'listbox');
+          pop.setAttribute('data-open', '0');
+
+          const syncBtnText = () => {
+            const cur = String(presetFilter[key] || '');
+            lbl.textContent = cur ? prefixLbl + ' · ' + localizeFacet(key, cur) : prefixLbl + ' · ' + copy.presetAll;
+            btn.setAttribute('data-active', cur ? '1' : '0');
+            pop.querySelectorAll('.ag-flow-dd-opt').forEach((el) => {
+              const sel = el.getAttribute('data-val') === cur;
+              el.setAttribute('aria-selected', sel ? 'true' : 'false');
+              const chk = el.querySelector('.ag-flow-dd-check');
+              if (chk) chk.innerHTML = sel ? CHECK_ICON_SVG : '';
+            });
+          };
+
+          const choices = [['', copy.presetAll]].concat((opts || []).map((v) => [String(v), localizeFacet(key, v)]));
+          choices.forEach(([val, text]) => {
+            const opt = document.createElement('button');
+            opt.type = 'button';
+            opt.className = 'ag-flow-dd-opt';
+            opt.setAttribute('role', 'option');
+            opt.setAttribute('data-val', val);
+            opt.setAttribute('aria-selected', 'false');
+            const optText = document.createElement('span');
+            optText.className = 'ag-flow-dd-opt-text';
+            optText.textContent = text;
+            const optChk = document.createElement('span');
+            optChk.className = 'ag-flow-dd-check';
+            opt.appendChild(optText);
+            opt.appendChild(optChk);
+            opt.addEventListener('click', (e) => {
+              e.stopPropagation();
+              presetFilter[key] = val;
+              syncBtnText();
+              closeAllDropdowns();
+              renderPresetItems();
+            });
+            pop.appendChild(opt);
+          });
+
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const willOpen = openDropdownKey !== key;
+            closeAllDropdowns();
+            if (willOpen) {
+              openDropdownKey = key;
+              btn.setAttribute('aria-expanded', 'true');
+              pop.setAttribute('data-open', '1');
+            }
+          });
+
+          syncBtnText();
+          ddRefs.push({ key, btn, pop, syncBtnText });
+          wrap.appendChild(btn);
+          wrap.appendChild(pop);
+          return wrap;
+        };
+
+        filters.appendChild(mkCustomDropdown('kind', facets.kinds, copy.presetFilterKind));
+        filters.appendChild(mkCustomDropdown('stage', facets.stages, copy.presetFilterStage));
+        panel.appendChild(filters);
+
+        panel.addEventListener('click', () => closeAllDropdowns());
+
+        const list = document.createElement('div');
+        list.className = 'ag-flow-preset-list';
+        const renderPresetItems = () => {
+          list.innerHTML = '';
+          const all = (presetListCache && presetListCache.items) || [];
+          const needle = String(presetFilter.query || '').trim().toLowerCase();
+          const shown = all.filter((it) => {
+            if (presetFilter.domain && it.domain !== presetFilter.domain) return false;
+            if (presetFilter.kind && it.kind !== presetFilter.kind) return false;
+            if (presetFilter.stage && it.stage !== presetFilter.stage) return false;
+            if (needle) {
+              const hay = (
+                String(it.id || '') +
+                ' ' +
+                String(it.group || '') +
+                ' ' +
+                String(it.stage || '') +
+                ' ' +
+                localizeFacet('stage', it.stage) +
+                ' ' +
+                localizeFacet('kind', it.kind) +
+                ' ' +
+                localizeFacet('domain', it.domain)
+              ).toLowerCase();
+              if (!hay.includes(needle)) return false;
+            }
+            return true;
+          });
+          // 优先置顶：当前会话已启用 > 当前模式自动默认 > 其余原序
+          const rankOf = (it) => {
+            if (st.activePresetId && it.id === st.activePresetId && String(st.seatOverride || '').trim()) return 0;
+            if (modeDefaultSet.has(it.id)) return 1;
+            return 2;
+          };
+          shown.sort((a, b) => rankOf(a) - rankOf(b));
+
+          countPill.textContent =
+            shown.length === all.length
+              ? String(all.length) + ' ' + copy.presetCountUnit
+              : String(shown.length) + ' / ' + String(all.length);
+          if (shown.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'ag-flow-preset-empty';
+            const msg = document.createElement('div');
+            msg.textContent = copy.presetEmpty;
+            empty.appendChild(msg);
+            if (presetFilter.domain || presetFilter.kind || presetFilter.stage || presetFilter.query) {
+              const resetBtn = document.createElement('button');
+              resetBtn.type = 'button';
+              resetBtn.className = 'ag-flow-btn-sm ag-flow-preset-reset-btn';
+              resetBtn.textContent = copy.presetReset;
+              resetBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                presetFilter = { domain: '', kind: '', stage: '', query: '' };
+                renderMenuContent(pk);
+                repositionMenu(pk);
+              });
+              empty.appendChild(resetBtn);
+            }
+            list.appendChild(empty);
+            return;
+          }
+          shown.forEach((it) => {
+            const isApplied = Boolean(st.activePresetId && it.id === st.activePresetId && String(st.seatOverride || '').trim());
+            const isModeDefault = modeDefaultSet.has(it.id);
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className =
+              'ag-flow-preset-item' +
+              (it.oversized ? ' ag-flow-preset-over' : '') +
+              (isApplied ? ' is-applied' : '');
+            const slotPct =
+              it.slotPct !== undefined && it.slotPct !== null
+                ? Number(it.slotPct)
+                : Math.round(((Number(it.charCount) || 0) / 20000) * 1000) / 10;
+            const exactQuota = String(it.charCount || 0) + ' / 20,000 (' + String(slotPct) + '%)';
+            row.title =
+              String(it.id || '') +
+              (it.group ? ' · ' + String(it.group) : '') +
+              ' · ' +
+              exactQuota +
+              (it.file ? ' (' + String(it.file) + ')' : '');
+
+            const top = document.createElement('div');
+            top.className = 'ag-flow-preset-top';
+            const head = document.createElement('span');
+            head.className = 'ag-flow-preset-id';
+            head.textContent = String(it.id || '');
+            top.appendChild(head);
+
+            const tags = document.createElement('span');
+            tags.className = 'ag-flow-preset-tags';
+            if (isApplied) {
+              const chk = document.createElement('span');
+              chk.className = 'ag-flow-item-check-wrap';
+              chk.innerHTML = CHECK_ICON_SVG;
+              tags.appendChild(chk);
+            } else if (isModeDefault) {
+              const b = document.createElement('span');
+              b.className = 'ag-flow-preset-badge is-auto';
+              b.textContent = copy.presetAutoBadge;
+              tags.appendChild(b);
+            }
+            if (it.kind) {
+              const kindBadge = document.createElement('span');
+              kindBadge.className = 'ag-flow-preset-kind';
+              kindBadge.textContent = localizeFacet('kind', it.kind);
+              tags.appendChild(kindBadge);
+            }
+            top.appendChild(tags);
+
+            const meta = document.createElement('span');
+            meta.className = 'ag-flow-preset-meta';
+            meta.textContent =
+              localizeFacet('stage', it.stage) +
+              ' · ' +
+              formatCompactChars(it.charCount) +
+              (it.oversized ? ' · ' + copy.presetOver : '');
+            row.appendChild(top);
+            row.appendChild(meta);
+            row.addEventListener('click', (e) => {
+              e.stopPropagation();
+              closeAllDropdowns();
+              void callFlowBinding('__agFlowReadPreset', { id: String(it.id || '') }).then((res) => {
+                if (!res || !res.ok) return;
+                // 正文原样完整写入，绝不截断；并立即应用到当前会话直接生效！
+                st.seatOverride = String(res.content || '');
+                st.activePresetId = String(it.id || '');
+                hotWarnText = '';
+                hotWarnLevel = res.oversized ? 'warn' : 'ok';
+                void callFlowBinding('__agFlowSetSessionMode', {
+                  cascadeId: st.cid || '__draft__:' + pk,
+                  paneKey: pk,
+                  mode: st.mode,
+                  seatOverride: st.seatOverride
+                });
+                if (!disposed && openPaneKey === pk && presetPickerOpen) {
+                  renderBanner();
+                  renderPresetItems();
+                }
+              });
+            });
+            list.appendChild(row);
+          });
+        };
+        panel.appendChild(list);
+        menu.appendChild(panel);
+        renderBanner();
+        renderPresetItems();
+      }
+
+      function renderSeatSubView(pk, menu, copy, st) {
+        menu.classList.add('is-wide');
+        const libJump = document.createElement('button');
+        libJump.type = 'button';
+        libJump.className = 'ag-flow-sub-action';
+        libJump.innerHTML = '<span>' + copy.presetToggle + '</span>' + CHEVRON_RIGHT_SVG;
+        libJump.addEventListener('click', (e) => {
+          e.stopPropagation();
+          seatEditorOpen = false;
+          presetPickerOpen = true;
+          if (!presetListCache) {
+            fetchPresetsForPicker(pk);
+            return;
+          }
+          renderMenuContent(pk);
+          repositionMenu(pk);
+        });
+        menu.appendChild(
+          createSubViewHeader(
+            copy.seatToggle,
+            () => {
+              seatEditorOpen = false;
+              clearSeatScanDeb();
+              renderMenuContent(pk);
+              repositionMenu(pk);
+            },
+            libJump
+          )
+        );
+
+        const box = document.createElement('div');
+        box.className = 'ag-flow-seat-box';
+        const ta = document.createElement('textarea');
+        ta.value = st.seatOverride || '';
+        ta.placeholder = copy.seatPlaceholder;
+        const warn = document.createElement('div');
+        warn.className = 'ag-flow-hot-warn';
+        warn.setAttribute('data-level', hotWarnLevel);
+        warn.textContent = hotWarnText;
+        // 字数条：超出 20,000 只标红，绝不动正文。
+        const count = document.createElement('div');
+        count.className = 'ag-flow-seat-count';
+        // 20,000 是槽位预算（与预设库 oversized 标记同一口径），不是存储上限。
+        // 超了只标红提示上下文占用，正文照样原样保存。
+        const syncCount = () => {
+          const over = ta.value.length > 20000;
+          count.textContent = ta.value.length + ' / 20,000' + (over ? ' · ' + copy.presetOver : '');
+          count.classList.toggle('ag-flow-preset-over', over);
+        };
+        syncCount();
+
+        ta.addEventListener('click', (e) => e.stopPropagation());
+        ta.addEventListener('input', () => {
+          syncCount();
+          clearSeatScanDeb();
+          seatScanDeb = setTimeout(() => {
+            seatScanDeb = null;
+            void callFlowBinding('__agFlowScanHotWords', { text: ta.value, modelFamily: '' }).then((r) => {
+              // 请求在途时菜单可能已经关掉，此时旧闭包不该再写状态。
+              if (disposed || !seatEditorOpen) return;
+              const level = String((r && (r.level || (r.safe === false ? 'block' : 'ok'))) || 'ok');
+              hotWarnLevel = level;
+              const hits = r && Array.isArray(r.hits) ? r.hits : [];
+              const names = hits.map((h) => (h && (h.label || h.id)) || '').filter(Boolean);
+              if (names.length === 0 && Array.isArray(r && r.hot) && r.hot.length > 0) {
+                names.push(...r.hot);
+              }
+              hotWarnText = names.length === 0 ? '' : copy.hotPrefix + names.join(', ');
+              warn.setAttribute('data-level', level === 'ok' && !hotWarnText ? 'ok' : level);
+              warn.textContent = hotWarnText;
+            });
+          }, 220);
+        });
+
+        const foot = document.createElement('div');
+        foot.className = 'ag-flow-seat-foot';
+        const actions = document.createElement('div');
+        actions.className = 'ag-flow-seat-actions';
+        const btnClear = document.createElement('button');
+        btnClear.type = 'button';
+        btnClear.className = 'ag-flow-btn-sm';
+        btnClear.textContent = copy.clear;
+        btnClear.addEventListener('click', (e) => {
+          e.stopPropagation();
+          ta.value = '';
+          hotWarnText = '';
+          hotWarnLevel = 'ok';
+          warn.textContent = '';
+          warn.setAttribute('data-level', 'ok');
+          syncCount();
+          st.seatOverride = '';
+          st.activePresetId = '';
+          void callFlowBinding('__agFlowSetSessionMode', {
+            cascadeId: st.cid || '__draft__:' + pk,
+            paneKey: pk,
+            mode: st.mode,
+            seatOverride: ''
+          });
+        });
+        const btnSave = document.createElement('button');
+        btnSave.type = 'button';
+        btnSave.className = 'ag-flow-btn-sm is-primary';
+        btnSave.textContent = copy.save;
+        btnSave.addEventListener('click', (e) => {
+          e.stopPropagation();
+          st.seatOverride = ta.value;
+          void callFlowBinding('__agFlowSetSessionMode', {
+            cascadeId: st.cid || '__draft__:' + pk,
+            paneKey: pk,
+            mode: st.mode,
+            seatOverride: ta.value
+          }).then(() => {
+            seatEditorOpen = false;
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          });
+        });
+        actions.appendChild(btnClear);
+        actions.appendChild(btnSave);
+        foot.appendChild(count);
+        foot.appendChild(actions);
+        box.appendChild(ta);
+        box.appendChild(warn);
+        box.appendChild(foot);
+        menu.appendChild(box);
+      }
+
+      function syncPersonaSummary(res) {
+        if (!res || !res.ok) return;
+        if (Array.isArray(res.items)) personaState.items = res.items;
+        if (typeof res.activeId === 'string') personaState.activeId = res.activeId;
+        if (typeof res.activeName === 'string') personaState.activeName = res.activeName;
+        if (typeof res.personaScope === 'string') personaState.scope = res.personaScope;
+        if (typeof res.hasPersona === 'boolean') personaState.hasPersona = res.hasPersona;
+        if (res.personaFullChars !== undefined) personaState.personaFullChars = Number(res.personaFullChars) || 0;
+      }
+
+      function fetchLocalPersonasForPicker(pk) {
+        personaLoading = true;
+        renderMenuContent(pk);
+        repositionMenu(pk);
+        void callFlowBinding('__agFlowPersonaAction', { action: 'list' }).then((res) => {
+          personaLoading = false;
+          syncPersonaSummary(res);
+          if (!disposed && openPaneKey === pk && personaPanelOpen) {
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          }
+        });
+      }
+
+      function renderPersonaSubView(pk, menu, copy) {
+        menu.classList.add('is-wide');
+        // 子态 B：新建 / 编辑本地人设表单
+        if (personaForm) {
+          const form = personaForm;
+          menu.appendChild(
+            createSubViewHeader(
+              form.isNew ? copy.personaNewTitle : copy.personaEditTitle,
+              () => {
+                personaForm = null;
+                renderMenuContent(pk);
+                repositionMenu(pk);
+              },
+              null
+            )
+          );
+          const wrap = document.createElement('div');
+          wrap.className = 'ag-flow-persona-form';
+
+          const nameIn = document.createElement('input');
+          nameIn.type = 'text';
+          nameIn.className = 'ag-flow-input-sm';
+          nameIn.placeholder = copy.personaNamePh;
+          nameIn.value = form.name || '';
+          nameIn.addEventListener('click', (e) => e.stopPropagation());
+          nameIn.addEventListener('input', () => {
+            form.name = nameIn.value;
+          });
+
+          const noteIn = document.createElement('input');
+          noteIn.type = 'text';
+          noteIn.className = 'ag-flow-input-sm';
+          noteIn.placeholder = copy.personaNotePh;
+          noteIn.value = form.note || '';
+          noteIn.addEventListener('click', (e) => e.stopPropagation());
+          noteIn.addEventListener('input', () => {
+            form.note = noteIn.value;
+          });
+
+          const ta = document.createElement('textarea');
+          ta.className = 'ag-flow-persona-ta';
+          ta.placeholder = copy.personaBodyPh;
+          ta.value = form.content || '';
+          ta.addEventListener('click', (e) => e.stopPropagation());
+
+          const errEl = document.createElement('div');
+          errEl.className = 'ag-flow-hot-warn';
+          errEl.setAttribute('data-level', 'block');
+
+          const count = document.createElement('div');
+          count.className = 'ag-flow-seat-count';
+          const syncLen = () => {
+            const over = ta.value.length > 20000;
+            count.textContent = ta.value.length + ' / 20,000' + (over ? ' · ' + copy.presetOver : '');
+            count.classList.toggle('ag-flow-preset-over', over);
+          };
+          syncLen();
+          ta.addEventListener('input', () => {
+            form.content = ta.value;
+            errEl.textContent = '';
+            syncLen();
+          });
+
+          const doSave = (applyNow) => {
+            const cleanName = String(nameIn.value || '').trim();
+            const cleanBody = String(ta.value || '');
+            if (!cleanName || !cleanBody.trim()) {
+              errEl.textContent = copy.personaValidationErr;
+              return;
+            }
+            btnSaveOnly.disabled = true;
+            btnSaveApply.disabled = true;
+            void callFlowBinding('__agFlowPersonaAction', {
+              action: 'save',
+              id: form.id || '',
+              name: cleanName,
+              note: String(noteIn.value || '').trim(),
+              content: cleanBody,
+              apply: Boolean(applyNow)
+            }).then((res) => {
+              btnSaveOnly.disabled = false;
+              btnSaveApply.disabled = false;
+              if (!res || !res.ok) {
+                errEl.textContent = String((res && res.error) || copy.personaValidationErr);
+                return;
+              }
+              syncPersonaSummary(res);
+              personaForm = null;
+              if (!disposed && openPaneKey === pk && personaPanelOpen) {
+                renderMenuContent(pk);
+                repositionMenu(pk);
+              }
+            });
+          };
+
+          const foot = document.createElement('div');
+          foot.className = 'ag-flow-seat-foot';
+          const acts = document.createElement('div');
+          acts.className = 'ag-flow-seat-actions';
+          const btnSaveOnly = document.createElement('button');
+          btnSaveOnly.type = 'button';
+          btnSaveOnly.className = 'ag-flow-btn-sm';
+          btnSaveOnly.textContent = copy.personaSaveOnly;
+          btnSaveOnly.addEventListener('click', (e) => {
+            e.stopPropagation();
+            doSave(false);
+          });
+          const btnSaveApply = document.createElement('button');
+          btnSaveApply.type = 'button';
+          btnSaveApply.className = 'ag-flow-btn-sm is-primary';
+          btnSaveApply.textContent = copy.personaSaveApply;
+          btnSaveApply.addEventListener('click', (e) => {
+            e.stopPropagation();
+            doSave(true);
+          });
+          acts.appendChild(btnSaveOnly);
+          acts.appendChild(btnSaveApply);
+          foot.appendChild(count);
+          foot.appendChild(acts);
+
+          wrap.appendChild(nameIn);
+          wrap.appendChild(noteIn);
+          wrap.appendChild(ta);
+          wrap.appendChild(errEl);
+          wrap.appendChild(foot);
+          menu.appendChild(wrap);
+          return;
+        }
+
+        // 子态 A：本地人设列表与作用域调整
+        const newBtn = document.createElement('button');
+        newBtn.type = 'button';
+        newBtn.className = 'ag-flow-sub-action';
+        newBtn.innerHTML = PLUS_ICON_SVG + '<span>' + copy.personaNewBtn + '</span>';
+        newBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          personaForm = { id: '', name: '', note: '', content: '', isNew: true };
+          renderMenuContent(pk);
+          repositionMenu(pk);
+        });
+        const subHead = createSubViewHeader(
+          copy.personaManageTitle,
+          () => {
+            personaPanelOpen = false;
+            personaForm = null;
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          },
+          newBtn
+        );
+        subHead.title = copy.personaLocalHint;
+        menu.appendChild(subHead);
+
+        const panel = document.createElement('div');
+        panel.className = 'ag-flow-persona-panel';
+
+        // 全局人设作用域分段
+        const scopeBar = document.createElement('div');
+        scopeBar.className = 'ag-flow-persona-scope-bar';
+        const scopeLbl = document.createElement('span');
+        scopeLbl.className = 'ag-flow-persona-lbl';
+        scopeLbl.textContent = copy.personaScopeLbl;
+        const scopeSeg = document.createElement('div');
+        scopeSeg.className = 'ag-flow-persona-seg';
+        [
+          ['writing-only', copy.personaScopeWriting],
+          ['always', copy.personaScopeAlways],
+          ['off', copy.personaScopeOff]
+        ].forEach(([val, lbl]) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ag-flow-persona-btn';
+          b.setAttribute('data-persona-scope', val);
+          b.setAttribute('aria-pressed', personaState.scope === val ? 'true' : 'false');
+          b.textContent = lbl;
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (personaState.scope === val) return;
+            personaState.scope = val;
+            scopeSeg.querySelectorAll('.ag-flow-persona-btn').forEach((el) => {
+              el.setAttribute('aria-pressed', el.getAttribute('data-persona-scope') === val ? 'true' : 'false');
+            });
+            void callFlowBinding('__agFlowPersonaAction', { action: 'setScope', scope: val }).then((res) => {
+              syncPersonaSummary(res);
+            });
+          });
+          scopeSeg.appendChild(b);
+        });
+        scopeBar.appendChild(scopeLbl);
+        scopeBar.appendChild(scopeSeg);
+        panel.appendChild(scopeBar);
+
+        const list = document.createElement('div');
+        list.className = 'ag-flow-persona-list';
+
+        if (personaLoading) {
+          const loading = document.createElement('div');
+          loading.className = 'ag-flow-preset-empty';
+          loading.textContent = copy.personaLoading;
+          list.appendChild(loading);
+          panel.appendChild(list);
+          menu.appendChild(panel);
+          return;
+        }
+
+        // 首项：单行极简「模式默认」
+        const noneActive = !personaState.activeId && !personaState.hasPersona;
+        const noneRow = document.createElement('div');
+        noneRow.className = 'ag-flow-persona-card' + (noneActive ? ' is-applied' : '');
+        const noneMain = document.createElement('button');
+        noneMain.type = 'button';
+        noneMain.className = 'ag-flow-persona-card-main';
+        const noneTitle = document.createElement('span');
+        noneTitle.className = 'ag-flow-preset-id';
+        noneTitle.textContent = copy.personaNoneTitle;
+        noneMain.appendChild(noneTitle);
+        if (noneActive) {
+          const chk = document.createElement('span');
+          chk.className = 'ag-flow-item-check-wrap';
+          chk.innerHTML = CHECK_ICON_SVG;
+          noneMain.appendChild(chk);
+        }
+        noneMain.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void callFlowBinding('__agFlowPersonaAction', { action: 'apply', id: '' }).then((res) => {
+            syncPersonaSummary(res);
+            if (!disposed && openPaneKey === pk && personaPanelOpen) {
+              renderMenuContent(pk);
+              repositionMenu(pk);
+            }
+          });
+        });
+        noneRow.appendChild(noneMain);
+        list.appendChild(noneRow);
+
+        const items = Array.isArray(personaState.items) ? personaState.items : [];
+        if (items.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'ag-flow-preset-empty';
+          empty.textContent = copy.personaEmptyHint;
+          list.appendChild(empty);
+        } else {
+          items.forEach((it) => {
+            const isApplied = Boolean(personaState.activeId && personaState.activeId === it.id);
+            const card = document.createElement('div');
+            card.className = 'ag-flow-persona-card' + (isApplied ? ' is-applied' : '');
+
+            const mainBtn = document.createElement('button');
+            mainBtn.type = 'button';
+            mainBtn.className = 'ag-flow-persona-card-main';
+            mainBtn.title =
+              String(it.name || it.id) +
+              (it.note ? ' · ' + it.note : '') +
+              ' · ' +
+              String(it.charCount || 0) +
+              ' / 20,000' +
+              (it.file ? ' (' + it.file + ')' : '');
+
+            const titleEl = document.createElement('span');
+            titleEl.className = 'ag-flow-preset-id';
+            titleEl.textContent = String(it.name || it.id || '');
+            const sizeEl = document.createElement('span');
+            sizeEl.className = 'ag-flow-persona-size';
+            sizeEl.textContent = formatCompactChars(it.charCount);
+            mainBtn.appendChild(titleEl);
+            mainBtn.appendChild(sizeEl);
+            if (isApplied) {
+              const chk = document.createElement('span');
+              chk.className = 'ag-flow-item-check-wrap';
+              chk.innerHTML = CHECK_ICON_SVG;
+              mainBtn.appendChild(chk);
+            }
+            mainBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              void callFlowBinding('__agFlowPersonaAction', { action: 'apply', id: String(it.id || '') }).then((res) => {
+                syncPersonaSummary(res);
+                if (!disposed && openPaneKey === pk && personaPanelOpen) {
+                  renderMenuContent(pk);
+                  repositionMenu(pk);
+                }
+              });
+            });
+
+            const ops = document.createElement('div');
+            ops.className = 'ag-flow-persona-card-ops';
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'ag-flow-icon-op';
+            editBtn.title = copy.presetEditBtn;
+            editBtn.setAttribute('aria-label', copy.presetEditBtn);
+            editBtn.innerHTML = EDIT_ICON_SVG;
+            editBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              void callFlowBinding('__agFlowPersonaAction', { action: 'read', id: String(it.id || '') }).then((res) => {
+                if (!res || !res.ok) return;
+                personaForm = {
+                  id: String(res.id || ''),
+                  name: String(res.name || ''),
+                  note: String(res.note || ''),
+                  content: String(res.content || ''),
+                  isNew: false
+                };
+                if (!disposed && openPaneKey === pk && personaPanelOpen) {
+                  renderMenuContent(pk);
+                  repositionMenu(pk);
+                }
+              });
+            });
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'ag-flow-icon-op is-danger';
+            delBtn.title = copy.personaDeleteBtn;
+            delBtn.setAttribute('aria-label', copy.personaDeleteBtn);
+            delBtn.innerHTML = TRASH_ICON_SVG;
+            let armTimer = null;
+            delBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (delBtn.getAttribute('data-armed') !== '1') {
+                delBtn.setAttribute('data-armed', '1');
+                delBtn.textContent = copy.personaDeleteConfirm;
+                if (armTimer) clearTimeout(armTimer);
+                armTimer = setTimeout(() => {
+                  delBtn.removeAttribute('data-armed');
+                  delBtn.innerHTML = TRASH_ICON_SVG;
+                }, 3000);
+                return;
+              }
+              if (armTimer) clearTimeout(armTimer);
+              void callFlowBinding('__agFlowPersonaAction', { action: 'delete', id: String(it.id || '') }).then((res) => {
+                syncPersonaSummary(res);
+                if (!disposed && openPaneKey === pk && personaPanelOpen) {
+                  renderMenuContent(pk);
+                  repositionMenu(pk);
+                }
+              });
+            });
+
+            ops.appendChild(editBtn);
+            ops.appendChild(delBtn);
+            card.appendChild(mainBtn);
+            card.appendChild(ops);
+            list.appendChild(card);
+          });
+        }
+
+        panel.appendChild(list);
+        menu.appendChild(panel);
       }
 
       function renderMenuContent(pk) {
@@ -590,16 +1796,39 @@
         const st = paneData[pk];
         menu.innerHTML = '';
 
+        // 二级视图互斥切换：人设调整 / 预设库 / 会话指令各自独立展开，避免堆叠顶出视口。
+        if (personaPanelOpen) {
+          renderPersonaSubView(pk, menu, copy);
+          return;
+        }
+        if (presetPickerOpen) {
+          renderPresetSubView(pk, menu, copy, st);
+          return;
+        }
+        if (seatEditorOpen) {
+          renderSeatSubView(pk, menu, copy, st);
+          return;
+        }
+        menu.classList.remove('is-wide');
+
         const head = document.createElement('div');
         head.className = 'ag-flow-menu-head';
         const scopeSpan = document.createElement('span');
         scopeSpan.textContent = st.isDraft ? copy.scopeDraft : copy.scopeSession;
         head.appendChild(scopeSpan);
+        const outcome = classifyOutcomeLevel(st.runtime && st.runtime.lastVerdict);
         if (!proxyInfo.running || (asarInfo.found && !asarInfo.patched)) {
           const warnBadge = document.createElement('span');
           warnBadge.className = 'ag-flow-menu-badge-warn';
           warnBadge.textContent = !proxyInfo.running ? copy.proxyOff : copy.asarUnpatched;
           head.appendChild(warnBadge);
+        } else if (outcome === 'fail' || outcome === 'warn') {
+          const outBadge = document.createElement('span');
+          outBadge.className = outcome === 'fail' ? 'ag-flow-menu-badge-fail' : 'ag-flow-menu-badge-warn';
+          outBadge.textContent = outcome === 'fail' ? copy.warnLastFail : copy.warnLastWarn;
+          const tip = st.runtime && st.runtime.lastDetail ? String(st.runtime.lastDetail) : '';
+          if (tip) outBadge.title = tip;
+          head.appendChild(outBadge);
         }
         menu.appendChild(head);
 
@@ -612,18 +1841,14 @@
 
           const iconCol = document.createElement('span');
           iconCol.className = 'ag-flow-item-icon';
-          iconCol.innerHTML = getModeIconSvg(m.id, 16);
+          iconCol.innerHTML = getModeIconSvg(m.id, 15);
 
           const body = document.createElement('div');
           body.className = 'ag-flow-item-body';
           const t = document.createElement('div');
           t.className = 'ag-flow-item-title';
           t.textContent = m.title;
-          const d = document.createElement('div');
-          d.className = 'ag-flow-item-desc';
-          d.textContent = m.desc;
           body.appendChild(t);
-          body.appendChild(d);
 
           const chk = document.createElement('span');
           chk.className = 'ag-flow-item-check-wrap';
@@ -692,266 +1917,101 @@
         personaRow.appendChild(personaSeg);
         menu.appendChild(personaRow);
 
-        if (seatEditorOpen) {
-          const box = document.createElement('div');
-          box.className = 'ag-flow-seat-box';
-          const ta = document.createElement('textarea');
-          ta.value = st.seatOverride || '';
-          ta.placeholder = copy.seatPlaceholder;
-          const warn = document.createElement('div');
-          warn.className = 'ag-flow-hot-warn';
-          warn.setAttribute('data-level', hotWarnLevel);
-          warn.textContent = hotWarnText;
-          // 字数条：超出 20,000 只标红，绝不动正文。
-          const count = document.createElement('div');
-          count.className = 'ag-flow-seat-count';
-          // 20,000 是槽位预算（与预设库 oversized 标记同一口径），不是存储上限。
-          // 超了只标红提示上下文占用，正文照样原样保存。
-          const syncCount = () => {
-            const over = ta.value.length > 20000;
-            count.textContent = ta.value.length + ' / 20,000' + (over ? ' · ' + copy.presetOver : '');
-            count.classList.toggle('ag-flow-preset-over', over);
-          };
-          syncCount();
-
-          ta.addEventListener('input', () => {
-            syncCount();
-            clearSeatScanDeb();
-            seatScanDeb = setTimeout(() => {
-              seatScanDeb = null;
-              void callFlowBinding('__agFlowScanHotWords', { text: ta.value, modelFamily: '' }).then((r) => {
-                // 请求在途时菜单可能已经关掉，此时旧闭包不该再写状态。
-                if (disposed || !seatEditorOpen) return;
-                const level = String((r && (r.level || (r.safe === false ? 'block' : 'ok'))) || 'ok');
-                hotWarnLevel = level;
-                const hits = r && Array.isArray(r.hits) ? r.hits : [];
-                const names = hits.map((h) => (h && (h.label || h.id)) || '').filter(Boolean);
-                if (names.length === 0 && Array.isArray(r && r.hot) && r.hot.length > 0) {
-                  names.push(...r.hot);
-                }
-                hotWarnText = names.length === 0 ? '' : copy.hotPrefix + names.join(', ');
-                warn.setAttribute('data-level', level === 'ok' && !hotWarnText ? 'ok' : level);
-                warn.textContent = hotWarnText;
-              });
-            }, 220);
-          });
-
-          const actions = document.createElement('div');
-          actions.className = 'ag-flow-seat-actions';
-          const btnClear = document.createElement('button');
-          btnClear.type = 'button';
-          btnClear.className = 'ag-flow-btn-sm';
-          btnClear.textContent = copy.clear;
-          btnClear.addEventListener('click', (e) => {
-            e.stopPropagation();
-            ta.value = '';
-            hotWarnText = '';
-            hotWarnLevel = 'ok';
-            warn.textContent = '';
-            warn.setAttribute('data-level', 'ok');
-            syncCount();
-            st.seatOverride = '';
-            void callFlowBinding('__agFlowSetSessionMode', {
-              cascadeId: st.cid || '__draft__:' + pk,
-              paneKey: pk,
-              mode: st.mode,
-              seatOverride: ''
-            });
-          });
-          const btnSave = document.createElement('button');
-          btnSave.type = 'button';
-          btnSave.className = 'ag-flow-btn-sm is-primary';
-          btnSave.textContent = copy.save;
-          btnSave.addEventListener('click', (e) => {
-            e.stopPropagation();
-            st.seatOverride = ta.value;
-            void callFlowBinding('__agFlowSetSessionMode', {
-              cascadeId: st.cid || '__draft__:' + pk,
-              paneKey: pk,
-              mode: st.mode,
-              seatOverride: ta.value
-            }).then(() => {
-              seatEditorOpen = false;
-              renderMenuContent(pk);
-            });
-          });
-          actions.appendChild(btnClear);
-          actions.appendChild(btnSave);
-          box.appendChild(ta);
-          box.appendChild(warn);
-          box.appendChild(count);
-          box.appendChild(actions);
-          menu.appendChild(box);
-        }
+        const sep2 = document.createElement('div');
+        sep2.className = 'ag-flow-menu-sep';
+        menu.appendChild(sep2);
 
         const footer = document.createElement('div');
         footer.className = 'ag-flow-footer-links';
+
+        const btnPersona = document.createElement('button');
+        btnPersona.type = 'button';
+        btnPersona.className = 'ag-flow-link-btn';
+        btnPersona.setAttribute('data-ag-flow-entry', 'persona');
+        const personaMeta = personaState.activeName
+          ? personaState.activeName
+          : personaState.activeId
+            ? personaState.activeId
+            : personaState.hasPersona
+              ? copy.personaCustomActive
+              : copy.personaModeDefaultTag;
+        btnPersona.innerHTML =
+          PERSONA_ICON_SVG +
+          '<span class="ag-flow-link-text">' +
+          copy.personaEntry +
+          '</span>' +
+          '<span class="ag-flow-link-meta">' +
+          personaMeta +
+          '</span>' +
+          '<span class="ag-flow-link-arrow">' +
+          CHEVRON_RIGHT_SVG +
+          '</span>';
+        btnPersona.addEventListener('click', (e) => {
+          e.stopPropagation();
+          personaPanelOpen = true;
+          personaForm = null;
+          seatEditorOpen = false;
+          presetPickerOpen = false;
+          fetchLocalPersonasForPicker(pk);
+        });
+
         const btnSeat = document.createElement('button');
         btnSeat.type = 'button';
         btnSeat.className = 'ag-flow-link-btn';
+        btnSeat.setAttribute('data-ag-flow-entry', 'seat');
+        const seatMeta = st.seatOverride ? String(st.seatOverride.length) + ' ' + copy.presetChars : '';
         btnSeat.innerHTML =
           NOTE_ICON_SVG +
-          '<span>' +
+          '<span class="ag-flow-link-text">' +
           copy.seatToggle +
-          (st.seatOverride ? ' •' : '') +
+          '</span>' +
+          (seatMeta ? '<span class="ag-flow-link-meta">' + seatMeta + '</span>' : '') +
+          '<span class="ag-flow-link-arrow">' +
+          CHEVRON_RIGHT_SVG +
           '</span>';
         btnSeat.addEventListener('click', (e) => {
           e.stopPropagation();
-          seatEditorOpen = !seatEditorOpen;
-          if (seatEditorOpen) presetPickerOpen = false;
+          seatEditorOpen = true;
+          presetPickerOpen = false;
+          personaPanelOpen = false;
           renderMenuContent(pk);
-          const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
-          if (trg) positionMenu(trg, menu);
+          repositionMenu(pk);
         });
+
         const btnPreset = document.createElement('button');
         btnPreset.type = 'button';
         btnPreset.className = 'ag-flow-link-btn';
-        btnPreset.innerHTML = '<span>' + copy.presetToggle + '</span>';
+        btnPreset.setAttribute('data-ag-flow-entry', 'presets');
+        const presetMeta =
+          presetListCache && Array.isArray(presetListCache.items)
+            ? String(presetListCache.items.length) + ' ' + copy.presetCountUnit
+            : '';
+        btnPreset.innerHTML =
+          PRESET_ICON_SVG +
+          '<span class="ag-flow-link-text">' +
+          copy.presetToggle +
+          '</span>' +
+          (presetMeta ? '<span class="ag-flow-link-meta">' + presetMeta + '</span>' : '') +
+          '<span class="ag-flow-link-arrow">' +
+          CHEVRON_RIGHT_SVG +
+          '</span>';
         btnPreset.addEventListener('click', (e) => {
           e.stopPropagation();
-          presetPickerOpen = !presetPickerOpen;
-          if (presetPickerOpen) seatEditorOpen = false;
-          if (presetPickerOpen && !presetListCache) {
-            void callFlowBinding('__agFlowListPresets', {}).then((res) => {
-              // 失败就别写空缓存：否则拉挂过一次之后，重开面板再也不会重试。
-              if (res && res.ok) {
-                presetListCache = {
-                  items: Array.isArray(res.items) ? res.items : [],
-                  facets: res.facets || { domains: [], kinds: [], stages: [] },
-                  total: Number(res.total || 0)
-                };
-              }
-              renderMenuContent(pk);
-              const trg2 = document.getElementById('ag-flow-mode-trigger-' + pk);
-              if (trg2) positionMenu(trg2, menu);
-            });
+          presetPickerOpen = true;
+          seatEditorOpen = false;
+          personaPanelOpen = false;
+          if (!presetListCache) {
+            fetchPresetsForPicker(pk);
             return;
           }
           renderMenuContent(pk);
-          const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
-          if (trg) positionMenu(trg, menu);
+          repositionMenu(pk);
         });
+
+        footer.appendChild(btnPersona);
         footer.appendChild(btnSeat);
         footer.appendChild(btnPreset);
         menu.appendChild(footer);
-
-        if (presetPickerOpen) {
-          menu.classList.add('is-wide');
-          const panel = document.createElement('div');
-          panel.className = 'ag-flow-preset-panel';
-
-          const filters = document.createElement('div');
-          filters.className = 'ag-flow-preset-filters';
-          const mkSelect = (key, opts, allLbl) => {
-            const sel = document.createElement('select');
-            sel.className = 'ag-flow-preset-filter';
-            sel.setAttribute('data-filter', key);
-            const optAll = document.createElement('option');
-            optAll.value = '';
-            optAll.textContent = allLbl;
-            sel.appendChild(optAll);
-            (opts || []).forEach((v) => {
-              const o = document.createElement('option');
-              o.value = String(v);
-              o.textContent = String(v);
-              sel.appendChild(o);
-            });
-            sel.value = presetFilter[key] || '';
-            sel.addEventListener('change', () => {
-              presetFilter[key] = String(sel.value || '');
-              renderMenuContent(pk);
-              const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
-              if (trg) positionMenu(trg, menu);
-            });
-            return sel;
-          };
-          const facets = (presetListCache && presetListCache.facets) || { domains: [], kinds: [], stages: [] };
-          filters.appendChild(mkSelect('domain', facets.domains, copy.presetAll));
-          filters.appendChild(mkSelect('kind', facets.kinds, copy.presetAll));
-          filters.appendChild(mkSelect('stage', facets.stages, copy.presetAll));
-          const search = document.createElement('input');
-          search.type = 'search';
-          search.className = 'ag-flow-preset-search';
-          search.placeholder = copy.presetSearch;
-          search.value = presetFilter.query || '';
-          search.addEventListener('input', () => {
-            presetFilter.query = String(search.value || '');
-            renderPresetItems();
-          });
-          panel.appendChild(filters);
-          panel.appendChild(search);
-
-          const list = document.createElement('div');
-          list.className = 'ag-flow-preset-list';
-          const renderPresetItems = () => {
-            list.innerHTML = '';
-            const all = (presetListCache && presetListCache.items) || [];
-            const needle = String(presetFilter.query || '').toLowerCase();
-            const shown = all.filter((it) => {
-              if (presetFilter.domain && it.domain !== presetFilter.domain) return false;
-              if (presetFilter.kind && it.kind !== presetFilter.kind) return false;
-              if (presetFilter.stage && it.stage !== presetFilter.stage) return false;
-              if (needle) {
-                const hay = (String(it.id) + ' ' + String(it.group || '') + ' ' + String(it.stage || '')).toLowerCase();
-                if (!hay.includes(needle)) return false;
-              }
-              return true;
-            });
-            if (shown.length === 0) {
-              const empty = document.createElement('div');
-              empty.className = 'ag-flow-preset-empty';
-              empty.textContent = copy.presetEmpty;
-              list.appendChild(empty);
-              return;
-            }
-            shown.forEach((it) => {
-              const row = document.createElement('button');
-              row.type = 'button';
-              row.className = 'ag-flow-preset-item' + (it.oversized ? ' ag-flow-preset-over' : '');
-              const head = document.createElement('span');
-              head.className = 'ag-flow-preset-id';
-              head.textContent = String(it.id || '');
-              const meta = document.createElement('span');
-              meta.className = 'ag-flow-preset-meta';
-              // slotPct 是后端算好的，直接展示；万一缺字段就按同一口径就地补算。
-              const slotPct =
-                it.slotPct !== undefined && it.slotPct !== null
-                  ? Number(it.slotPct)
-                  : Math.round(((Number(it.charCount) || 0) / 20000) * 1000) / 10;
-              meta.textContent =
-                String(it.stage || '-') +
-                ' · ' +
-                String(it.charCount || 0) +
-                ' / 20,000 (' +
-                String(slotPct) +
-                '%)' +
-                (it.oversized ? ' · ' + copy.presetOver : '');
-              row.appendChild(head);
-              row.appendChild(meta);
-              row.addEventListener('click', (e) => {
-                e.stopPropagation();
-                void callFlowBinding('__agFlowReadPreset', { id: String(it.id || '') }).then((res) => {
-                  if (!res || !res.ok) return;
-                  // 正文原样完整写入，绝不截断；超限只靠下面的标红提示。
-                  st.seatOverride = String(res.content || '');
-                  presetPickerOpen = false;
-                  seatEditorOpen = true;
-                  hotWarnText = '';
-                  hotWarnLevel = res.oversized ? 'warn' : 'ok';
-                  renderMenuContent(pk);
-                  const trg = document.getElementById('ag-flow-mode-trigger-' + pk);
-                  if (trg) positionMenu(trg, menu);
-                });
-              });
-              list.appendChild(row);
-            });
-          };
-          panel.appendChild(list);
-          menu.appendChild(panel);
-          renderPresetItems();
-        } else {
-          menu.classList.remove('is-wide');
-        }
       }
 
       function applyFlowStateResponse(pk, res) {
@@ -959,9 +2019,17 @@
         lastSuccessfulSyncAt = Date.now();
         if (res.proxy) proxyInfo = res.proxy;
         if (res.asar) asarInfo = res.asar;
+        if (res.persona && typeof res.persona === 'object') {
+          if (typeof res.persona.scope === 'string') personaState.scope = res.persona.scope;
+          if (typeof res.persona.activeId === 'string') personaState.activeId = res.persona.activeId;
+          if (typeof res.persona.activeName === 'string') personaState.activeName = res.persona.activeName;
+          if (typeof res.persona.hasPersona === 'boolean') personaState.hasPersona = res.persona.hasPersona;
+          if (res.persona.personaFullChars !== undefined) personaState.personaFullChars = Number(res.persona.personaFullChars) || 0;
+        }
         const st = paneData[pk];
         if (res.session) {
           st.mode = res.session.mode || st.mode;
+          if (!res.session.seatOverride) st.activePresetId = '';
           st.seatOverride = res.session.seatOverride || '';
           st.runtime = res.session.runtime || st.runtime;
           // 三态必须原样落位：null 是「跟随全局」，不能被当成 false。
@@ -970,7 +2038,7 @@
         }
         updateTriggerVisual(pk);
         publishFlowStatusCache();
-        if (openPaneKey === pk) renderMenuContent(pk);
+        if (openPaneKey === pk && !seatEditorOpen && !presetPickerOpen && !personaPanelOpen) renderMenuContent(pk);
       }
 
       function syncPaneTrigger(pane) {
@@ -993,12 +2061,14 @@
           btn.id = btnId;
           btn.type = 'button';
           btn.className =
-            'ag-flow-mode-trigger flex cursor-pointer items-center h-7 gap-1 rounded-full pl-1.5 pr-2 text-sm text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors shrink-0 whitespace-nowrap';
+            'ag-flow-mode-trigger flex cursor-pointer items-center h-7 gap-1 rounded-full pl-1.5 pr-1.5 text-sm text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors shrink-0 whitespace-nowrap';
           btn.setAttribute('data-agi18n-ignore', 'true');
           btn.setAttribute('aria-haspopup', 'menu');
           btn.setAttribute('aria-expanded', 'false');
           btn.innerHTML =
-            '<span class="ag-flow-icon-wrap" data-mode=""></span><span class="ag-flow-label"></span><span class="ag-flow-outcome-dot" data-outcome="idle"></span>';
+            '<span class="ag-flow-icon-wrap" data-mode=""></span><span class="ag-flow-label"></span><span class="ag-flow-chevron">' +
+            CHEVRON_DOWN_SVG +
+            '</span>';
           btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -1008,10 +2078,13 @@
             }
             openPaneKey = pk;
             seatEditorOpen = false;
+            presetPickerOpen = false;
+            personaPanelOpen = false;
+            personaForm = null;
             const menu = ensureMenuEl();
             renderMenuContent(pk);
             menu.setAttribute('data-open', '1');
-            positionMenu(btn, menu);
+            repositionMenu(pk);
             updateTriggerVisual(pk);
             void callFlowBinding('__agFlowGetState', {
               cascadeId: st.cid || '__draft__:' + pk,
@@ -1056,7 +2129,17 @@
         closeMenu();
       };
       const onKeyDown = (e) => {
-        if (e.key === 'Escape' && openPaneKey) closeMenu();
+        if (e.key !== 'Escape' || !openPaneKey) return;
+        if (openDropdownKey) {
+          openDropdownKey = '';
+          const menu = document.getElementById('ag-flow-mode-menu');
+          if (menu) {
+            menu.querySelectorAll('.ag-flow-preset-filter[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+            menu.querySelectorAll('.ag-flow-dd-menu[data-open="1"]').forEach((p) => p.setAttribute('data-open', '0'));
+          }
+          return;
+        }
+        closeMenu();
       };
 
       document.addEventListener('click', onDocClick, true);

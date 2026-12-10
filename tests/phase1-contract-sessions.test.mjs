@@ -178,10 +178,17 @@ test('normalizeFlowConfig 从旧字段回填新字段，只有 defaultSeat 时�
   assert.equal(legacy.engineeringSeat, 'OLD_E');
   assert.equal(legacy.personaHead, 'OLD_W');
 
+  // 无损迁移与幂等性：只有 defaultSeat 时绝不串味回填进 coreSeat/engineeringSeat，
+  // 超长旧 engineeringSeat（> 1200 字）也绝不硬截成残骸塞进 coreSeat。
   const onlyDefault = normalizeFlowConfig({ defaultSeat: 'DEF' });
-  assert.equal(onlyDefault.coreSeat, 'DEF');
-  assert.equal(onlyDefault.engineeringSeat, 'DEF');
+  assert.equal(onlyDefault.defaultSeat, 'DEF');
+  assert.equal(onlyDefault.coreSeat, '');
+  assert.equal(onlyDefault.engineeringSeat, '');
   assert.equal(onlyDefault.personaFull, '');
+
+  const hugeLegacy = normalizeFlowConfig({ engineeringSeat: '<policy>' + 'a'.repeat(5000) + '</policy>' });
+  assert.equal(hugeLegacy.coreSeat, '');
+  assert.equal(hugeLegacy.engineeringSeat.length, 5017);
 });
 
 test('normalizeFlowConfig 认显式空串优先于旧字段，不被别名覆盖', () => {
@@ -210,9 +217,14 @@ test('sanitizeFlowPatch 在只写一边时把另一边拉齐，避免同一份�
   assert.equal(c.flow.coreSeat, 'CS');
   assert.equal(c.flow.engineeringSeat, 'CS');
 
+  // 超长旧 engineeringSeat 不应截断回填到 coreSeat；之后保存短 coreSeat 也不得砍掉原有超长 engineeringSeat。
   const d = { flow: {} };
   sanitizeFlowPatch(d, { flow: { engineeringSeat: 'e'.repeat(MAX_CORE_SEAT_CHARS + 300) } });
-  assert.equal(d.flow.coreSeat.length, MAX_CORE_SEAT_CHARS);
+  assert.equal(d.flow.coreSeat, '');
+  assert.equal(d.flow.engineeringSeat.length, MAX_CORE_SEAT_CHARS + 300);
+
+  sanitizeFlowPatch(d, { flow: { coreSeat: 'SHORT_CORE' } });
+  assert.equal(d.flow.coreSeat, 'SHORT_CORE');
   assert.equal(d.flow.engineeringSeat.length, MAX_CORE_SEAT_CHARS + 300);
 });
 

@@ -440,18 +440,23 @@ export function buildMetricsTooltipHtml({
         )}</span></div>`
       : '';
 
-  const orchModelsHtml =
+  // 多模型会话才会渲染左下角这块；它自带蓝色「当前」徽章，右列顶行就无需再重复一遍模型名。
+  const hasOrchBlock = Boolean(
     multiModels?.hasOrchestrator && Array.isArray(multiModels.models) && multiModels.models.length > 1
-      ? `<div class="ag-tt-orch-blk">
+  );
+  const orchModelsHtml = hasOrchBlock
+    ? `<div class="ag-tt-orch-blk">
           <div class="ag-tt-sub-hdr">Orchestrator 上下文</div>
           ${multiModels.models
             .map((m) => {
               const roleTxt = m.role === 'execution' ? '执行' : m.role === 'planner' ? '规划' : '';
               const pct = Math.min(100, Math.max(0, m.usedPercent || 0));
               const fillClr = pct >= 95 ? '#DC2626' : pct >= 80 ? '#D97706' : m.isCurrent ? '#2563EB' : '#60A5FA';
+              // 这里再洗一遍是幂等的，同时兜住任何直接传进来、还没洗过的 shortName。
+              const cleanShort = shortModelDisplaySafe(m.shortName || m.fullName || '');
               return `<div class="ag-tt-orch-item" title="${escapeHtml(m.fullName)}">
                 <div class="ag-tt-orch-top">
-                  <span class="ag-tt-orch-name">${roleTxt ? `<span class="ag-tt-role-pill">${roleTxt}</span>` : ''}${escapeHtml(m.shortName)}${m.isCurrent ? '<span class="ag-tt-active-pill">当前</span>' : ''}</span>
+                  <span class="ag-tt-orch-name">${roleTxt ? `<span class="ag-tt-role-pill">${roleTxt}</span>` : ''}<span class="ag-tt-orch-label">${escapeHtml(cleanShort || m.shortName || '')}</span>${m.isCurrent ? '<span class="ag-tt-active-pill">当前</span>' : ''}</span>
                   <span class="ag-tt-orch-pct">${m.usedPercent != null ? `${m.usedPercent.toFixed(1)}%` : ''}</span>
                 </div>
                 <div class="ag-tt-orch-bar"><span style="width:${pct}%;background:${fillClr}"></span></div>
@@ -459,7 +464,8 @@ export function buildMetricsTooltipHtml({
             })
             .join('')}
         </div>`
-      : '';
+    : '';
+  const cleanModelName = last.modelName ? shortModelDisplaySafe(last.modelName) : '';
 
   const sessTotalAll = totalPrompt + totalOut;
   const avgTpsShow = sessAvgTps > 0 ? sessAvgTps.toFixed(1) : mainTpsVal.toFixed(1);
@@ -511,7 +517,11 @@ export function buildMetricsTooltipHtml({
       <div class="ag-tt-col ag-tt-col-stats">
         <div class="ag-tt-col-top">
           <span class="ag-tt-col-title">运行指标</span>
-          <span class="ag-tt-col-sub">${escapeHtml(last.modelName ? shortModelDisplaySafe(last.modelName) : '')}</span>
+          ${
+            !hasOrchBlock && cleanModelName
+              ? `<span class="ag-tt-col-sub" title="${escapeHtml(last.modelName || '')}">${escapeHtml(cleanModelName)}</span>`
+              : ''
+          }
         </div>
         <div class="ag-tt-kpi-pair">
           <div class="ag-tt-kpi-item">
@@ -543,6 +553,7 @@ export function buildMetricsTooltipHtml({
           <div class="ag-tt-mini-leg"><span>思考 ${fmtTok(turnThink)}</span><span>响应 ${fmtTok(turnResp)}</span></div>
         </div>` : ''}
         <div class="ag-tt-stats-rows">
+          <div class="ag-tt-sub-hdr">会话累计（全模型合计）</div>
           <div class="ag-tt-stat-row"><span>轮次 / 步数</span><b>${userStepsCount} / ${totalStepsCount || validCount}</b></div>
           <div class="ag-tt-stat-row"><span>累计 Token</span><b>${fmtTok(sessTotalAll)}</b></div>
           <div class="ag-tt-stat-row"><span>API 参考费用</span><b>$${Number(estCostUsd || 0).toFixed(2)}</b></div>
@@ -565,8 +576,101 @@ export function buildMetricsTooltipHtml({
   </div>`;
 }
 
-function shortModelDisplaySafe(name) {
-  return String(name || '').replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+/**
+ * 已发布模型清单里出现过的品牌词，只用来修正大小写，不参与任何模型判定。
+ * 清单来自本仓 `magpie-catalog-cache` / `MODEL_PRICING_TABLE` / 宿主 `gemini-4-*` 实测样本：
+ * Gemini、DeepSeek、Claude、GPT、GLM、Sonnet、Opus、Haiku、Flash、Pro、Neon、Hydrogen、Carbon、Argon、
+ * Sol、Astra、Terra、Luna、Turbo、OSS、Command Code、ZCode、ChatGPT。
+ * 未列出的词走首字母大写，因此以后新增模型不需要改代码。
+ */
+const BRAND_TOKENS = {
+  gemini: 'Gemini',
+  deepseek: 'DeepSeek',
+  claude: 'Claude',
+  gpt: 'GPT',
+  glm: 'GLM',
+  oss: 'OSS',
+  sonnet: 'Sonnet',
+  opus: 'Opus',
+  haiku: 'Haiku',
+  flash: 'Flash',
+  pro: 'Pro',
+  neon: 'Neon',
+  hydrogen: 'Hydrogen',
+  carbon: 'Carbon',
+  argon: 'Argon',
+  sol: 'Sol',
+  astra: 'Astra',
+  terra: 'Terra',
+  luna: 'Luna',
+  turbo: 'Turbo',
+  ultra: 'Ultra',
+  mini: 'Mini',
+  nano: 'Nano',
+  api: 'API',
+  sdk: 'SDK',
+  ag: 'ag'
+};
+
+/**
+ * 通用正则清洗运行模型展示名（不依赖任何硬编码模型清单）：
+ *   `Gemini 4 Neon (High)`                              → `Gemini 4 Neon`
+ *   `gemini-4-neon-high`                                → `Gemini 4 Neon`
+ *   `Orchestrator (Neon)`                               → `Orchestrator Neon`
+ *   `DeepSeek V4.1 Flash (latest) · Command Code Plan`  → `DeepSeek V4.1 Flash`
+ *   `commandcode-plan/deepseek/deepseek-v4.1-flash:max` → `DeepSeek V4.1 Flash`
+ *   `codex/gpt-6.2-sol:medium`                          → `GPT-6.2-Sol`
+ * 完整原文仍挂在元素的 title 上，悬停能查到渠道与思考档位。
+ */
+export function shortModelDisplaySafe(name) {
+  let s = String(name || '').trim();
+  if (!s) return '';
+
+  // 内部槽位 ID 是路由用的不透明标识（`ag-mp-<hash>-max`），去掉尾缀会让两个档位看起来是同一个模型。
+  if (/^ag-(?:mp|ext|flow|internal)[-:]/i.test(s)) return s;
+
+  // `Orchestrator (Neon)` 的真名藏在括号里，先解包，否则清洗完只剩一个空泛的 Orchestrator。
+  const orch = s.match(/^Orchestrator\s*\(\s*([^)]+?)\s*\)$/i);
+  if (orch) s = `Orchestrator ${orch[1]}`;
+
+  // 1) 渠道尾缀（· / • / | 之后的一律是分发渠道，不是模型名）
+  s = s.replace(/\s*[·•|]\s*[\s\S]*$/, '');
+  // 2) 括号注释：(latest)、(High)、(Max)、(Extra High)
+  s = s.replace(/\s*\([^)]*\)\s*/g, ' ');
+  // 3) 网关路径只留最后一段：provider/org/model
+  if (s.includes('/')) s = s.slice(s.lastIndexOf('/') + 1);
+  // 4) 冒号档位：:max / :xhigh / :thinking
+  s = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|latest|thinking)\s*$/i, '');
+  s = s.replace(/\s+/g, ' ').trim();
+
+  // 5) 日期戳与短横档位尾缀，允许二者叠加（claude-opus-4-6-20260115-high）
+  for (let guard = 0; guard < 4; guard++) {
+    const before = s;
+    s = s.replace(/[-_](?:20\d{6}|20\d{2}[-_]\d{2}[-_]\d{2})\s*$/i, '');
+    s = s.replace(/[-_](?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|trial|latest|thinking|n)\s*$/i, '');
+    if (s === before) break;
+  }
+  s = s.trim();
+
+  // 6) 剩余纯 slug 转可读：只处理「无空格 + 含连字符 + 非内部槽位」的形态。
+  if (s && !s.includes(' ') && s.includes('-') && !/^ag-(?:mp|ext|flow|internal)/i.test(s)) {
+    // 版本号里的连字符是小数点：claude-sonnet-5-5 → claude-sonnet-5.5
+    s = s.replace(/([a-z])[-_](\d+)[-_](\d+)(?=$|[-_])/gi, '$1-$2.$3');
+    const dashBrand = /^(?:gpt|glm)[-_]/i.test(s);
+    const parts = s.split(/[-_]+/).filter(Boolean);
+    s = parts
+      .map((tok) => {
+        const brand = BRAND_TOKENS[tok.toLowerCase()];
+        if (brand) return brand;
+        if (/^v\d+(?:\.\d+)?$/i.test(tok)) return 'V' + tok.slice(1);
+        if (/^\d+(?:\.\d+)?b$/i.test(tok)) return tok.toUpperCase();
+        if (/^\d/.test(tok)) return tok;
+        return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
+      })
+      .join(dashBrand ? '-' : ' ');
+  }
+
+  return s.replace(/\s+/g, ' ').trim();
 }
 
 export function formatTurnModelName(gens) {

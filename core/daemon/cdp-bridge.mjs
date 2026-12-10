@@ -1027,6 +1027,7 @@ export function createCdpManager({
             await send('Runtime.addBinding', { name: '__agFlowScanHotWords' });
             await send('Runtime.addBinding', { name: '__agFlowListPresets' });
             await send('Runtime.addBinding', { name: '__agFlowReadPreset' });
+            await send('Runtime.addBinding', { name: '__agFlowPersonaAction' });
             await send('Runtime.addBinding', { name: '__agFlowDoctor' });
             await send('Runtime.addBinding', { name: '__agGetQuotaStatus' });
             await send('Runtime.addBinding', { name: '__agRefreshConversationTitle' });
@@ -1442,6 +1443,30 @@ export function createCdpManager({
                   : { ok: false, error: 'flow module unavailable' };
               } catch (err) {
                 out = { ok: false, error: err?.message || String(err || 'read preset failed') };
+              }
+              if (ws.readyState === WebSocket.OPEN) {
+                const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                void send('Runtime.evaluate', {
+                  expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                  returnByValue: false
+                }).catch(() => {});
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowPersonaAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              let out;
+              try {
+                out = flowController && typeof flowController.handlePersonaAction === 'function'
+                  ? flowController.handlePersonaAction(req)
+                  : { ok: false, error: 'flow module unavailable' };
+              } catch (err) {
+                out = { ok: false, error: err?.message || String(err || 'persona action failed') };
               }
               if (ws.readyState === WebSocket.OPEN) {
                 const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
@@ -1940,7 +1965,7 @@ export function createCdpManager({
                   if (flowController && typeof flowController.syncState === 'function') {
                     await flowController.syncState();
                   }
-                  // 全局上下文档位被改动后，daemon 内存里的旧会话覆写必须同步清空，
+                  // 全局上下文档位被改动后，daemon 内存与渲染进程 localStorage 里的旧会话覆写必须同步清空，
                   // 否则设置页选了 500K，某个会话还咬着 256K 不放，遥测和实跑会各说各话。
                   if (
                     Object.prototype.hasOwnProperty.call(patch || {}, 'contextLimit') &&
@@ -1949,6 +1974,15 @@ export function createCdpManager({
                     try {
                       await onContextLimitAction({ action: 'sync-sessions', sessions: {} });
                     } catch {}
+                    if (ws.readyState === WebSocket.OPEN) {
+                      try {
+                        await send('Runtime.evaluate', {
+                          expression:
+                            'if (window.__ag_ctx_limit && typeof window.__ag_ctx_limit.clearAllSessionLimits === "function") { window.__ag_ctx_limit.clearAllSessionLimits({ silent: true }); }',
+                          returnByValue: false
+                        });
+                      } catch {}
+                    }
                   }
                   if (!activeConfig.enabled) {
                     targetThemeModes.clear();

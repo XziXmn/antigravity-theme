@@ -90,6 +90,7 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   coreSeat: '',
   personaFull: '',
   personaHead: '',
+  activeLocalPersona: '',
   redteamSeat: '',
   personaScope: 'writing-only',
   seatChannel: 'auto',
@@ -97,7 +98,7 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   injectStrategy: 'turn',
   injectIntervalTurns: 4,
   maxInjectionsPerTurn: 2,
-  maxRetriesPerStep: 2,
+  maxRetriesPerStep: 3,
   /**
    * 三个「净化」开关，默认全关。
    *
@@ -206,10 +207,30 @@ function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
-/** 人设头部摘要：给轻量模型与子代理用，最多 400 字符。 */
+/**
+ * 人设头部摘要：给轻量模型用，最多 400 字符。
+ * 截断时避开未闭合的代码块围栏，并优先落在换行或句末，避免吐出残缺围栏。
+ */
 export function derivePersonaHead(personaFull) {
   const s = String(personaFull ?? '').trim();
-  return s.length <= MAX_PERSONA_HEAD_CHARS ? s : s.slice(0, MAX_PERSONA_HEAD_CHARS);
+  if (s.length <= MAX_PERSONA_HEAD_CHARS) return s;
+  let cut = s.slice(0, MAX_PERSONA_HEAD_CHARS);
+  // 奇数个代码围栏说明截断点落在代码块内部，回退到最后一个围栏开始之前。
+  const fences = cut.match(/(?:^|\n)[ \t]*(?:`{3,}|~{3,})/g);
+  if (fences && fences.length % 2 === 1) {
+    const lastFenceIdx = Math.max(cut.lastIndexOf('\n```'), cut.lastIndexOf('\n~~~'), cut.startsWith('```') || cut.startsWith('~~~') ? 0 : -1);
+    if (lastFenceIdx > 0) cut = cut.slice(0, lastFenceIdx);
+  }
+  const nl = cut.lastIndexOf('\n');
+  if (nl >= Math.floor(MAX_PERSONA_HEAD_CHARS * 0.6)) {
+    cut = cut.slice(0, nl);
+  } else {
+    const punct = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'), cut.lastIndexOf('. '));
+    if (punct >= Math.floor(MAX_PERSONA_HEAD_CHARS * 0.6)) {
+      cut = cut.slice(0, punct + 1);
+    }
+  }
+  return cut.trim();
 }
 
 export function normalizeFlowConfig(raw) {
@@ -272,12 +293,11 @@ export function normalizeFlowConfig(raw) {
         : '';
   const writingSeat = rawWritingSeat !== undefined ? rawWritingSeat : personaFull;
 
+  // 无损迁移：只有旧 engineeringSeat 本身不超过 1200 字上限时才回填 coreSeat；
+  // 老配置里 17k 的完整提示词绝不拦腰截成 1200 字残骸，也绝不把 defaultSeat 隐式回填进 coreSeat。
+  const trimmedOldEng = typeof rawEngineeringSeat === 'string' ? rawEngineeringSeat.trim() : '';
   const coreSeatFromOld =
-    typeof rawEngineeringSeat === 'string' && rawEngineeringSeat.trim()
-      ? clip(rawEngineeringSeat, MAX_CORE_SEAT_CHARS)
-      : defaultSeat
-        ? clip(defaultSeat, MAX_CORE_SEAT_CHARS)
-        : '';
+    trimmedOldEng && trimmedOldEng.length <= MAX_CORE_SEAT_CHARS ? trimmedOldEng : '';
   const coreSeat = explicitCoreSeat !== undefined ? explicitCoreSeat : coreSeatFromOld;
   const engineeringSeat =
     rawEngineeringSeat !== undefined ? rawEngineeringSeat : coreSeat;
@@ -315,6 +335,10 @@ export function normalizeFlowConfig(raw) {
     coreSeat,
     personaFull,
     personaHead,
+    activeLocalPersona:
+      typeof src.activeLocalPersona === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(src.activeLocalPersona.trim())
+        ? src.activeLocalPersona.trim()
+        : '',
     redteamSeat,
     personaScope,
     seatChannel,
@@ -323,9 +347,9 @@ export function normalizeFlowConfig(raw) {
     injectIntervalTurns,
     maxInjectionsPerTurn,
     maxRetriesPerStep,
-    cloakFingerprints: Boolean(src.cloakFingerprints),
-    stripHostSafetyBlock: Boolean(src.stripHostSafetyBlock),
-    stripRuntimeGuardian: Boolean(src.stripRuntimeGuardian),
+    cloakFingerprints: src.cloakFingerprints === true,
+    stripHostSafetyBlock: src.stripHostSafetyBlock === true,
+    stripRuntimeGuardian: src.stripRuntimeGuardian === true,
     writingSeat,
     engineeringSeat,
     fullSeat: rawFullSeat !== undefined ? rawFullSeat : '',
@@ -393,6 +417,10 @@ export function sanitizeFlowPatch(base, patch) {
   if (patchHasCoreSeat) merged.coreSeat = clip(p.coreSeat, MAX_CORE_SEAT_CHARS);
   if (patchHasPersonaFull) merged.personaFull = clip(p.personaFull, MAX_PERSONA_FULL_CHARS);
   if (typeof p.personaHead === 'string') merged.personaHead = clip(p.personaHead, MAX_PERSONA_HEAD_CHARS);
+  if (typeof p.activeLocalPersona === 'string') {
+    const cleanId = p.activeLocalPersona.trim();
+    merged.activeLocalPersona = !cleanId || /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(cleanId) ? cleanId : cur.activeLocalPersona || '';
+  }
   if (typeof p.redteamSeat === 'string') merged.redteamSeat = clip(p.redteamSeat, MAX_PERSONA_FULL_CHARS);
   if (VALID_PERSONA_SCOPES.includes(p.personaScope)) merged.personaScope = p.personaScope;
   if (VALID_SEAT_CHANNELS.includes(p.seatChannel)) merged.seatChannel = p.seatChannel;
@@ -424,12 +452,23 @@ export function sanitizeFlowPatch(base, patch) {
   if (patchHasEngineeringSeat) merged.engineeringSeat = p.engineeringSeat.slice(0, 20000);
   if (typeof p.fullSeat === 'string') merged.fullSeat = p.fullSeat.slice(0, 20000);
 
-  // 只管一边时把另一边拉齐，避免同一份 seat 文本在两处逐渐跑偏。
+  // 只管一边时按无损原则拉齐：绝不用 1200 字的 coreSeat 砍掉原本更长的旧 engineeringSeat。
   if (patchHasPersonaFull && !patchHasWritingSeat) merged.writingSeat = merged.personaFull;
   if (patchHasWritingSeat && !patchHasPersonaFull) merged.personaFull = merged.writingSeat;
-  if (patchHasCoreSeat && !patchHasEngineeringSeat) merged.engineeringSeat = merged.coreSeat;
+  if ((patchHasPersonaFull || patchHasWritingSeat) && !String(merged.personaFull || '').trim() && p.activeLocalPersona === undefined) {
+    merged.activeLocalPersona = '';
+  }
+  if (patchHasCoreSeat && !patchHasEngineeringSeat) {
+    const curEngLen = String(cur.engineeringSeat || '').trim().length;
+    if (curEngLen === 0 || curEngLen <= MAX_CORE_SEAT_CHARS) {
+      merged.engineeringSeat = merged.coreSeat;
+    }
+  }
   if (patchHasEngineeringSeat && !patchHasCoreSeat) {
-    merged.coreSeat = clip(merged.engineeringSeat, MAX_CORE_SEAT_CHARS);
+    const trimmedEng = merged.engineeringSeat.trim();
+    if (trimmedEng.length <= MAX_CORE_SEAT_CHARS) {
+      merged.coreSeat = trimmedEng;
+    }
   }
 
   if (typeof p.cloakFingerprints === 'boolean') merged.cloakFingerprints = p.cloakFingerprints;
@@ -438,9 +477,8 @@ export function sanitizeFlowPatch(base, patch) {
 
   if (typeof p.autoPatchAsar === 'boolean') merged.autoPatchAsar = p.autoPatchAsar;
 
-  // personaHead 是 personaFull 的派生摘要。补丁只换正文却带着旧摘要进来时，
-  // 归一化会把旧摘要当成“用户显式指定”原样保留，结果头和正文对不上。
-  // 只有确认旧摘要本身是派生出来的，才把它丢掉让 normalizeFlowConfig 重新派生。
+  // personaHead 是 personaFull 的派生摘要：旧摘要若是派生出来的，改正文时必须同步重算；
+  // 只有用户通过接口显式手写过自定义 personaHead（非派生值）才予以保留。
   const patchHasPersonaHead = typeof p.personaHead === 'string';
   const patchTouchesPersonaFull = patchHasPersonaFull || patchHasWritingSeat;
   const curHeadWasDerived = !cur.personaHead || cur.personaHead === derivePersonaHead(cur.personaFull);

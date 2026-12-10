@@ -217,7 +217,7 @@ export function syncSystemPromptAndHooks(
   const hasModeSeat = Boolean(
     flow &&
       typeof flow === 'object' &&
-      ['defaultSeat', 'writingSeat', 'engineeringSeat', 'fullSeat'].some(
+      ['defaultSeat', 'writingSeat', 'engineeringSeat', 'fullSeat', 'coreSeat', 'personaFull', 'redteamSeat'].some(
         (k) => typeof flow[k] === 'string' && flow[k].trim().length > 0
       )
   );

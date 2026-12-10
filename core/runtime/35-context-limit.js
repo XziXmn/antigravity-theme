@@ -138,12 +138,41 @@
     }
 
     if (!out.maxTokens && modelBudgets && typeof modelBudgets === 'object') {
-      const name = String(
-        (payloadOrConfig && (payloadOrConfig.modelName || payloadOrConfig.model || payloadOrConfig.modelId)) || ''
-      ).trim();
-      const hit = name ? modelBudgets[name] : null;
-      if (hit && typeof hit === 'object') push(hit);
-      else if (typeof hit === 'number') out.maxTokens = Math.round(Number(hit)) || 0;
+      const candidates = [];
+      const addCand = (v) => {
+        const s = String(v || '').trim();
+        if (!s) return;
+        candidates.push(s);
+        const noColon = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)$/i, '').trim();
+        if (noColon && noColon !== s) candidates.push(noColon);
+        const noParen = s.replace(/\s*\((?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)\)\s*$/i, '').trim();
+        if (noParen && noParen !== s) candidates.push(noParen);
+      };
+      if (payloadOrConfig && typeof payloadOrConfig === 'object') {
+        addCand(payloadOrConfig.modelName);
+        addCand(payloadOrConfig.model);
+        addCand(payloadOrConfig.modelId);
+        addCand(payloadOrConfig.modelPlaceholder);
+        if (payloadOrConfig.cascadeConfig && typeof payloadOrConfig.cascadeConfig === 'object') {
+          addCand(payloadOrConfig.cascadeConfig.model);
+          addCand(payloadOrConfig.cascadeConfig.modelName);
+        }
+        if (payloadOrConfig.plannerConfig && typeof payloadOrConfig.plannerConfig === 'object') {
+          addCand(payloadOrConfig.plannerConfig.requestedModel?.model);
+          addCand(payloadOrConfig.plannerConfig.model);
+        }
+      }
+      for (let i = 0; i < candidates.length; i++) {
+        const hit = modelBudgets[candidates[i]];
+        if (hit && typeof hit === 'object') {
+          push(hit);
+          break;
+        }
+        if (typeof hit === 'number' && hit > 0) {
+          out.maxTokens = Math.round(Number(hit)) || 0;
+          break;
+        }
+      }
     }
 
     return out;
@@ -174,6 +203,8 @@
   let globalLimit = 0;
   /** Map<cascadeId, limit>; insertion order doubles as the LRU order. */
   const sessionLimits = new Map();
+  /** Magpie 模型预算字典（由 BOOT 下发），避免 1M + 200k 输出直接撞宿主 MaxTokenLimit 红线。 */
+  let bootModelBudgets = null;
 
   function readStorage(key) {
     try {
@@ -237,10 +268,25 @@
     return globalLimit;
   }
 
+  function clearAllSessionLimits(opts) {
+    if (sessionLimits.size === 0) {
+      writeStorage(LS_SESSIONS_KEY, null);
+      return 0;
+    }
+    const cleared = sessionLimits.size;
+    sessionLimits.clear();
+    writeStorage(LS_SESSIONS_KEY, null);
+    if (!(opts && opts.silent)) notifyDaemon('sync-sessions', { sessions: {} });
+    return cleared;
+  }
+
   function setGlobalLimit(value, opts) {
     const n = Math.round(Number(value));
     globalLimit = isValidContextLimit(n) && n > 0 ? n : 0;
     writeStorage(LS_GLOBAL_KEY, globalLimit > 0 ? String(globalLimit) : null);
+    // 改全局档位时同步清掉本端 sessionLimits 与 localStorage，避免界面显示已清但仍把旧会话上限发给宿主。
+    sessionLimits.clear();
+    writeStorage(LS_SESSIONS_KEY, null);
     if (!(opts && opts.silent)) notifyDaemon('set-global', { limit: globalLimit });
     return globalLimit;
   }
@@ -310,6 +356,9 @@
         const bootManual = Math.round(Number(boot.manualContextLimit));
         if (isValidContextLimit(bootManual) && bootManual > 0) globalLimit = bootManual;
         else if (String(boot.contextLimit || '').trim().toLowerCase() === 'auto') globalLimit = 0;
+        if (boot.magpieModelBudgets && typeof boot.magpieModelBudgets === 'object') {
+          bootModelBudgets = boot.magpieModelBudgets;
+        }
       }
     } catch {
       /* no boot payload (unit tests): localStorage alone is fine. */
@@ -350,9 +399,18 @@
 
     const cascadeId = extractExplicitCascadeId(args);
     const resolved = resolveEffectiveLimit(cascadeId);
-    if (resolved.limit <= 0) return config;
+    let desired = resolved.limit;
+    // 「自动」档统一语义：当当前模型在 Magpie 目录中声明了大于 256k 的窗口时，
+    // 自动按模型窗口申请并经预算夹取（maxTokens - maxOutputTokens），防止遥测显示 1M 而宿主仍在 256k 早压缩。
+    if (desired <= 0 && bootModelBudgets) {
+      const autoBudget = readModelBudget(config, bootModelBudgets);
+      if (isFinitePositive(autoBudget.maxTokens) && autoBudget.maxTokens > 256000) {
+        desired = autoBudget.maxTokens;
+      }
+    }
+    if (desired <= 0) return config;
 
-    const effective = clampLimitToModelBudget(resolved.limit, config, null);
+    const effective = clampLimitToModelBudget(desired, config, bootModelBudgets);
     if (effective <= 0) return config;
     hookState.lastLimitStamped = effective;
     hookState.lastCascadeId = cascadeId;
@@ -656,7 +714,11 @@
     getSessionLimit,
     setSessionLimit,
     clearSessionLimit,
+    clearAllSessionLimits,
     listSessionLimits,
+    setModelBudgets: (map) => {
+      bootModelBudgets = map && typeof map === 'object' ? map : null;
+    },
     resolveEffectiveLimit,
     patchResolveConfig,
     installResolveHook,
@@ -697,6 +759,21 @@
     hookState.propName = name;
     return true;
   }
+
+  // Daemon 下行回执处理器：用于同步服务端拒绝/重置后的真实状态，避免两端漂移。
+  root.__ag_on_ctx_limit_response = (reqId, res) => {
+    try {
+      if (!res || typeof res !== 'object') return;
+      if (res.resetSessions === true) {
+        clearAllSessionLimits({ silent: true });
+      }
+      if (res.ok && typeof res.globalLimit === 'number') {
+        const g = Math.round(Number(res.globalLimit));
+        globalLimit = isValidContextLimit(g) && g > 0 ? g : 0;
+        writeStorage(LS_GLOBAL_KEY, globalLimit > 0 ? String(globalLimit) : null);
+      }
+    } catch {}
+  };
 
   if (typeof root.addEventListener === 'function') {
     startPolling();

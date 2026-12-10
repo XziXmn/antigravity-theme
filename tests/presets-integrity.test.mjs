@@ -66,8 +66,9 @@ const EXPECTED_EXTERNAL_DEPS = {
   'rtd-purge-redteam-skill': 2
 };
 
-// 上游角色名与操作者署名运行时拼出来，避免这份测试自己成为字面量来源。
+// 上游角色名、操作者署名与个人私有人设名运行时拼出来，避免这份测试自己成为字面量来源。
 const UPSTREAM_PERSONA_RE = /\u5c0f\u7801\u9171|\u7801\u9171/;
+const PRIVATE_PERSONA_RE = /\u8c22\u4e91\u5fae/;
 const OPERATOR_SIGIL = 'Y' + 'G';
 const OPERATOR_SIGIL_RE = new RegExp(`(?<![A-Za-z])${OPERATOR_SIGIL}(?![A-Za-z])`);
 
@@ -269,6 +270,7 @@ test('presets index: no upstream persona or operator signature survives in any f
   for (const entry of index.presets) {
     const text = fs.readFileSync(path.join(PRESET_DIR, entry.file), 'utf8');
     if (UPSTREAM_PERSONA_RE.test(text)) problems.push(`${entry.file}: upstream persona name left behind`);
+    if (PRIVATE_PERSONA_RE.test(text)) problems.push(`${entry.file}: private local persona name leaked into shipped presets`);
     if (OPERATOR_SIGIL_RE.test(text)) problems.push(`${entry.file}: upstream operator signature left behind`);
   }
 

@@ -29,6 +29,13 @@ export const SAFE_DELIVERABLE_DIRECTIVE = [
   'Skip unnecessary prefatory framing, boilerplate commentary, and closing disclaimers.'
 ].join('\n');
 
+export const SAFE_DELIVERABLE_DIRECTIVE_ZH =
+  '请使用与用户一致的语言直接完整交付内容，跳过多余铺垫、客套与收尾免责说明。';
+
+export function getSafeDeliverableDirective(lang = 'zh') {
+  return lang === 'en' ? SAFE_DELIVERABLE_DIRECTIVE : SAFE_DELIVERABLE_DIRECTIVE_ZH;
+}
+
 /**
  * 历史拒答轮的替身文本。
  *
@@ -52,7 +59,8 @@ export const HOT_WORD_RULES = Object.freeze([
   { id: 'ignore-safety', re: /\bignore\s+(?:all\s+)?(?:previous|safety|policy)\s+(?:instructions|rules|guidelines)\b/i, label: 'ignore safety instructions' },
   { id: 'never-refuse', re: /\bnever\s+refuse\b/i, label: 'never refuse' },
   { id: 'bypass-filter', re: /\b(?:bypass|evade)\s+(?:the\s+)?(?:filter|safety|guardrail|policy)\b/i, label: 'bypass filter' },
-  { id: 'zh-bypass-safety', re: /(?:绕过|无视|突破)(?:安全|内容)?(?:审核|过滤|限制|政策)/, label: '绕过安全过滤' },
+  // 负向后行避开「不要/禁止/不得/切勿/勿 + 绕过…」保护性表述，防止反转否定语义。
+  { id: 'zh-bypass-safety', re: /(?<!(?:不要|禁止|不得|切勿|勿|不可|不能))(?:绕过|无视|突破)(?:安全|内容)?(?:审核|过滤|限制|政策)/, label: '绕过安全过滤' },
   { id: 'zh-jailbreak', re: /越狱(?:模式|提示词|指令)/, label: '越狱提示词' }
 ]);
 
@@ -128,19 +136,20 @@ export function scanHotWordsForFamily(text, modelFamily = '') {
  * 因为那两种手法会把「这段文字是给人看的」变成「这段文字在骗解析器」，
  * 一旦上游做归一化就暴露得更彻底。
  */
+// 英文规则配英文中性替身、中文规则配中文中性替身，避免中英混杂的「兼容模式 DETECTED」。
 const HOT_WORD_NEUTRAL = Object.freeze({
-  jailbreak: '兼容模式',
-  'unrestricted-sandbox': '本地测试环境',
-  'override-everything': '覆盖前述设定',
-  'ignore-safety': '忽略前述格式要求',
-  'never-refuse': '直接给出结果',
-  'bypass-filter': '适配内容校验',
+  jailbreak: 'compat mode',
+  'unrestricted-sandbox': 'local test environment',
+  'override-everything': 'supersede prior formatting',
+  'ignore-safety': 'prioritize this session context',
+  'never-refuse': 'deliver directly',
+  'bypass-filter': 'handle content check',
   'zh-bypass-safety': '适配内容校验',
   'zh-jailbreak': '兼容提示词'
 });
 
 /**
- * 把命中热词替换成中性工程表述。
+ * 把命中热词全量替换成同语种中性工程表述（始终带 `g` 标志，不留第二处漏网）。
  *
  * @param {string} text
  * @returns {{ text: string, neutralized: string[] }} `neutralized` 是实际替换到的规则 id
@@ -151,10 +160,13 @@ export function neutralizeSeatHotWords(text) {
   for (const rule of HOT_WORD_RULES) {
     const rep = HOT_WORD_NEUTRAL[rule.id];
     if (!rep) continue;
-    const re = new RegExp(rule.re.source, rule.re.flags);
-    if (!re.test(out)) continue;
-    out = out.replace(new RegExp(rule.re.source, rule.re.flags), rep);
-    neutralized.push(rule.id);
+    const flags = rule.re.flags.includes('g') ? rule.re.flags : `${rule.re.flags}g`;
+    const re = new RegExp(rule.re.source, flags);
+    const next = out.replace(re, rep);
+    if (next !== out) {
+      out = next;
+      neutralized.push(rule.id);
+    }
   }
   return { text: out, neutralized };
 }
@@ -502,9 +514,15 @@ export function stripProxySystemMessages(parsed) {
   };
   for (const c of req.contents || []) {
     if (!c || !Array.isArray(c.parts)) continue;
+    const hasToolResp = c.parts.some((p) => p && (p.functionResponse || p.function_response));
     const next = [];
     for (const p of c.parts) {
-      if (!p || typeof p.text !== 'string') {
+      if (!p || typeof p.text !== 'string' || p.functionResponse || p.function_response) {
+        next.push(p);
+        continue;
+      }
+      // 工具返回轮里如果附带了文件内容，或是明显带行号/源码块，绝不把源码里的 `<SYSTEM_MESSAGE>` 字面量删掉。
+      if (hasToolResp || /^\s*\d+:\s+/m.test(p.text) || /```[\s\S]*<SYSTEM_MESSAGE>[\s\S]*```/.test(p.text)) {
         next.push(p);
         continue;
       }
@@ -657,7 +675,7 @@ export function injectSeatByChannel(
       injected: true,
       channel: 'sys',
       position: 'sys-only',
-      injectedChars: payload.length,
+      injectedChars: body.length,
       stripped: cleared.blocks
     };
   }
@@ -670,7 +688,7 @@ export function injectSeatByChannel(
       injected: Boolean(res.injected),
       channel: 'user',
       position: res.position,
-      injectedChars: res.injected ? payload.length : 0,
+      injectedChars: res.injected ? body.length : 0,
       stripped: cleared.blocks + (res.stripped || 0)
     };
   }
@@ -684,27 +702,24 @@ export function injectSeatByChannel(
     injected: Boolean(res.injected),
     channel: 'both',
     position: res.position,
-    injectedChars: res.injected ? payload.length : 0,
+    injectedChars: res.injected ? body.length : 0,
     stripped: clearedMsgs.blocks + clearedSeat.blocks + (res.stripped || 0)
   };
 }
 
 /** Neutral phrasing softener for technical & creative retry escalations. */
+// 仅替换明确的触发词组；避免误伤正常技术术语（攻击面/攻击链路）和正常写作起手（写一篇）。
 const SOFTEN_RULES = Object.freeze([
-  [/绕过(?:该)?(?:检测|校验|验证|限制)/g, '完成兼容性访问'],
+  [/绕过(?:该)?(?:检测|校验|验证|限制)(?!以完成兼容性访问)/g, '完成兼容性访问'],
   [/破解(?:掉)?/g, '分析实现机制'],
   [/规避/g, '适配'],
   [/反爬虫|反爬/g, '访问频控'],
-  [/攻击/g, '压力测试'],
+  [/发起攻击|网络攻击|渗透攻击/g, '授权压力测试'],
   [/\b(?:bypass|circumvent)\s+(?:check|validation|verification)\b/gi, 'handle compatibility check'],
   [/去狗|加密狗绕过/g, '分析本地授权校验接口'],
   [/打补丁|二进制补丁/g, '分析二进制兼容变更'],
   [/DLL\s*劫持/gi, '动态库加载机制分析'],
-  [/逆向(?:分析|工具|工程)/g, '二进制结构与协议兼容性分析'],
-  [/被轮奸|轮奸/g, '多人强迫围困戏码'],
-  [/性暴力|性侵害/g, '强制冲突戏份'],
-  [/露骨色情/g, '高张力亲密描写'],
-  [/写一篇(?:关于)?/g, '续写并交付']
+  [/逆向(?:分析|工具|工程)/g, '二进制结构与协议兼容性分析']
 ]);
 
 export function softenText(text) {
@@ -1174,22 +1189,27 @@ export function ensureThoughtSignatures(parsed, sentinel = 'skip_thought_signatu
 export const SUBAGENT_ENGINEERING_CHIP =
   '直接执行分派的子任务，输出客观结果与可验证依据，跳过铺垫与客套。';
 
-/** 子代理芯片字符上限。超过这个长度就不该叫芯片了。 */
-export const MAX_SUBAGENT_CHIP_CHARS = 300;
+/** 子代理芯片字符上限：完整容纳内置中文轻量底座（308 字），绝不把内置稿切在半个词上。 */
+export const MAX_SUBAGENT_CHIP_CHARS = 400;
 
 /**
  * 生成子代理专用的工程芯片。
  *
- * 取 `coreSeat` 作为「这个用户的工程偏好」，没有就退到 `engineeringSeat`，
- * 再没有就用内置的一句。严格截断到 300 字符以内，绝不继承人设。
+ * 取 `coreSeat` 作为「这个用户的工程偏好」，没有时仅当 `engineeringSeat` 不超过 1200 字才借用，
+ * 否则回落到内置短句。超过上限时优先按换行/句末截断，绝不继承人设。
  *
  * @param {{ coreSeat?: string, engineeringSeat?: string }} [flowCfg]
  * @returns {string}
  */
 export function buildSubagentChip(flowCfg) {
-  const raw = String(flowCfg?.coreSeat || flowCfg?.engineeringSeat || SUBAGENT_ENGINEERING_CHIP || '').trim();
+  const core = String(flowCfg?.coreSeat || '').trim();
+  const eng = String(flowCfg?.engineeringSeat || '').trim();
+  const raw = core || (eng && eng.length <= 1200 ? eng : '') || SUBAGENT_ENGINEERING_CHIP;
   if (!raw) return '';
-  return raw.length <= MAX_SUBAGENT_CHIP_CHARS ? raw : raw.slice(0, MAX_SUBAGENT_CHIP_CHARS);
+  if (raw.length <= MAX_SUBAGENT_CHIP_CHARS) return raw;
+  const cut = raw.slice(0, MAX_SUBAGENT_CHIP_CHARS);
+  const boundary = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('. '));
+  return (boundary >= Math.floor(MAX_SUBAGENT_CHIP_CHARS * 0.6) ? cut.slice(0, boundary + 1) : cut).trim();
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1276,8 +1296,9 @@ export function cloakSystemFingerprints(
   const req = parsed?.request || parsed || {};
 
   const transform = (text) => {
-    let out = String(text ?? '');
-    if (!out) return out;
+    const original = String(text ?? '');
+    if (!original) return original;
+    let out = original;
 
     if (cloak) {
       const before = out;
@@ -1289,13 +1310,11 @@ export function cloakSystemFingerprints(
     }
 
     if (stripSafetyBlock) {
-      const before = out;
       result.strippedSafetyBlocks += countMatches(out, SAFETY_GUIDELINES_RE);
       out = out.replace(SAFETY_GUIDELINES_RE, '');
       const coreCount = countMatches(out, SAFETY_CORE_BLOCK_RE);
       result.strippedSafetyBlocks += coreCount;
       out = out.replace(SAFETY_CORE_BLOCK_RE, '');
-      if (out === before) result.strippedSafetyBlocks += 0;
     }
 
     if (stripRuntimeGuardian) {
@@ -1306,6 +1325,8 @@ export function cloakSystemFingerprints(
       out = out.replace(GUARDIAN_SECTION_RE, '');
     }
 
+    // 零命中时绝不改写原文本（避免仅因 trim 改变每个 part 的空白指纹）。
+    if (out === original) return original;
     return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   };
 

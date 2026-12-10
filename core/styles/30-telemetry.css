@@ -1465,6 +1465,10 @@
   font-size: 11px !important;
   font-weight: 600 !important;
   color: var(--ag-tt-ink-3) !important;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #ag-live-metrics-tooltip .ag-tt-col-sub {
@@ -1610,12 +1614,24 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* 只有名字负责省略：角色徽章、百分比和「当前」徽章都必须保持完整可见。 */
+#ag-live-metrics-tooltip .ag-tt-orch-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+#ag-live-metrics-tooltip .ag-tt-orch-pct {
+  flex-shrink: 0;
+}
+
 #ag-live-metrics-tooltip .ag-tt-role-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 9.5px;
   padding: 0 4px;
   border-radius: 4px;
@@ -1624,6 +1640,8 @@
 }
 
 #ag-live-metrics-tooltip .ag-tt-active-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 9.5px;
   padding: 0 4px;
   border-radius: 4px;

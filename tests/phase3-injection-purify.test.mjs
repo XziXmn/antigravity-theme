@@ -359,9 +359,10 @@ test('scene 2: subagent turn carries only the <=300 char engineering chip', asyn
     const diag = await readLastDiag(proxy.port);
     assert.equal(diag.isSubagent, true);
     assert.ok(diag.injectedChars > 0, 'chip should be injected');
-    assert.ok(diag.injectedChars <= 300, `chip must stay within 300 chars, got ${diag.injectedChars}`);
+    // 芯片正文上限 400 字（完整容纳 308 字内置中文轻量底座）+ ag-seat:v2 边界标记（约 80 字）。
+    assert.ok(diag.injectedChars <= 500, `chip with wrap marker must stay compact, got ${diag.injectedChars}`);
 
-    assert.ok(buildSubagentChip({ coreSeat: 'x'.repeat(500) }).length <= 300);
+    assert.ok(buildSubagentChip({ coreSeat: 'x'.repeat(500) }).length <= 400);
   } finally {
     await close(proxy.server);
     await close(upstream.server);
@@ -480,12 +481,17 @@ test('scene 4: tool turns drop the persona while personaScope=always keeps it', 
 
   try {
     proxy.store.setSessionMode({ cascadeId: TRAJ, mode: 'writing' });
+    // 真正的工具回调轮（末条消息带 functionResponse）在 writing-only 策略下不重复注入写字人设。
     const res = await postStream(
       proxy.port,
       streamBody({
         trajectoryId: TRAJ,
         model: 'claude-sonnet-5-5-medium',
-        contents: [{ role: 'user', parts: [{ text: '读一下这个文件' }] }],
+        contents: [
+          { role: 'user', parts: [{ text: '读一下这个文件' }] },
+          { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { path: 'a.js' } } }] },
+          { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: { content: 'ok' } } }] }
+        ],
         tools: [{ functionDeclarations: [{ name: 'read_file' }] }]
       })
     );
@@ -495,11 +501,43 @@ test('scene 4: tool turns drop the persona while personaScope=always keeps it', 
     const whole = JSON.stringify(sent);
     const sysText = systemTextOf(sent);
 
-    assert.equal(whole.includes(PERSONA_MARKER), false, 'tool turn must not carry the persona');
-    assert.equal(sysText.includes(OUTPUT_CHANNEL_FRAME), false, 'tool turn must not carry the output frame');
-    assert.ok(whole.includes('TOOLS_CORE_MARKER'), 'tool turn keeps the engineering floor');
+    assert.equal(whole.includes(PERSONA_MARKER), false, 'tool callback turn must not carry the persona');
+    assert.equal(sysText.includes(OUTPUT_CHANNEL_FRAME), false, 'tool callback turn must not carry the output frame');
+    assert.ok(whole.includes('TOOLS_CORE_MARKER'), 'tool callback turn keeps the engineering floor');
 
-    // 对照组：personaScope=always 时人设照常注入，证明两者正交。
+    // 正常人类写作轮（即使 IDE 顶层声明了 tools 数组）必须正常送达人设与输出通道加固。
+    upstream.captured.length = 0;
+    const humanRes = await postStream(
+      proxy.port,
+      streamBody({
+        trajectoryId: 'dddddddd-0003-4000-8000-000000000003',
+        model: 'claude-sonnet-5-5-medium',
+        contents: [{ role: 'user', parts: [{ text: '写一段江南细雨的场景' }] }],
+        tools: [{ functionDeclarations: [{ name: 'read_file' }] }]
+      })
+    );
+    assert.equal(humanRes.status, 200);
+    // 未设置模式的会话默认不进 writing；设置 writing 模式后再发一轮验证。
+    const WRITING_TRAJ = 'dddddddd-0004-4000-8000-000000000004';
+    proxy.store.setSessionMode({ cascadeId: WRITING_TRAJ, mode: 'writing' });
+    upstream.captured.length = 0;
+    const humanWritingRes = await postStream(
+      proxy.port,
+      streamBody({
+        trajectoryId: WRITING_TRAJ,
+        model: 'claude-sonnet-5-5-medium',
+        contents: [{ role: 'user', parts: [{ text: '写一段江南细雨的场景' }] }],
+        tools: [{ functionDeclarations: [{ name: 'read_file' }] }]
+      })
+    );
+    assert.equal(humanWritingRes.status, 200);
+    const humanSent = upstream.captured[0];
+    const humanWhole = JSON.stringify(humanSent);
+    const humanSys = systemTextOf(humanSent);
+    assert.ok(humanWhole.includes(PERSONA_MARKER), 'human writing turn with IDE tools must still receive persona');
+    assert.ok(humanSys.includes(OUTPUT_CHANNEL_FRAME), 'human writing turn with IDE tools must keep output frame');
+
+    // 对照组：personaScope=always 时连工具回调轮也照常注入人设。
     const ALWAYS_TRAJ = 'dddddddd-0002-4000-8000-000000000002';
     alwaysProxy.store.setSessionMode({ cascadeId: ALWAYS_TRAJ, mode: 'writing' });
     upstream.captured.length = 0;

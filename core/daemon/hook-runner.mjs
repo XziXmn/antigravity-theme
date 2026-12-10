@@ -24,6 +24,26 @@ const FLOW_SESSIONS_PATH = path.join(ROOT_DIR, 'user', 'flow-sessions.json');
 const HOOK_PROMPT_STATE_PATH = path.join(ROOT_DIR, 'user', '.hook-prompt-state.json');
 const HOOK_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
+let resolveModeAutoPresets = () => ({ presetIds: [], text: '' });
+if (fs.existsSync(path.join(__dirname, '..', 'flow', 'presets-loader.mjs'))) {
+  try {
+    const plMod = await import('../flow/presets-loader.mjs');
+    if (typeof plMod.resolveModeAutoPresets === 'function') {
+      resolveModeAutoPresets = plMod.resolveModeAutoPresets;
+    }
+  } catch {}
+}
+
+let buildRedteamRoutingDirectory = () => '';
+if (fs.existsSync(path.join(__dirname, '..', 'flow', 'redteam-catalog.mjs'))) {
+  try {
+    const rtMod = await import('../flow/redteam-catalog.mjs');
+    if (typeof rtMod.buildRedteamRoutingDirectory === 'function') {
+      buildRedteamRoutingDirectory = rtMod.buildRedteamRoutingDirectory;
+    }
+  } catch {}
+}
+
 let buildSubagentRoutingPrompt = () => '';
 if (fs.existsSync(path.join(__dirname, '..', 'flow', 'subagent-routing.mjs'))) {
   try {
@@ -113,14 +133,37 @@ function extractHookConversationMeta(payload = {}) {
 
 function getFlowModePromptText(mode, flowCfg) {
   if (!flowCfg || typeof flowCfg !== 'object') return '';
-  if (mode === 'writing') return String(flowCfg.writingSeat || '').trim();
-  if (mode === 'engineering') return String(flowCfg.engineeringSeat || '').trim();
+  const core = String(flowCfg.coreSeat || '').trim();
+  const persona = String(flowCfg.personaFull || flowCfg.writingSeat || '').trim();
+  const eng = String(flowCfg.engineeringSeat || '').trim();
+  const redteam = String(flowCfg.redteamSeat || '').trim();
+  const joinUnique = (...items) => {
+    const list = [];
+    for (const item of items) {
+      const s = String(item || '').trim();
+      if (s && !list.includes(s)) list.push(s);
+    }
+    return list.join('\n\n');
+  };
+  if (mode === 'writing') {
+    const explicit = joinUnique(core, persona);
+    return explicit || resolveModeAutoPresets({ mode: 'writing', modelFamily: 'generic' }).text;
+  }
+  if (mode === 'engineering') {
+    const explicit = joinUnique(core, eng);
+    return explicit || resolveModeAutoPresets({ mode: 'engineering', modelFamily: 'generic' }).text;
+  }
+  if (mode === 'redteam') {
+    const dir = buildRedteamRoutingDirectory();
+    if (redteam) return joinUnique(core, redteam, dir);
+    const autoRt = resolveModeAutoPresets({ mode: 'redteam', modelFamily: 'generic' }).text;
+    return joinUnique(core, autoRt || flowCfg.defaultSeat, dir);
+  }
   if (mode === 'full') {
     const explicitFull = String(flowCfg.fullSeat || '').trim();
-    if (explicitFull) return explicitFull;
-    return [String(flowCfg.writingSeat || '').trim(), String(flowCfg.engineeringSeat || '').trim()]
-      .filter(Boolean)
-      .join('\n\n');
+    if (explicitFull) return joinUnique(core, explicitFull);
+    const explicit = joinUnique(core, persona, eng);
+    return explicit || resolveModeAutoPresets({ mode: 'full', modelFamily: 'generic' }).text;
   }
   return String(flowCfg.defaultSeat || '').trim();
 }
@@ -176,7 +219,7 @@ export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSession
   const modeText = spActive && flowEnabled ? getFlowModePromptText(activeFlowMode, flowCfg) : '';
   const sessionNote =
     spActive && flowEnabled && activeSessionRec?.seatOverride ? String(activeSessionRec.seatOverride).trim() : '';
-  const subRoutingPrompt = !isSubagent && subHookActive ? buildSubagentRoutingPrompt(subRoutingCfg) : '';
+  const subRoutingPrompt = !isSubagent && subHookActive ? buildSubagentRoutingPrompt(subRoutingCfg, { mode: activeFlowMode }) : '';
 
   dedupePush(parts, globalText);
   dedupePush(parts, modeText);

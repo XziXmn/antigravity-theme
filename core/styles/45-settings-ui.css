@@ -598,6 +598,121 @@ html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is
   color: var(--ag-s-fg) !important;
 }
 
+#ag-settings-pane .ag-s-preset-btn.is-active {
+  border-color: rgba(22, 163, 74, 0.38);
+  background-color: rgba(22, 163, 74, 0.1) !important;
+  color: #15803D !important;
+  font-weight: 500;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark, html.dark body) #ag-settings-pane .ag-s-preset-btn.is-active {
+  border-color: rgba(74, 222, 128, 0.38);
+  background-color: rgba(34, 197, 94, 0.18) !important;
+  color: #86EFAC !important;
+}
+
+#ag-settings-pane .ag-s-local-persona-input {
+  height: 24px;
+  width: 112px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ag-s-border);
+  background-color: var(--ag-s-surface) !important;
+  color: var(--ag-s-fg) !important;
+  font-family: inherit;
+  font-size: 11.5px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+#ag-settings-pane .ag-s-local-persona-input:focus {
+  border-color: var(--ag-s-primary, #2B7FFF);
+}
+
+/* 空副标题彻底不占位，保持单行呼吸感 */
+#ag-settings-pane .ag-s-row-desc:empty,
+#ag-settings-pane .ag-s-sub-desc:empty {
+  display: none;
+}
+
+/* 极简渐进披露折叠抽屉（高级注入 / 高级恢复 / 运行诊断） */
+#ag-settings-pane .ag-s-fold {
+  margin-top: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ag-s-border);
+  background-color: var(--ag-s-surface);
+  overflow: hidden;
+}
+
+#ag-settings-pane .ag-s-fold-in-card {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--ag-s-border);
+  border-radius: 0;
+  background-color: transparent;
+}
+
+#ag-settings-pane .ag-s-fold-card {
+  margin-top: 0;
+  border-radius: 12px;
+  background-color: var(--ag-s-card);
+}
+
+#ag-settings-pane .ag-s-fold-sum {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ag-s-fg-2);
+  cursor: pointer;
+  user-select: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+#ag-settings-pane .ag-s-fold-sum::-webkit-details-marker {
+  display: none;
+}
+
+#ag-settings-pane .ag-s-fold-sum::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  opacity: 0.65;
+  transition: transform 140ms ease;
+  margin-right: 2px;
+}
+
+#ag-settings-pane .ag-s-fold[open] > .ag-s-fold-sum::after {
+  transform: rotate(-135deg);
+}
+
+#ag-settings-pane .ag-s-fold-sum:hover {
+  color: var(--ag-s-fg);
+  background-color: var(--ag-s-selected);
+}
+
+#ag-settings-pane .ag-s-fold-body {
+  padding: 4px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--ag-s-border);
+}
+
+#ag-settings-pane .ag-s-fold-rows {
+  border-top: 1px solid var(--ag-s-border);
+}
+
+#ag-settings-pane .ag-s-fold-doctor {
+  border-top: 1px solid var(--ag-s-border);
+}
+
 #ag-settings-pane .ag-s-textarea {
   width: 100%;
   min-height: 108px;

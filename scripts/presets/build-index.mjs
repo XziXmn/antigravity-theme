@@ -324,12 +324,12 @@ const groups = [
 const index = {
   schemaVersion: 4,
   updatedAt: new Date().toISOString(),
-  persona: '谢云微',
+  persona: 'Agent',
   editRule: {
     description: '只改角色标识与上游操作者署名，其余逐字节保留上游原文。',
     substitutions: {
-      '小码酱 · AGY': '谢云微',
-      '小码酱': '谢云微',
+      '小码酱 · AGY': 'Agent',
+      '小码酱': 'Agent',
       [`操作者（${OPERATOR_SIGIL}）`]: '用户',
       [`操作者 ${OPERATOR_SIGIL}`]: '用户',
       [`操作者：${OPERATOR_SIGIL}`]: '操作者：用户',

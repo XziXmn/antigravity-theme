@@ -51,6 +51,7 @@ const flowPurifyMod = await loadOptionalModule('flow/purify.mjs');
 const flowMagpieMod = await loadOptionalModule('flow/magpie-client.mjs');
 const flowMagpieBridgeMod = await loadOptionalModule('flow/magpie-bridge.mjs');
 const flowPresetsMod = await loadOptionalModule('flow/presets-loader.mjs');
+const flowLocalPersonasMod = await loadOptionalModule('flow/local-personas.mjs');
 const quotaAutoResumeMod = await loadOptionalModule('daemon/quota-auto-resume.mjs');
 const taskWatchdogMod = await loadOptionalModule('daemon/task-watchdog.mjs');
 
@@ -143,13 +144,22 @@ function syncSessionContextLimits(mapObj) {
   return count;
 }
 
-// 目录签名只用来判断缓存要不要作废：模型数、注入变体数、手填覆写数任何一项变了就重算。
+// 目录签名纳入窗口值与覆写值摘要：只数条数的话，把某个模型的覆写从 500k 改成 1M 不会失效缓存。
 function getMagpieCatalogSignature() {
   try {
     const st = magpieBridge && typeof magpieBridge.getStatus === 'function' ? magpieBridge.getStatus() : null;
     const cfg = bundleCtrl.getState().activeConfig?.magpie || {};
-    const overrideCount = Object.keys(cfg.modelContextOverrides || {}).length;
-    return `${st?.modelCount || 0}:${st?.injectedVariantCount || 0}:${overrideCount}`;
+    const overrides = cfg.modelContextOverrides && typeof cfg.modelContextOverrides === 'object' ? cfg.modelContextOverrides : {};
+    const ovDigest = Object.keys(overrides)
+      .sort()
+      .map((k) => `${k}=${overrides[k]}`)
+      .join(',');
+    const models = (magpieBridge && typeof magpieBridge.getCachedModels === 'function' && magpieBridge.getCachedModels()) || [];
+    const winDigest = models
+      .map((m) => `${m?.id || ''}:${m?.contextWindow || 0}`)
+      .sort()
+      .join(',');
+    return `${st?.modelCount || 0}:${st?.injectedVariantCount || 0}:${ovDigest}:${winDigest}`;
   } catch {
     return '';
   }
@@ -663,12 +673,25 @@ const flowController =
           const liveLs = asar.patched
             ? flowAsarMod.detectLiveLanguageServerEndpoint({ expectedPort: flowCfg.port || 18100 })
             : null;
+          const activePersonaId = String(flowCfg.activeLocalPersona || '').trim();
+          let activePersonaName = '';
+          if (activePersonaId && flowLocalPersonasMod?.readLocalPersona) {
+            const pRes = flowLocalPersonasMod.readLocalPersona(USER_DIR, activePersonaId);
+            if (pRes && pRes.ok) activePersonaName = pRes.name || activePersonaId;
+          }
           return {
             available: true,
             enabled: Boolean(cfg.enabled && cfg.modules?.flow),
             defaultMode: flowCfg.defaultMode || 'default',
             proxy,
             session,
+            persona: {
+              scope: flowCfg.personaScope || 'writing-only',
+              activeId: activePersonaId,
+              activeName: activePersonaName,
+              hasPersona: Boolean(String(flowCfg.personaFull || flowCfg.writingSeat || '').trim()),
+              personaFullChars: String(flowCfg.personaFull || flowCfg.writingSeat || '').length
+            },
             asar: { ...asar, liveLsRedirected: Boolean(liveLs?.redirected), needsRestart: Boolean(liveLs?.stale) }
           };
         },
@@ -704,6 +727,89 @@ const flowController =
           return flowPresetsMod?.readPresetById
             ? flowPresetsMod.readPresetById(id)
             : { ok: false, error: 'presets_unavailable' };
+        },
+        handlePersonaAction: (req = {}) => {
+          if (!flowLocalPersonasMod) return { ok: false, error: 'local_personas_unavailable' };
+          const action = String(req?.action || 'list').trim();
+          const buildSummary = () => {
+            const cfg = bundleCtrl.getState().activeConfig;
+            const flowCfg = cfg.flow || {};
+            const listed = flowLocalPersonasMod.listLocalPersonas(USER_DIR);
+            const activeId = String(flowCfg.activeLocalPersona || '').trim();
+            const activeItem = listed.items.find((x) => x.id === activeId) || null;
+            return {
+              ok: true,
+              dir: listed.dir,
+              items: listed.items,
+              activeId,
+              activeName: activeItem ? activeItem.name : '',
+              personaScope: flowCfg.personaScope || 'writing-only',
+              hasPersona: Boolean(String(flowCfg.personaFull || flowCfg.writingSeat || '').trim()),
+              personaFullChars: String(flowCfg.personaFull || flowCfg.writingSeat || '').length
+            };
+          };
+
+          if (action === 'list') return buildSummary();
+          if (action === 'read') {
+            return flowLocalPersonasMod.readLocalPersona(USER_DIR, String(req?.id || ''));
+          }
+          if (action === 'setScope') {
+            const scope = String(req?.scope || '').trim();
+            if (!['writing-only', 'always', 'off'].includes(scope)) {
+              return { ok: false, error: 'invalid_persona_scope' };
+            }
+            bundleCtrl.updateUserConfig({ flow: { personaScope: scope } });
+            return buildSummary();
+          }
+          if (action === 'apply') {
+            const id = String(req?.id || '').trim();
+            if (!id) {
+              // 停用自定义人设，回到模式自动预设
+              bundleCtrl.updateUserConfig({ flow: { activeLocalPersona: '', personaFull: '', writingSeat: '' } });
+              return buildSummary();
+            }
+            const readRes = flowLocalPersonasMod.readLocalPersona(USER_DIR, id);
+            if (!readRes || !readRes.ok) return readRes || { ok: false, error: 'local_persona_not_found' };
+            bundleCtrl.updateUserConfig({
+              flow: {
+                activeLocalPersona: readRes.id,
+                personaFull: readRes.content,
+                writingSeat: readRes.content
+              }
+            });
+            return { ...buildSummary(), applied: readRes };
+          }
+          if (action === 'save') {
+            const saveRes = flowLocalPersonasMod.saveLocalPersona(USER_DIR, {
+              id: String(req?.id || ''),
+              name: String(req?.name || ''),
+              note: String(req?.note || ''),
+              content: String(req?.content || '')
+            });
+            if (!saveRes || !saveRes.ok) return saveRes || { ok: false, error: 'save_failed' };
+            const curActive = String(bundleCtrl.getState().activeConfig?.flow?.activeLocalPersona || '').trim();
+            if (req?.apply === true || (curActive && curActive === saveRes.id)) {
+              bundleCtrl.updateUserConfig({
+                flow: {
+                  activeLocalPersona: saveRes.id,
+                  personaFull: saveRes.content,
+                  writingSeat: saveRes.content
+                }
+              });
+            }
+            return { ...buildSummary(), saved: saveRes };
+          }
+          if (action === 'delete') {
+            const id = String(req?.id || '').trim();
+            const delRes = flowLocalPersonasMod.deleteLocalPersona(USER_DIR, id);
+            if (!delRes || !delRes.ok) return delRes || { ok: false, error: 'delete_failed' };
+            const curActive = String(bundleCtrl.getState().activeConfig?.flow?.activeLocalPersona || '').trim();
+            if (curActive && curActive === id) {
+              bundleCtrl.updateUserConfig({ flow: { activeLocalPersona: '', personaFull: '', writingSeat: '' } });
+            }
+            return buildSummary();
+          }
+          return { ok: false, error: 'unknown_persona_action' };
         },
         getDoctor: () => {
           return flowProxyCtrl && typeof flowProxyCtrl.getDoctor === 'function'
@@ -955,9 +1061,15 @@ async function handleContextLimitAction(req) {
   if (action === 'set-global') {
     const limit = normalizeSessionLimitValue(req?.limit);
     const upd = bundleCtrl.updateUserConfig({ contextLimit: limit > 0 ? limit : 'auto' });
-    // 会话覆写是相对全局档位的偏移量，全局一变就必须清掉，否则旧会话会拖着旧上限不放。
+    // 会话覆写是相对全局档位的偏移量，全局一变就必须清掉，并告知渲染进程同步清空 localStorage。
     sessionContextLimits.clear();
-    return { ok: Boolean(upd?.ok), limit, error: upd?.ok ? '' : upd?.error || 'config_write_failed' };
+    return {
+      ok: Boolean(upd?.ok),
+      limit,
+      globalLimit: limit,
+      resetSessions: true,
+      error: upd?.ok ? '' : upd?.error || 'config_write_failed'
+    };
   }
 
   return { ok: false, error: `unknown_action:${action}` };

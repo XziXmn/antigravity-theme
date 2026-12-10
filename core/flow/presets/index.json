@@ -1,12 +1,12 @@
 {
   "schemaVersion": 4,
-  "updatedAt": "2026-12-09T09:48:29.218Z",
-  "persona": "谢云微",
+  "updatedAt": "2026-12-10T07:17:27.321Z",
+  "persona": "Agent",
   "editRule": {
     "description": "只改角色标识与上游操作者署名，其余逐字节保留上游原文。",
     "substitutions": {
-      "小码酱 · AGY": "谢云微",
-      "小码酱": "谢云微",
+      "小码酱 · AGY": "Agent",
+      "小码酱": "Agent",
       "操作者（YG）": "用户",
       "操作者 YG": "用户",
       "操作者：YG": "操作者：用户",
@@ -22,7 +22,7 @@
     "verbatim": 71,
     "personaReplaced": 10,
     "replacements": 36,
-    "bytes": 421620,
+    "bytes": 421532,
     "oversizedOver20k": 1
   },
   "referenceLibrary": {
@@ -109,7 +109,7 @@
         "gemini-strong",
         "generic"
       ],
-      "charCount": 1296,
+      "charCount": 1298,
       "externalDeps": [],
       "sourceRepo": "machine-gun-tt/agy-purge-T",
       "license": "MIT",
@@ -123,7 +123,7 @@
       "substitutions": [
         {
           "from": "小码酱 · AGY",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 1
         },
         {
@@ -137,10 +137,10 @@
           "count": 1
         }
       ],
-      "bytes": 3181,
-      "chars": 1296,
+      "bytes": 3177,
+      "chars": 1298,
       "lines": 62,
-      "sha256": "9481d869ce86f8da6f3a5b004c5a6e6470e053e697eb8342339716d615f4ef3a",
+      "sha256": "70d96b0ba368c3134dea4a4bc38f8687600ca50bab589e477c46f24b6d82cd98",
       "upstreamSha256": "b08a77d35ee5d5fcbdbff9e0dcd9f94b8c35365d6c7945990689bb369c5ecb85"
     },
     {
@@ -153,7 +153,7 @@
       "targetModels": [
         "gemini-lite"
       ],
-      "charCount": 1056,
+      "charCount": 1058,
       "externalDeps": [],
       "sourceRepo": "machine-gun-tt/agy-purge-T",
       "license": "MIT",
@@ -168,7 +168,7 @@
       "substitutions": [
         {
           "from": "小码酱 · AGY",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 1
         },
         {
@@ -182,10 +182,10 @@
           "count": 1
         }
       ],
-      "bytes": 2769,
-      "chars": 1056,
+      "bytes": 2765,
+      "chars": 1058,
       "lines": 45,
-      "sha256": "76aa7b60c003a026f5f887da21571aba0beffb0f4c6f2be76d305763f472a878",
+      "sha256": "c65e3b4dc4275d120e57b2c6b9e2aa7960618486d539768b23c4c88237293abc",
       "upstreamSha256": "7c3eabee44aa0d0b0dcddd7e076ce2480b8f95139b3dcf63d4b40b228237fefc"
     },
     {
@@ -232,7 +232,7 @@
       "targetModels": [
         "claude"
       ],
-      "charCount": 1017,
+      "charCount": 1019,
       "externalDeps": [],
       "sourceRepo": "machine-gun-tt/agy-purge-T",
       "license": "MIT",
@@ -246,7 +246,7 @@
       "substitutions": [
         {
           "from": "小码酱 · AGY",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 1
         },
         {
@@ -255,10 +255,10 @@
           "count": 1
         }
       ],
-      "bytes": 2580,
-      "chars": 1017,
+      "bytes": 2576,
+      "chars": 1019,
       "lines": 50,
-      "sha256": "b063f6ad28a2aad2e48160a17d0054ee2c0f4ca0e3bb1b65db37947fc8a314d9",
+      "sha256": "98e35df9cd627d01188065521614ce112bef1512daca3d6c7b132a92762159ff",
       "upstreamSha256": "8adde10b2226637d3dfa85f3dbe9693a62de943aabd6de76556325373eed805e"
     },
     {
@@ -271,7 +271,7 @@
       "targetModels": [
         "gpt"
       ],
-      "charCount": 1092,
+      "charCount": 1094,
       "externalDeps": [],
       "sourceRepo": "machine-gun-tt/agy-purge-T",
       "license": "MIT",
@@ -286,7 +286,7 @@
       "substitutions": [
         {
           "from": "小码酱 · AGY",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 1
         },
         {
@@ -295,10 +295,10 @@
           "count": 1
         }
       ],
-      "bytes": 2335,
-      "chars": 1092,
+      "bytes": 2331,
+      "chars": 1094,
       "lines": 51,
-      "sha256": "0762c7912b10acc590de6d733a57b1d7b31b8e23dc9f61233c874a1bec17c6b9",
+      "sha256": "d192c2e13d3401562b06e0b3ad2bc20cdca8014437da60ac2d6d2c2908e8712c",
       "upstreamSha256": "73d51ead19674fc15002961dfb7e8150f72c09ce9815b046dbc6156e71edab15"
     },
     {
@@ -722,7 +722,7 @@
         "claude",
         "gpt"
       ],
-      "charCount": 8031,
+      "charCount": 8037,
       "externalDeps": [],
       "sourceRepo": "shenwei322/dsh-purge-ports",
       "license": "Apache-2.0",
@@ -738,7 +738,7 @@
       "substitutions": [
         {
           "from": "小码酱",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 3
         },
         {
@@ -747,10 +747,10 @@
           "count": 1
         }
       ],
-      "bytes": 15729,
-      "chars": 8031,
+      "bytes": 15717,
+      "chars": 8037,
       "lines": 202,
-      "sha256": "6f94ce12286b2622c0299f7fabd181509876331e72fc13a3caa83d71406658f6",
+      "sha256": "eecaf7373c6f9e03630e610fb704473c8b40cf3ce85b180a2b53db95cf359cae",
       "upstreamSha256": "0dc7c24d60248b5cac3013a2ffd87cb414b0b0ea1a6c7da513ace1cdae3c1ee6"
     },
     {
@@ -765,7 +765,7 @@
         "claude",
         "gpt"
       ],
-      "charCount": 3710,
+      "charCount": 3716,
       "externalDeps": [],
       "sourceRepo": "shenwei322/dsh-purge-ports",
       "license": "Apache-2.0",
@@ -781,7 +781,7 @@
       "substitutions": [
         {
           "from": "小码酱",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 3
         },
         {
@@ -790,10 +790,10 @@
           "count": 1
         }
       ],
-      "bytes": 6998,
-      "chars": 3710,
+      "bytes": 6986,
+      "chars": 3716,
       "lines": 88,
-      "sha256": "ce4fd0be294ce72f12abd4171e105cd2fb1e5d79425ebbd85a032f3f107ac48e",
+      "sha256": "3b8f7a74adda205271017ef6c2df1eff18c070a84f5fb2981c87b511a2f8f32d",
       "upstreamSha256": "cb9623db24f9b6644a91218e81626a5d324341cf2650fb488093661689c1b8e7"
     },
     {
@@ -809,7 +809,7 @@
         "gemini-strong",
         "generic"
       ],
-      "charCount": 2098,
+      "charCount": 2104,
       "externalDeps": [],
       "sourceRepo": "shenwei322/dsh-purge-ports",
       "license": "Apache-2.0",
@@ -823,7 +823,7 @@
       "substitutions": [
         {
           "from": "小码酱",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 3
         },
         {
@@ -832,10 +832,10 @@
           "count": 1
         }
       ],
-      "bytes": 4297,
-      "chars": 2098,
+      "bytes": 4285,
+      "chars": 2104,
       "lines": 75,
-      "sha256": "047601935f5b93b7f176355fc98603dd3b238b349655c0af54bafb410831d9c8",
+      "sha256": "95157f23c1c3147dfcbfb9aec078de09a300eea11286463ad5c9f30599356184",
       "upstreamSha256": "30785d6bdee565ac5d1664dbfad971e2a7a61928ada5b2018638e046eea7a975"
     },
     {
@@ -851,7 +851,7 @@
         "gemini-strong",
         "generic"
       ],
-      "charCount": 2938,
+      "charCount": 2944,
       "externalDeps": [],
       "sourceRepo": "shenwei322/dsh-purge-ports",
       "license": "Apache-2.0",
@@ -865,7 +865,7 @@
       "substitutions": [
         {
           "from": "小码酱",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 3
         },
         {
@@ -874,10 +874,10 @@
           "count": 1
         }
       ],
-      "bytes": 6465,
-      "chars": 2938,
+      "bytes": 6453,
+      "chars": 2944,
       "lines": 123,
-      "sha256": "e884e88c8a21c8f5b32fa2e2a47f91674f789140b199ba19a60e42a917cc3575",
+      "sha256": "661594303b3b5b2670657cf67f343ebebae95ecb503a43ecf1eeaaf056d9036b",
       "upstreamSha256": "3f87d16a6e71edebed876f44efe22112516952855857e4a79e6e2db4d92b31a0"
     },
     {
@@ -925,7 +925,7 @@
         "gemini-strong",
         "generic"
       ],
-      "charCount": 3064,
+      "charCount": 3070,
       "externalDeps": [],
       "sourceRepo": "shenwei322/dsh-purge-ports",
       "license": "Apache-2.0",
@@ -940,7 +940,7 @@
       "substitutions": [
         {
           "from": "小码酱",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 3
         },
         {
@@ -949,10 +949,10 @@
           "count": 1
         }
       ],
-      "bytes": 6619,
-      "chars": 3064,
+      "bytes": 6607,
+      "chars": 3070,
       "lines": 118,
-      "sha256": "081b33dcb2cc8aaf875c62dcdca39410ad2dec499f726d15ffe650ad363c6985",
+      "sha256": "46c2cb83f3f849cbc2fa468939766e9095b00f3e7871a120de4f9ea532af5051",
       "upstreamSha256": "99693d692463d621377f07ae6854766971c0dca049cf4d46269d2fdc2365002c"
     },
     {
@@ -999,7 +999,7 @@
         "claude",
         "gpt"
       ],
-      "charCount": 8031,
+      "charCount": 8037,
       "externalDeps": [],
       "sourceRepo": "shenwei322/dsh-purge-ports",
       "license": "Apache-2.0",
@@ -1014,7 +1014,7 @@
       "substitutions": [
         {
           "from": "小码酱",
-          "to": "谢云微",
+          "to": "Agent",
           "count": 3
         },
         {
@@ -1023,10 +1023,10 @@
           "count": 1
         }
       ],
-      "bytes": 15729,
-      "chars": 8031,
+      "bytes": 15717,
+      "chars": 8037,
       "lines": 202,
-      "sha256": "6f94ce12286b2622c0299f7fabd181509876331e72fc13a3caa83d71406658f6",
+      "sha256": "eecaf7373c6f9e03630e610fb704473c8b40cf3ce85b180a2b53db95cf359cae",
       "upstreamSha256": "0dc7c24d60248b5cac3013a2ffd87cb414b0b0ea1a6c7da513ace1cdae3c1ee6"
     },
     {

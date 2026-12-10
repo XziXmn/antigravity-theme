@@ -34,6 +34,63 @@ if (fs.existsSync(path.join(__dirname, 'hooks-sync.mjs'))) {
   } catch {}
 }
 
+let BUILTIN_LIGHTWEIGHT_SEATS_BOOT = null;
+if (fs.existsSync(path.join(__dirname, '..', 'flow', 'presets-loader.mjs'))) {
+  try {
+    const pl = await import('../flow/presets-loader.mjs');
+    if (pl.BUILTIN_LIGHTWEIGHT_SEATS) BUILTIN_LIGHTWEIGHT_SEATS_BOOT = pl.BUILTIN_LIGHTWEIGHT_SEATS;
+  } catch {}
+}
+
+let clampMagpieBudgetBoot = null;
+let magpieBaseKeyBoot = null;
+if (fs.existsSync(path.join(__dirname, '..', 'flow', 'magpie-client.mjs'))) {
+  try {
+    const mc = await import('../flow/magpie-client.mjs');
+    if (typeof mc.clampMagpieTokenBudget === 'function') clampMagpieBudgetBoot = mc.clampMagpieTokenBudget;
+    if (typeof mc.magpieBaseKeyForModel === 'function') magpieBaseKeyBoot = mc.magpieBaseKeyForModel;
+  } catch {}
+}
+
+function loadMagpieModelBudgetsForBoot(userDir, magpieCfg) {
+  const out = {};
+  try {
+    const cachePath = path.join(userDir, 'magpie-catalog-cache.json');
+    if (!fs.existsSync(cachePath)) return out;
+    const raw = JSON.parse(stripUtf8Bom(fs.readFileSync(cachePath, 'utf8')));
+    const models = Array.isArray(raw?.models) ? raw.models : [];
+    const slotMap = raw?.slotMap && typeof raw.slotMap === 'object' ? raw.slotMap : {};
+    const overrides = magpieCfg?.modelContextOverrides && typeof magpieCfg.modelContextOverrides === 'object' ? magpieCfg.modelContextOverrides : {};
+    for (const m of models) {
+      if (!m || !m.id) continue;
+      const ov = Number(overrides[m.id] || overrides[m.displayName] || 0);
+      const rawCtx = ov > 0 ? ov : Number(m.contextWindow || 0);
+      const rawOut = Number(m.maxOutputTokens || 0);
+      if (!Number.isFinite(rawCtx) || rawCtx <= 0) continue;
+      const budget =
+        typeof clampMagpieBudgetBoot === 'function'
+          ? clampMagpieBudgetBoot({ contextWindow: rawCtx, maxOutputTokens: rawOut })
+          : { contextWindow: Math.round(rawCtx), maxOutputTokens: Math.max(0, Math.round(rawOut)) };
+      const entry = { maxTokens: budget.contextWindow, maxOutputTokens: budget.maxOutputTokens };
+      out[m.id] = entry;
+      if (m.displayName) out[m.displayName] = entry;
+      const baseKey = typeof magpieBaseKeyBoot === 'function' ? magpieBaseKeyBoot(m.id) : '';
+      if (baseKey) {
+        out[baseKey] = entry;
+        for (const [vid, slotNum] of Object.entries(slotMap)) {
+          if (vid === baseKey || vid.startsWith(`${baseKey}-`)) {
+            out[vid] = entry;
+            if (Number.isInteger(Number(slotNum))) {
+              out[`MODEL_PLACEHOLDER_M${slotNum}`] = entry;
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  return out;
+}
+
 let DEFAULT_FLOW_CONFIG = {
   port: 18100,
   upstream: 'https://daily-cloudcode-pa.googleapis.com',
@@ -54,6 +111,7 @@ let DEFAULT_FLOW_CONFIG = {
   coreSeat: '',
   personaFull: '',
   personaHead: '',
+  activeLocalPersona: '',
   redteamSeat: '',
   personaScope: 'writing-only',
   seatChannel: 'auto',
@@ -61,7 +119,7 @@ let DEFAULT_FLOW_CONFIG = {
   injectStrategy: 'turn',
   injectIntervalTurns: 4,
   maxInjectionsPerTurn: 2,
-  maxRetriesPerStep: 2,
+  maxRetriesPerStep: 3,
   cloakFingerprints: false,
   stripHostSafetyBlock: false,
   stripRuntimeGuardian: false,
@@ -220,7 +278,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.5.9';
+  return '1.6.0';
 }
 
 export const BASE_VERSION = readBaseVersion();
@@ -984,6 +1042,8 @@ export function createBundleController({
       telemetryCacheMode,
       contextLimit,
       manualContextLimit,
+      magpieModelBudgets: loadMagpieModelBudgetsForBoot(USER_DIR, magpie),
+      lightweightSeats: BUILTIN_LIGHTWEIGHT_SEATS_BOOT,
       cssText: baseCss,
       customCss,
       themeVars,

@@ -7,3 +7,5 @@ node_modules/
 *.pid
 *.tmp
 reference/upstream-prompts/
+user/personas/
+user/.hook-prompt-state.json

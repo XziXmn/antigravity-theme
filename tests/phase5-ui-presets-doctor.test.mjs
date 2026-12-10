@@ -819,14 +819,34 @@ test('picker: preset panel filters, flags oversized, and never truncates', () =>
   assert.ok(src.includes('presetPickerOpen = false'));
 });
 
-test('picker: outcome dot and css hooks are present', () => {
+test('picker: native chevron trigger (no outcome dot), custom dropdown (no native select), and sub-view css hooks', () => {
   const js = readSrc('core/runtime/78-flow-mode-picker.js');
-  assert.ok(js.includes('ag-flow-outcome-dot'));
+  // 触发按钮必须与宿主原生「全自动 ⌄」同构，禁止再挂突兀红绿点。
+  assert.equal(js.includes('ag-flow-outcome-dot'), false, 'trigger must not render .ag-flow-outcome-dot');
+  // 弹窗内严禁使用原生 <select>（Windows Electron 会弹出尖角蓝条系统菜单）。
+  assert.equal(js.includes("createElement('select')"), false, 'preset filters must use custom popover dropdown, not native <select>');
+  // 模式列表保持极简单行，不再在每个模式下方堆砌小字解释。
+  assert.equal(js.includes('ag-flow-item-desc'), false, 'mode list must stay compact single-line without .ag-flow-item-desc');
+  assert.ok(js.includes('ag-flow-chevron'), 'trigger must render native-style chevron');
+  assert.ok(js.includes('ag-flow-sub-head'), 'sub-views must render a back-navigation header');
+  assert.ok(js.includes('ag-flow-domain-tab'), 'preset picker must render domain segmented tabs');
+  assert.ok(js.includes('ag-flow-dd-menu'), 'preset filters must render custom .ag-flow-dd-menu listbox');
+  assert.ok(js.includes('ag-flow-preset-banner'), 'preset picker must show current mode auto-active banner');
+  assert.ok(js.includes('ag-flow-persona-panel'), 'picker must provide a dedicated persona adjustment sub-view');
+  assert.ok(js.includes('__agFlowPersonaAction'), 'picker must wire local persona CRUD via __agFlowPersonaAction');
   assert.ok(js.includes("btn.setAttribute('data-outcome', outcome)"));
 
   const css = readSrc('core/styles/48-flow-mode-picker.css');
+  assert.equal(css.includes('.ag-flow-outcome-dot'), false, 'css must not define .ag-flow-outcome-dot');
+  assert.equal(css.includes('.ag-flow-item-desc'), false, 'css must not define removed .ag-flow-item-desc');
   for (const token of [
-    '.ag-flow-outcome-dot',
+    '.ag-flow-chevron',
+    '.ag-flow-sub-head',
+    '.ag-flow-domain-tabs',
+    '.ag-flow-dd-menu',
+    '.ag-flow-preset-banner',
+    '.ag-flow-persona-panel',
+    '.ag-flow-persona-card',
     '.ag-flow-persona-row',
     '.ag-flow-persona-seg',
     '.ag-flow-preset-panel',
@@ -905,4 +925,33 @@ test('picker: preset rows show slot percentage and a failure never poisons the c
     false,
     'failed preset fetch must leave the cache empty so it can retry'
   );
+});
+
+/* ------------------------------------------------------------------------------------------ */
+/* 模板护栏：设置页壳层必须完整闭合                                                             */
+/* 曾经在收尾 </div> 后多打一个 + 号，JS 把它解析成 '...' + (+'<div ...') = "NaN"，            */
+/* 于是 TAB 4/5 与外层收尾标签一起蒸发，整个设置页布局塌掉。                                    */
+/* ------------------------------------------------------------------------------------------ */
+test('settings UI: shell template has no stray plus and closes every panel', () => {
+  const src = readSrc('core/runtime/75-settings-ui.js');
+  const picker = readSrc('core/runtime/78-flow-mode-picker.js');
+
+  // 'str' + +'str2' 会算成字符串 "NaN"。先把合法自增 ++ 剔掉，再看还剩不剩双加号。
+  const scrubInc = (text) => text.replace(/\+\+/g, '');
+  const doublePlus = /\+\s*\+/;
+  assert.equal(doublePlus.test(scrubInc(src)), false, 'settings UI must not contain a stray double plus');
+  assert.equal(doublePlus.test(scrubInc(picker)), false, 'flow picker must not contain a stray double plus');
+
+  const start = src.indexOf('pane.innerHTML =');
+  const end = src.indexOf('bindPaneEvents(', start);
+  assert.ok(start > -1 && end > start, 'settings pane template region must be locatable');
+  const seg = src.slice(start, end);
+
+  for (const name of ['appearance', 'accounts', 'prompts', 'flow', 'magpie', 'advanced']) {
+    assert.ok(seg.includes('data-settings-panel="' + name + '"'), 'missing settings panel: ' + name);
+  }
+
+  const opens = (seg.match(/<div\b/g) || []).length;
+  const closes = (seg.match(/<\/div>/g) || []).length;
+  assert.equal(opens, closes, 'settings pane template must open and close the same number of divs');
 });

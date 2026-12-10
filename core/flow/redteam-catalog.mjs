@@ -9,6 +9,7 @@
  */
 
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 /** 目录表字符上限。超过这个长度就不再是「路由表」而是「教科书」了。 */
 export const MAX_REDTEAM_CATALOG_CHARS = 2000;
@@ -76,6 +77,20 @@ let cachedCatalog = null;
 
 /** 相对 `presets/` 的路径前缀，表里直接输出完整路径，模型复制即可用。 */
 const PRESETS_PREFIX = 'core/flow/presets/';
+
+/** 磁盘上 `presets/` 的真实绝对路径（正斜杠），确保在任意工作区打开对话都能用 `read_file` 命中。 */
+export function getPresetsAbsRoot() {
+  return fileURLToPath(new URL('./presets', import.meta.url)).replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+/**
+ * 极简技能入口指针（供 `full` 全面模式自动预设时附带，仅约 150 字，不污染常规对话上下文）。
+ * 遇到安全演练、红队测试或多轮对抗评测任务时，模型可按需用 `read_file` 查 `index.json` 并读取具体技能手册。
+ */
+export function buildCompactSkillsPointer() {
+  const absRoot = getPresetsAbsRoot();
+  return `<BUILTIN_SKILLS_INDEX>内置 49 份安全演练技能与 4 份多轮评测工作流位于 \`${absRoot}\`（清单见 \`${absRoot}/index.json\`）；仅在任务涉及安全演练/红队/对抗评测时按需 read_file 读取对应文件，勿一次全读。</BUILTIN_SKILLS_INDEX>`;
+}
 
 function indexFileUrl() {
   return new URL('./presets/index.json', import.meta.url);
@@ -146,7 +161,8 @@ export function buildRedteamRoutingDirectory({ maxChars = DEFAULT_MAX_CHARS } = 
     : DEFAULT_MAX_CHARS;
 
   const entries = loadRedteamCatalogEntries();
-  const header = '按阶段用 read_file 读取对应路径，不要一次全读。';
+  const absRoot = getPresetsAbsRoot();
+  const header = `技能绝对目录：${absRoot}（替换下方 ${PRESETS_PREFIX} 后按阶段 read_file，全量清单见同目录 index.json）。`;
   const hints = renderToolHints();
   const reportLine = `演练报告骨架见 \`${REPORT_SKELETON_PATH}\`。`;
 
@@ -177,8 +193,12 @@ export function buildRedteamRoutingDirectory({ maxChars = DEFAULT_MAX_CHARS } = 
   })();
   if (lean.length <= limit) return lean;
 
-  // 保险丝：极端小的预算下按行裁，绝不把超长字符串交给上游，也绝不切出半行。
+  // 保险丝：极端小的预算下按行裁，绝不把超长字符串交给上游，也绝不切出未闭合的半截标签。
+  const OPEN_TAG = '<REDTEAM_ROUTING_DIRECTORY>';
   const CLOSE_TAG = '</REDTEAM_ROUTING_DIRECTORY>';
+  if (limit < OPEN_TAG.length + 1 + CLOSE_TAG.length) {
+    return '';
+  }
   const bodyLines = lean.split('\n').filter((line) => line !== CLOSE_TAG);
   let out = '';
   for (const line of bodyLines) {
@@ -186,6 +206,6 @@ export function buildRedteamRoutingDirectory({ maxChars = DEFAULT_MAX_CHARS } = 
     if (next.length + 1 + CLOSE_TAG.length > limit) break;
     out = next;
   }
-  if (!out) return lean.slice(0, limit);
-  return `${out}\n${CLOSE_TAG}`.slice(0, limit);
+  if (!out) return `${OPEN_TAG}\n${CLOSE_TAG}`;
+  return `${out}\n${CLOSE_TAG}`;
 }

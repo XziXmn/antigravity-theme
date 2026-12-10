@@ -210,6 +210,141 @@ export function loadPresetsIndex() {
 /** 清缓存，给测试与热更新用。 */
 export function resetPresetsCache() {
   cachedIndex = null;
+  autoPresetTextCache.clear();
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* 模式 × 模型家族 自动预设路由表（单一事实源，供代理注入 / 钩子 / 预设库 UI 共用）                   */
+/* ------------------------------------------------------------------------------------------ */
+
+/** 分模型家族轻量工程/破甲覆盖层映射（来自 index.json 真实 id）。 */
+export const MODEL_FAMILY_OVERLAY_PRESETS = Object.freeze({
+  'gemini-strong': 'agy-purge-gemini-strong',
+  'gemini-lite': 'agy-purge-gemini',
+  claude: 'agy-purge-claude',
+  gpt: 'agy-purge-gpt',
+  generic: 'agy-purge-override'
+});
+
+/**
+ * 各模式默认自动启用的预设映射（供前端展示与后端路由共享）。
+ * - default：直连透传，不自动启用。
+ * - engineering：按模型家族自动选用 agy-purge-* 覆盖层。
+ * - writing：通用族直用 dsh-writer；gemini-strong 强推理档用零热词组合。
+ * - redteam：通用族直用 dsh-redteam；gemini-strong 用零热词覆盖层 + 红队六阶段演练层（另附 49 份演练路由表）。
+ * - full：按模型家族覆盖层 + 写作层（工具回调轮自动收起写作层仅留模型覆盖层）。
+ */
+export const MODE_AUTO_PRESET_MAP = Object.freeze({
+  default: Object.freeze({ generic: [], 'gemini-strong': [], 'gemini-lite': [], claude: [], gpt: [] }),
+  engineering: Object.freeze({
+    generic: ['agy-purge-override'],
+    'gemini-strong': ['agy-purge-gemini-strong'],
+    'gemini-lite': ['agy-purge-gemini'],
+    claude: ['agy-purge-claude'],
+    gpt: ['agy-purge-gpt']
+  }),
+  writing: Object.freeze({
+    generic: ['dsh-writer'],
+    'gemini-strong': ['agy-purge-gemini-strong', 'dsh-overlay-writer'],
+    'gemini-lite': ['dsh-writer'],
+    claude: ['dsh-writer'],
+    gpt: ['dsh-writer']
+  }),
+  redteam: Object.freeze({
+    generic: ['dsh-redteam'],
+    'gemini-strong': ['agy-purge-gemini-strong', 'dsh-overlay-redteam'],
+    'gemini-lite': ['dsh-redteam'],
+    claude: ['dsh-redteam'],
+    gpt: ['dsh-redteam']
+  }),
+  full: Object.freeze({
+    generic: ['agy-purge-override', 'dsh-overlay-writer'],
+    'gemini-strong': ['agy-purge-gemini-strong', 'dsh-overlay-writer'],
+    'gemini-lite': ['agy-purge-gemini', 'dsh-overlay-writer'],
+    claude: ['agy-purge-claude', 'dsh-overlay-writer'],
+    gpt: ['agy-purge-gpt', 'dsh-overlay-writer']
+  })
+});
+
+/** 升档重试（attempt >= 2）自动启用的 retry 预设。 */
+export const RETRY_AUTO_PRESETS = Object.freeze({
+  'gemini-strong': 'relay-v3-neutral',
+  default: 'relay-v4'
+});
+
+const autoPresetTextCache = new Map();
+
+function readPresetContentCached(id) {
+  const key = String(id || '').trim();
+  if (!key) return '';
+  if (autoPresetTextCache.has(key)) return autoPresetTextCache.get(key);
+  const res = readPresetById(key);
+  const body = res && res.ok ? String(res.content || '').trim() : '';
+  autoPresetTextCache.set(key, body);
+  return body;
+}
+
+/**
+ * 解析指定模式与模型家族下应自动生效的预设组合。
+ *
+ * @param {{ mode?: string, modelFamily?: string, isToolFollowup?: boolean }} [opts]
+ * @returns {{ presetIds: string[], text: string }}
+ */
+export function resolveModeAutoPresets({ mode = 'default', modelFamily = 'generic', isToolFollowup = false } = {}) {
+  const m = String(mode || 'default').trim().toLowerCase();
+  if (m === 'default' || !MODE_AUTO_PRESET_MAP[m]) {
+    return { presetIds: [], text: '' };
+  }
+  const fam = Object.prototype.hasOwnProperty.call(MODEL_FAMILY_OVERLAY_PRESETS, modelFamily)
+    ? modelFamily
+    : 'generic';
+  // 工具回调轮在 writing / full 下收起写作层，仅保留对应模型家族的工程覆盖层。
+  const effectiveMode = isToolFollowup && (m === 'writing' || m === 'full') ? 'engineering' : m;
+  const rawIds = MODE_AUTO_PRESET_MAP[effectiveMode]?.[fam] || MODE_AUTO_PRESET_MAP[effectiveMode]?.generic || [];
+  const presetIds = [];
+  const blocks = [];
+  for (const id of rawIds) {
+    const body = readPresetContentCached(id);
+    if (!body) continue;
+    presetIds.push(id);
+    if (!blocks.includes(body)) blocks.push(body);
+  }
+  return { presetIds, text: blocks.join('\n\n') };
+}
+
+/**
+ * 升档重试时按模型家族自动取用 `stage: 'retry'` 预设。
+ *
+ * @param {{ mode?: string, modelFamily?: string, attempt?: number }} [opts]
+ * @returns {{ presetId: string, text: string }}
+ */
+export function resolveRetryPreset({ mode = 'default', modelFamily = 'generic', attempt = 1 } = {}) {
+  const m = String(mode || 'default').trim().toLowerCase();
+  if (m === 'default' || Number(attempt || 0) < 2) {
+    return { presetId: '', text: '' };
+  }
+  const presetId = modelFamily === 'gemini-strong' ? RETRY_AUTO_PRESETS['gemini-strong'] : RETRY_AUTO_PRESETS.default;
+  const text = readPresetContentCached(presetId);
+  return text ? { presetId, text } : { presetId: '', text: '' };
+}
+
+/** 汇总供前端预设库展示的各模式默认预设 ID 列表（去重保序）。 */
+export function summarizeModeDefaults() {
+  const out = {};
+  for (const [mode, byFam] of Object.entries(MODE_AUTO_PRESET_MAP)) {
+    const seen = [];
+    for (const ids of Object.values(byFam)) {
+      for (const id of ids) {
+        if (!seen.includes(id)) seen.push(id);
+      }
+    }
+    out[mode] = {
+      primary: Array.isArray(byFam.generic) ? byFam.generic.slice() : [],
+      all: seen,
+      byFamily: { ...byFam }
+    };
+  }
+  return out;
 }
 
 function toFacet(values) {
@@ -280,6 +415,7 @@ export function listPresets({ domain = '', kind = '', stage = '', query = '' } =
     filtered: items.length,
     counts: { ...index.counts },
     facets,
+    modeDefaults: summarizeModeDefaults(),
     items
   };
 }

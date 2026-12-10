@@ -278,6 +278,7 @@
         fullSeat: '',
         coreSeat: '',
         personaFull: '',
+        activeLocalPersona: '',
         redteamSeat: '',
         // 三个正交控件：注入通道 / 人设作用域 / 注入时机，逐项对齐 contract.mjs 的枚举。
         personaScope: 'writing-only',
@@ -481,47 +482,50 @@
             flowAsarAligned: '已對齊',
             flowAsarFailed: '操作失敗',
             modTheme: 'Codex 晝夜主題',
-            modThemeDesc: '跟隨 IDE 淺/深色外觀',
+            modThemeDesc: '',
             compactTypoLbl: '緊湊對話排版',
-            compactTypoDesc: '收緊行高與工具間距',
+            compactTypoDesc: '',
             bubbleTintLbl: '使用者訊息氣泡著色',
-            bubbleTintDesc: '為發出訊息添加低飽和底色',
+            bubbleTintDesc: '',
             overviewQuotaLbl: '右側概覽顯示額度',
-            overviewQuotaDesc: '在右側概覽底部顯示額度',
+            overviewQuotaDesc: '',
             showClaudeQuotaLbl: '顯示 Claude / GPT 額度',
-            showClaudeQuotaDesc: '預設僅顯示 Gemini 額度',
+            showClaudeQuotaDesc: '',
             modI18n: '中文介面本地化',
-            modI18nDesc: '關閉即還原英文介面',
+            modI18nDesc: '',
             localeLbl: '介面語言',
-            localeDesc: '即時切換，無需重啟',
+            localeDesc: '',
             locZhCn: '简体中文',
             locZhSg: '简中·英术',
             locZhTw: '繁體中文',
             locEn: 'English',
             syncAiLangLbl: '同步 AI 回覆語言',
-            syncAiLangDesc: '讓代理思考與回覆跟隨介面語言',
+            syncAiLangDesc: '',
             secPromptHooks: '系統提示詞與權限',
             modFlow: '對話模式與本機轉發',
-            modFlowDesc: '輸入框旁顯示模式選單並啟用本機轉發',
+            modFlowDesc: '',
             flowDefaultModeLbl: '預設模式',
-            flowDefaultModeDesc: '新對話預設套用此模式',
+            flowDefaultModeDesc: '',
             flowModeDefault: '預設',
             flowModeWriting: '寫作',
             flowModeEng: '工程',
             flowModeFull: '全面',
             flowModeRedteam: '紅隊',
             flowMaxContLbl: '最大續寫',
-            flowMaxContDesc: '中斷時自動續寫次數（0 為停用）',
+            flowMaxContDesc: '',
             flowRewriteLbl: '拒絕改寫',
-            flowRewriteDesc: '被拒時以同一模型重試輸出',
+            flowRewriteDesc: '',
             flowHardeningLbl: '正文落盤',
-            flowHardeningDesc: '寫作模式下正文經寫檔儲存',
+            flowHardeningDesc: '',
             flowJudgeLbl: '裁判判定',
-            flowJudgeDesc: '以輕量模型判斷是否中斷',
+            flowJudgeDesc: '',
             flowSoftenLbl: '措辭軟化',
-            flowSoftenDesc: '重試時自動軟化敏感措辭',
+            flowSoftenDesc: '',
             flowRemapLbl: '備用模型',
-            flowRemapDesc: '全面模式連續失敗時切換模型',
+            flowRemapDesc: '',
+            foldPromptAdv: '進階注入與範本',
+            foldFlowAdv: '進階恢復與淨化',
+            foldFlowDoctor: '執行診斷',
             flowAsarLbl: '流量接管',
             flowAsarEnable: '開啟接管',
             flowAsarDisable: '取消接管',
@@ -577,15 +581,15 @@
             mpQueueEmpty: '未新增降級模型',
             mpNativeSyncFirst: '此模型尚未同步到原生選單，請先勾選同步。',
             modCustomPrompt: '系統級自訂提示詞',
-            modCustomPromptDesc: '支援全域與分模式提示詞',
+            modCustomPromptDesc: '',
             promptModeLbl: '注入方式',
-            promptModeDescProxy: '直注系統指令，不留對話歷史殘留',
-            promptModeDescHook: '透過原生 Hook 注入，內建指紋去重',
+            promptModeDescProxy: '',
+            promptModeDescHook: '',
             promptModePreInv: 'Hook 注入',
             promptModeProxy: '代理注入',
             promptTimingLbl: '注入時機',
-            promptTimingDescSession: '每個會話僅注入一次，不膨脹上下文',
-            promptTimingDescEvery: '每輪發包末尾附加提醒，防長對話遺忘',
+            promptTimingDescSession: '',
+            promptTimingDescEvery: '',
             promptTimingSession: '按會話注入',
             promptTimingEvery: '每輪重複',
             promptProxyWarnNeedFlow: '請先於「代理與恢復」開啟本機轉發與流量接管',
@@ -600,19 +604,19 @@
             promptTabPersona: '人設',
             promptTabRedteam: '紅隊',
             flowSeatChannelLbl: '注入通道',
-            flowSeatChannelDesc: '決定提示詞走系統位還是使用者位',
+            flowSeatChannelDesc: '',
             flowSeatChannelAuto: '自動',
             flowSeatChannelSys: '系統位',
             flowSeatChannelUser: '使用者位',
             flowSeatChannelBoth: '兩邊都寫',
             flowSeatChannelOff: '不注入',
             flowPersonaScopeLbl: '人設作用域',
-            flowPersonaScopeDesc: '決定人設在哪些模式下生效，與通道互不影響',
+            flowPersonaScopeDesc: '',
             flowPersonaScopeWriting: '僅寫作',
             flowPersonaScopeAlways: '始終生效',
             flowPersonaScopeOff: '關閉人設',
             flowInjectStrategyLbl: '注入時機',
-            flowInjectStrategyDesc: '每轉一圈只寫一次，還是逢輪重申',
+            flowInjectStrategyDesc: '',
             flowInjectStrategyTurn: '每輪',
             flowInjectStrategyOnce: '僅首輪',
             flowInjectStrategyInterval: '間隔重申',
@@ -636,13 +640,18 @@
             presetLightCore: '輕量骨幹',
             presetLightGeminiStrong: '輕量強推理',
             presetLightClaude: '輕量 Claude',
+            localPersonaBarLbl: '本地人設（不隨發佈）：',
+            localPersonaNoneBtn: '模式預設',
+            localPersonaSaveBtn: '存為本地人設',
+            localPersonaNamePh: '輸入人設名稱…',
+            localPersonaEmpty: '尚無本地人設',
             promptPlaceholder: '輸入全域系統提示詞（最多 20,000 字元）…',
             promptClearBtn: '清空',
             promptSaveBtn: '儲存',
             promptUnsaved: '未儲存',
             promptSavedTip: 'Ctrl/Cmd + Enter 儲存',
             modAutoAllow: '工具自動放行',
-            modAutoAllowDesc: '透過 Hook 自動核准指定工具操作',
+            modAutoAllowDesc: '',
             autoAllowModeLbl: '放行範圍',
             autoAllowModeDesc: '「含安全指令」會攔截高危破壞性指令',
             autoAllowFiles: '僅檔案讀寫',
@@ -729,7 +738,7 @@
                 '- 用詞保持具體，說清楚是哪一處、哪一行，不用「一些」「部分」「相關」這類模糊詞。'
             },
             modMetrics: '即時狀態與用量統計',
-            modMetricsDesc: '底部狀態列、明細浮窗與每輪尾部統計',
+            modMetricsDesc: '',
             secOptional: '可選增強',
             modSuggest: '輸入框下一句預測',
             modSuggestDescPre: '按 ',
@@ -764,18 +773,18 @@
             addHostOk: '新增',
             secTelemetry: '狀態列與統計',
             layoutLbl: '狀態列密度',
-            layoutDesc: '精簡嵌於工具列內；詳細展開為獨立列',
+            layoutDesc: '',
             layoutCompact: '精簡',
             layoutDetailed: '詳細',
             cacheLbl: '快取口徑',
-            cacheDesc: '顯示工作階段累計或單步命中率',
+            cacheDesc: '',
             cacheSession: '工作階段累計',
             cacheStep: '單步',
             ctxLimitLbl: '上下文視窗上限',
             ctxLimitDesc: '覆寫宿主預設 256K 壓縮門檻，減少長對話過早壓縮',
             ctxLimitAuto: '自動',
             compactFxLbl: '壓縮流光效果',
-            compactFxDesc: '上下文壓縮時在輸入框邊框顯示流光動效',
+            compactFxDesc: '',
             quotaResumeLbl: '配額恢復自動續跑',
             quotaResumeDesc: '配額耗盡後，重置時自動在原會話中發送續跑提示',
             quotaResumeDelayLbl: '重置後緩衝',
@@ -801,7 +810,7 @@
             taskWatchdogStalled: '日誌靜默',
             taskWatchdogResumed: '已喚醒',
             topbarMetricLbl: '頂欄用量顯示',
-            topbarMetricDesc: '自訂右上角熱力圖按鈕顯示指標',
+            topbarMetricDesc: '',
             topbarOptQuota: '5h 額度',
             topbarOptSessionTok: '目前會話',
             topbarOptTodayTok: '今日 Token',
@@ -866,47 +875,50 @@
             flowAsarAligned: '已对齐',
             flowAsarFailed: '操作失败',
             modTheme: 'Codex 昼夜主题',
-            modThemeDesc: '跟随 IDE 浅/深色外观',
+            modThemeDesc: '',
             compactTypoLbl: '紧凑对话排版',
-            compactTypoDesc: '收紧行高与工具间距',
+            compactTypoDesc: '',
             bubbleTintLbl: '用户消息气泡着色',
-            bubbleTintDesc: '为发送消息添加低饱和底色',
+            bubbleTintDesc: '',
             overviewQuotaLbl: '右侧概览显示额度',
-            overviewQuotaDesc: '在右侧概览底部显示额度',
+            overviewQuotaDesc: '',
             showClaudeQuotaLbl: '显示 Claude / GPT 额度',
-            showClaudeQuotaDesc: '默认仅显示 Gemini 额度',
+            showClaudeQuotaDesc: '',
             modI18n: '中文界面汉化',
-            modI18nDesc: '关闭即恢复英文界面',
+            modI18nDesc: '',
             localeLbl: '界面语言',
-            localeDesc: '实时切换，无需重启',
+            localeDesc: '',
             locZhCn: '简体中文',
             locZhSg: '简中·英术',
             locZhTw: '繁體中文',
             locEn: 'English',
             syncAiLangLbl: '同步 AI 回复语言',
-            syncAiLangDesc: '让智能体思考与回复跟随界面语言',
+            syncAiLangDesc: '',
             secPromptHooks: '系统提示词与权限',
             modFlow: '会话模式与本地转发',
-            modFlowDesc: '输入框旁显示模式菜单并启用本地转发',
+            modFlowDesc: '',
             flowDefaultModeLbl: '默认模式',
-            flowDefaultModeDesc: '新会话默认套用此模式',
+            flowDefaultModeDesc: '',
             flowModeDefault: '默认',
             flowModeWriting: '写作',
             flowModeEng: '工程',
             flowModeFull: '全面',
             flowModeRedteam: '红队',
             flowMaxContLbl: '最大续写',
-            flowMaxContDesc: '中断时自动续写次数（0 为停用）',
+            flowMaxContDesc: '',
             flowRewriteLbl: '拒绝改写',
-            flowRewriteDesc: '被拒时以同一模型重试输出',
+            flowRewriteDesc: '',
             flowHardeningLbl: '正文落盘',
-            flowHardeningDesc: '写作模式下正文经写文件保存',
+            flowHardeningDesc: '',
             flowJudgeLbl: '裁判判定',
-            flowJudgeDesc: '以轻量模型判断是否中断',
+            flowJudgeDesc: '',
             flowSoftenLbl: '措辞软化',
-            flowSoftenDesc: '重试时自动软化敏感措辞',
+            flowSoftenDesc: '',
             flowRemapLbl: '备用模型',
-            flowRemapDesc: '全面模式连续失败时切换模型',
+            flowRemapDesc: '',
+            foldPromptAdv: '高级注入与模板',
+            foldFlowAdv: '高级恢复与净化',
+            foldFlowDoctor: '运行诊断',
             flowAsarLbl: '流量接管',
             flowAsarEnable: '开启接管',
             flowAsarDisable: '取消接管',
@@ -962,15 +974,15 @@
             mpQueueEmpty: '未添加降级模型',
             mpNativeSyncFirst: '此模型尚未同步到原生选单，请先勾选同步。',
             modCustomPrompt: '系统级自定义提示词',
-            modCustomPromptDesc: '支持全局与分模式提示词',
+            modCustomPromptDesc: '',
             promptModeLbl: '注入方式',
-            promptModeDescProxy: '发包时注入高权重系统指令，不污染对话历史',
-            promptModeDescHook: '通过原生 Hook 注入，内置指纹去重',
+            promptModeDescProxy: '',
+            promptModeDescHook: '',
             promptModePreInv: 'Hook 注入',
             promptModeProxy: '代理注入',
             promptTimingLbl: '注入时机',
-            promptTimingDescSession: '每个会话仅注入一次，不膨胀上下文',
-            promptTimingDescEvery: '每轮发包末尾附带强提醒，防长对话遗忘',
+            promptTimingDescSession: '',
+            promptTimingDescEvery: '',
             promptTimingSession: '按会话注入',
             promptTimingEvery: '每轮重复',
             promptProxyWarnNeedFlow: '请先在「代理与恢复」开启本地转发与流量接管',
@@ -985,19 +997,19 @@
             promptTabPersona: '人设',
             promptTabRedteam: '红队',
             flowSeatChannelLbl: '注入通道',
-            flowSeatChannelDesc: '决定提示词走系统位还是用户位',
+            flowSeatChannelDesc: '',
             flowSeatChannelAuto: '自动',
             flowSeatChannelSys: '系统位',
             flowSeatChannelUser: '用户位',
             flowSeatChannelBoth: '两边都写',
             flowSeatChannelOff: '不注入',
             flowPersonaScopeLbl: '人设作用域',
-            flowPersonaScopeDesc: '决定人设在哪些模式下生效，与通道互不影响',
+            flowPersonaScopeDesc: '',
             flowPersonaScopeWriting: '仅写作',
             flowPersonaScopeAlways: '始终生效',
             flowPersonaScopeOff: '关闭人设',
             flowInjectStrategyLbl: '注入时机',
-            flowInjectStrategyDesc: '每转一圈只写一次，还是逢轮重申',
+            flowInjectStrategyDesc: '',
             flowInjectStrategyTurn: '每轮',
             flowInjectStrategyOnce: '仅首轮',
             flowInjectStrategyInterval: '间隔重申',
@@ -1021,13 +1033,18 @@
             presetLightCore: '轻量骨干',
             presetLightGeminiStrong: '轻量强推理',
             presetLightClaude: '轻量 Claude',
+            localPersonaBarLbl: '本地人设（不随发布）：',
+            localPersonaNoneBtn: '模式默认',
+            localPersonaSaveBtn: '存为本地人设',
+            localPersonaNamePh: '输入人设名称…',
+            localPersonaEmpty: '暂无本地人设',
             promptPlaceholder: '输入全局系统提示词（最多 20,000 字符）…',
             promptClearBtn: '清空',
             promptSaveBtn: '保存',
             promptUnsaved: '未保存',
             promptSavedTip: 'Ctrl/Cmd + Enter 保存',
             modAutoAllow: '工具自动放行',
-            modAutoAllowDesc: '通过 Hook 自动放行指定工具操作',
+            modAutoAllowDesc: '',
             autoAllowModeLbl: '放行范围',
             autoAllowModeDesc: '「含安全命令」会拦截高危破坏性命令',
             autoAllowFiles: '仅文件读写',
@@ -1114,7 +1131,7 @@
                 '- 用词保持具体，说清楚是哪一处、哪一行，不用“一些”“部分”“相关”这类模糊词。'
             },
             modMetrics: '实时状态与用量统计',
-            modMetricsDesc: '底部状态栏、明细浮窗与每轮尾部统计',
+            modMetricsDesc: '',
             secOptional: '可选增强',
             modSuggest: '输入框下一句预测',
             modSuggestDescPre: '按 ',
@@ -1149,18 +1166,18 @@
             addHostOk: '添加',
             secTelemetry: '状态栏与统计',
             layoutLbl: '状态栏密度',
-            layoutDesc: '紧凑嵌在工具栏内；详细展开为独立行',
+            layoutDesc: '',
             layoutCompact: '紧凑',
             layoutDetailed: '详细',
             cacheLbl: '缓存口径',
-            cacheDesc: '展示会话累计或单步命中率',
+            cacheDesc: '',
             cacheSession: '会话累计',
             cacheStep: '单步',
             ctxLimitLbl: '上下文窗口上限',
             ctxLimitDesc: '覆盖宿主默认 256K 压缩阈值，减少长会话过早压缩',
             ctxLimitAuto: '自动',
             compactFxLbl: '压缩流光效果',
-            compactFxDesc: '上下文压缩时在输入框边框显示流光动效',
+            compactFxDesc: '',
             quotaResumeLbl: '配额恢复自动续跑',
             quotaResumeDesc: '配额耗尽后，重置时自动在原会话中发送续跑提示',
             quotaResumeDelayLbl: '重置后缓冲',
@@ -1186,7 +1203,7 @@
             taskWatchdogStalled: '日志静默',
             taskWatchdogResumed: '已唤醒',
             topbarMetricLbl: '顶栏用量显示',
-            topbarMetricDesc: '自定义右上角热力图按钮显示的指标',
+            topbarMetricDesc: '',
             topbarOptQuota: '5h 额度',
             topbarOptSessionTok: '当前会话',
             topbarOptTodayTok: '今日 Token',
@@ -1248,47 +1265,50 @@
           flowAsarAligned: 'Aligned',
           flowAsarFailed: 'Action failed',
           modTheme: 'Codex Light & Dark Theme',
-          modThemeDesc: 'Follows IDE light/dark appearance automatically',
+          modThemeDesc: '',
           compactTypoLbl: 'Compact Typography',
-          compactTypoDesc: 'Tighten line-height to 1.4 & tool row padding',
+          compactTypoDesc: '',
           bubbleTintLbl: 'User Message Bubble Tint',
-          bubbleTintDesc: 'Apply subtle low-saturation tint to user messages',
+          bubbleTintDesc: '',
           overviewQuotaLbl: 'Show Quota in Overview',
-          overviewQuotaDesc: 'Display quota bars in right overview',
+          overviewQuotaDesc: '',
           showClaudeQuotaLbl: 'Show Claude / GPT Quota',
-          showClaudeQuotaDesc: 'Only Gemini quota is shown by default',
+          showClaudeQuotaDesc: '',
           modI18n: 'Chinese UI Localization',
-          modI18nDesc: 'Disable to restore English immediately',
+          modI18nDesc: '',
           localeLbl: 'Display Language',
-          localeDesc: 'Switch live without restarting',
+          localeDesc: '',
           locZhCn: '简体中文',
           locZhSg: '简中·英术',
           locZhTw: '繁體中文',
           locEn: 'English',
           syncAiLangLbl: 'Sync AI Reply Language',
-          syncAiLangDesc: 'Keep agent thinking and replies in UI language',
+          syncAiLangDesc: '',
           secPromptHooks: 'System Prompt & Permissions',
           modFlow: 'Chat Mode & Local Relay',
-          modFlowDesc: 'Adds per-chat mode picker and local relay',
+          modFlowDesc: '',
           flowDefaultModeLbl: 'Default Mode',
-          flowDefaultModeDesc: 'Applied to new conversations',
+          flowDefaultModeDesc: '',
           flowModeDefault: 'Default',
           flowModeWriting: 'Writing',
           flowModeEng: 'Engineering',
           flowModeFull: 'Full',
           flowModeRedteam: 'Redteam',
           flowMaxContLbl: 'Max Continuations',
-          flowMaxContDesc: 'Auto-continue cut-off replies (0 = off)',
+          flowMaxContDesc: '',
           flowRewriteLbl: 'Refusal Rewrite',
-          flowRewriteDesc: 'Retry cleanly with the same model on refusal',
+          flowRewriteDesc: '',
           flowHardeningLbl: 'File Output',
-          flowHardeningDesc: 'Save writing drafts to files',
+          flowHardeningDesc: '',
           flowJudgeLbl: 'Ending Judge',
-          flowJudgeDesc: 'Check incomplete endings via fast model',
+          flowJudgeDesc: '',
           flowSoftenLbl: 'Soften Retry',
-          flowSoftenDesc: 'Soften wording and trim history on retry',
+          flowSoftenDesc: '',
           flowRemapLbl: 'Fallback Model',
-          flowRemapDesc: 'Switch model in Full mode if still blocked',
+          flowRemapDesc: '',
+          foldPromptAdv: 'Advanced injection & templates',
+          foldFlowAdv: 'Advanced recovery & cloak',
+          foldFlowDoctor: 'Diagnostics',
           flowAsarLbl: 'Traffic Redirect',
           flowAsarEnable: 'Enable Redirect',
           flowAsarDisable: 'Restore Default',
@@ -1346,15 +1366,15 @@
           mpQueueEmpty: 'No failover models configured',
           mpNativeSyncFirst: 'Sync this model into the native list first.',
           modCustomPrompt: 'System-Level Custom Prompt',
-          modCustomPromptDesc: 'Global & per-mode prompts (inherited by subagents)',
+          modCustomPromptDesc: '',
           promptModeLbl: 'Injection Method',
-          promptModeDescProxy: 'Injected on outbound requests with zero history bloat',
-          promptModeDescHook: 'Injected via native Hook with fingerprint dedup',
+          promptModeDescProxy: '',
+          promptModeDescHook: '',
           promptModePreInv: 'Hook',
           promptModeProxy: 'Proxy',
           promptTimingLbl: 'Injection Frequency',
-          promptTimingDescSession: 'Once per session, zero context growth',
-          promptTimingDescEvery: 'Reinforced on every turn tail without saving to history',
+          promptTimingDescSession: '',
+          promptTimingDescEvery: '',
           promptTimingSession: 'Per Session',
           promptTimingEvery: 'Every Turn',
           promptProxyWarnNeedFlow: 'Enable Local Relay & Traffic Redirect in Relay tab first',
@@ -1369,19 +1389,19 @@
           promptTabPersona: 'Persona',
           promptTabRedteam: 'Redteam',
           flowSeatChannelLbl: 'Injection Channel',
-          flowSeatChannelDesc: 'Whether the seat is written into the system slot or the user slot',
+          flowSeatChannelDesc: '',
           flowSeatChannelAuto: 'Auto',
           flowSeatChannelSys: 'System',
           flowSeatChannelUser: 'User',
           flowSeatChannelBoth: 'Both',
           flowSeatChannelOff: 'Off',
           flowPersonaScopeLbl: 'Persona Scope',
-          flowPersonaScopeDesc: 'Which modes carry the persona; independent of the channel',
+          flowPersonaScopeDesc: '',
           flowPersonaScopeWriting: 'Writing only',
           flowPersonaScopeAlways: 'Always',
           flowPersonaScopeOff: 'Persona off',
           flowInjectStrategyLbl: 'Injection Timing',
-          flowInjectStrategyDesc: 'Write once per turn, or repeat on every turn',
+          flowInjectStrategyDesc: '',
           flowInjectStrategyTurn: 'Per turn',
           flowInjectStrategyOnce: 'First turn',
           flowInjectStrategyInterval: 'Interval',
@@ -1405,13 +1425,18 @@
           presetLightCore: 'Light Core',
           presetLightGeminiStrong: 'Light Strong',
           presetLightClaude: 'Light Claude',
+          localPersonaBarLbl: 'Local personas (local only):',
+          localPersonaNoneBtn: 'Mode default',
+          localPersonaSaveBtn: 'Save local',
+          localPersonaNamePh: 'Persona name...',
+          localPersonaEmpty: 'No local personas',
           promptPlaceholder: 'Enter global system prompt (max 20,000 chars)…',
           promptClearBtn: 'Clear',
           promptSaveBtn: 'Save',
           promptUnsaved: 'Unsaved',
           promptSavedTip: 'Ctrl/Cmd + Enter to save',
           modAutoAllow: 'Auto-Allow Tools',
-          modAutoAllowDesc: 'Approve selected tools automatically via Hook',
+          modAutoAllowDesc: '',
           autoAllowModeLbl: 'Scope',
           autoAllowModeDesc: 'Safe Commands guards against destructive shell commands',
           autoAllowFiles: 'Files Only',
@@ -1475,7 +1500,7 @@
               '- When something cannot be finished, say exactly where it stopped and what is needed.'
           },
           modMetrics: 'Live Status & Telemetry',
-          modMetricsDesc: 'Bottom status bar, detail popover, and turn footer stats',
+          modMetricsDesc: '',
           secOptional: 'Optional Add-ons',
           modSuggest: 'Prompt Suggestions',
           modSuggestDescPre: 'Press ',
@@ -1510,18 +1535,18 @@
           addHostOk: 'Add',
           secTelemetry: 'Status Bar & Telemetry',
           layoutLbl: 'Bar Density',
-          layoutDesc: 'Compact inline or Detailed dedicated row',
+          layoutDesc: '',
           layoutCompact: 'Compact',
           layoutDetailed: 'Detailed',
           cacheLbl: 'Cache Scope',
-          cacheDesc: 'Cumulative session or last-step hit rate',
+          cacheDesc: '',
           cacheSession: 'Session',
           cacheStep: 'Step',
           ctxLimitLbl: 'Context Window Limit',
           ctxLimitDesc: 'Override the host default 256K compaction threshold',
           ctxLimitAuto: 'Auto',
           compactFxLbl: 'Compaction Aurora Glow',
-          compactFxDesc: 'Animated rim glow on the composer during context compaction',
+          compactFxDesc: '',
           quotaResumeLbl: 'Quota Auto-Resume',
           quotaResumeDesc: 'After the pool is exhausted, send a resume prompt once it resets',
           quotaResumeDelayLbl: 'Delay after reset',
@@ -1548,7 +1573,7 @@
           taskWatchdogStalled: 'Log silence',
           taskWatchdogResumed: 'Resumed',
           topbarMetricLbl: 'Topbar Usage Badge',
-          topbarMetricDesc: 'Choose what the top-right heatmap button displays',
+          topbarMetricDesc: '',
           topbarOptQuota: '5h Quota',
           topbarOptSessionTok: 'Session',
           topbarOptTodayTok: 'Today Tok',
@@ -1709,6 +1734,24 @@
             settingsFlowPending.delete(reqId);
             resolve({ ok: false, error: 'binding threw' });
           }
+        });
+      }
+
+      let localPersonasState = { loaded: false, items: [], activeId: '' };
+      function refreshLocalPersonasList(force = false) {
+        if (!force && localPersonasState.loaded) return;
+        void callSettingsFlowBinding('__agFlowPersonaAction', { action: 'list' }).then((res) => {
+          if (!res || !res.ok) return;
+          localPersonasState = {
+            loaded: true,
+            items: Array.isArray(res.items) ? res.items : [],
+            activeId: String(res.activeId || '')
+          };
+          if (uiState.config && uiState.config.flow) {
+            uiState.config.flow.activeLocalPersona = localPersonasState.activeId;
+          }
+          const bar = document.getElementById('ag-s-local-persona-bar');
+          if (bar) renderPane();
         });
       }
 
@@ -5835,57 +5878,11 @@
           '<div id="ag-s-sub-custom-prompt" class="ag-s-subrow-stack"' +
           (sp.enabled ? '' : ' hidden') +
           '>' +
-          // Always visible across all scope tabs: Injection Method (Proxy / Hook)
-          '<div class="ag-s-sub-head">' +
-          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
-          escHtml(s.promptModeLbl) +
-          '</div><div id="ag-s-prompt-mode-desc" class="ag-s-sub-desc">' +
-          escHtml(promptModeDescText) +
-          '</div></div>' +
-          '<div class="ag-s-seg" role="group" aria-label="' +
-          escHtml(s.promptModeLbl) +
-          '">' +
-          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.mode" data-val="flow-proxy" aria-pressed="' +
-          (isProxySpMode ? 'true' : 'false') +
-          '">' +
-          escHtml(s.promptModeProxy) +
-          '</button>' +
-          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.mode" data-val="pre-invocation" aria-pressed="' +
-          (!isProxySpMode ? 'true' : 'false') +
-          '">' +
-          escHtml(s.promptModePreInv) +
-          '</button>' +
-          '</div>' +
-          '</div>' +
-          // Always visible across all scope tabs: Injection Timing (Per Session / Every Turn)
-          '<div class="ag-s-sub-head">' +
-          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
-          escHtml(s.promptTimingLbl) +
-          '</div><div id="ag-s-prompt-timing-desc" class="ag-s-sub-desc">' +
-          escHtml(promptTimingDescText) +
-          '</div></div>' +
-          '<div class="ag-s-seg" role="group" aria-label="' +
-          escHtml(s.promptTimingLbl) +
-          '">' +
-          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.everyInvocation" data-val="false" aria-pressed="' +
-          (!sp.everyInvocation ? 'true' : 'false') +
-          '">' +
-          escHtml(s.promptTimingSession) +
-          '</button>' +
-          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.everyInvocation" data-val="true" aria-pressed="' +
-          (sp.everyInvocation ? 'true' : 'false') +
-          '">' +
-          escHtml(s.promptTimingEvery) +
-          '</button>' +
-          '</div>' +
-          '</div>' +
           '<div id="ag-s-prompt-proxy-warn" class="ag-s-warn-note"' +
           (promptProxyWarnText ? '' : ' hidden') +
           '>' +
           escHtml(promptProxyWarnText) +
           '</div>' +
-          // 三个正交控件：通道 / 人设作用域 / 注入时机，互相独立，任何一键都不会把另两组置灰。
-          seatControlHtml +
           // Scope tabs
           '<div class="ag-s-sub-head">' +
           '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
@@ -5911,6 +5908,116 @@
           }).join('') +
           '</div>' +
           '</div>' +
+          (curTab === 'persona'
+            ? '<div id="ag-s-local-persona-bar" class="ag-s-preset-bar ag-s-local-persona-bar">' +
+              '<span class="ag-s-preset-lbl">' +
+              escHtml(s.localPersonaBarLbl) +
+              '</span>' +
+              '<button type="button" class="ag-s-preset-btn' +
+              (!fl.activeLocalPersona && !String(fl.personaFull || '').trim() ? ' is-active' : '') +
+              '" data-local-persona-apply="">' +
+              escHtml(s.localPersonaNoneBtn) +
+              '</button>' +
+              (localPersonasState.items || [])
+                .map((lp) => {
+                  const isAct = String(fl.activeLocalPersona || '') === String(lp.id || '');
+                  return (
+                    '<button type="button" class="ag-s-preset-btn' +
+                    (isAct ? ' is-active' : '') +
+                    '" data-local-persona-apply="' +
+                    escHtml(lp.id) +
+                    '" title="' +
+                    escHtml((lp.note ? lp.note + ' · ' : '') + lp.charCount + ' / 20,000') +
+                    '">' +
+                    escHtml(lp.name || lp.id) +
+                    '</button>'
+                  );
+                })
+                .join('') +
+              '<input type="text" id="ag-s-local-persona-name" class="ag-s-local-persona-input" placeholder="' +
+              escHtml(s.localPersonaNamePh) +
+              '" />' +
+              '<button type="button" id="ag-s-local-persona-save" class="ag-s-preset-btn">' +
+              escHtml(s.localPersonaSaveBtn) +
+              '</button>' +
+              '</div>'
+            : '') +
+          '<textarea id="ag-s-prompt-textarea" class="ag-s-textarea" data-ag-tab="' +
+          curTab +
+          '" placeholder="' +
+          escHtml(promptPlaceholderText) +
+          '">' +
+          escHtml(draftVal) +
+          '</textarea>' +
+          '<div class="ag-s-prompt-foot">' +
+          '<span id="ag-s-prompt-meta" class="ag-s-prompt-meta' +
+          (draftVal.length > promptTabMax ? ' is-over' : '') +
+          '" title="' +
+          escHtml(draftVal.length > promptTabMax ? promptOverHint(s, promptTabMax) : '') +
+          '">' +
+          escHtml(draftVal.length + ' / ' + promptTabMax + ' · ' + (isDirty ? s.promptUnsaved : s.promptSavedTip)) +
+          '</span>' +
+          '<div class="ag-s-prompt-actions">' +
+          '<button type="button" id="ag-s-prompt-clear" class="ag-s-btn-secondary">' +
+          escHtml(s.promptClearBtn) +
+          '</button>' +
+          '<button type="button" id="ag-s-prompt-save" class="ag-s-btn-primary"' +
+          (isDirty ? '' : ' disabled') +
+          '>' +
+          escHtml(s.promptSaveBtn) +
+          '</button>' +
+          '</div>' +
+          '</div>' +
+          // 渐进式披露：底层注入参数、快捷模板与敏感词扫描默认折叠，不干扰日常编辑
+          '<details class="ag-s-fold">' +
+          '<summary class="ag-s-fold-sum">' +
+          escHtml(s.foldPromptAdv) +
+          '</summary>' +
+          '<div class="ag-s-fold-body">' +
+          '<div class="ag-s-sub-head">' +
+          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
+          escHtml(s.promptModeLbl) +
+          '</div><div id="ag-s-prompt-mode-desc" class="ag-s-sub-desc">' +
+          escHtml(promptModeDescText) +
+          '</div></div>' +
+          '<div class="ag-s-seg" role="group" aria-label="' +
+          escHtml(s.promptModeLbl) +
+          '">' +
+          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.mode" data-val="flow-proxy" aria-pressed="' +
+          (isProxySpMode ? 'true' : 'false') +
+          '">' +
+          escHtml(s.promptModeProxy) +
+          '</button>' +
+          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.mode" data-val="pre-invocation" aria-pressed="' +
+          (!isProxySpMode ? 'true' : 'false') +
+          '">' +
+          escHtml(s.promptModePreInv) +
+          '</button>' +
+          '</div>' +
+          '</div>' +
+          '<div class="ag-s-sub-head">' +
+          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
+          escHtml(s.promptTimingLbl) +
+          '</div><div id="ag-s-prompt-timing-desc" class="ag-s-sub-desc">' +
+          escHtml(promptTimingDescText) +
+          '</div></div>' +
+          '<div class="ag-s-seg" role="group" aria-label="' +
+          escHtml(s.promptTimingLbl) +
+          '">' +
+          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.everyInvocation" data-val="false" aria-pressed="' +
+          (!sp.everyInvocation ? 'true' : 'false') +
+          '">' +
+          escHtml(s.promptTimingSession) +
+          '</button>' +
+          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.everyInvocation" data-val="true" aria-pressed="' +
+          (sp.everyInvocation ? 'true' : 'false') +
+          '">' +
+          escHtml(s.promptTimingEvery) +
+          '</button>' +
+          '</div>' +
+          '</div>' +
+          // 三个正交控件：通道 / 人设作用域 / 注入时机，互相独立，任何一键都不会把另两组置灰。
+          seatControlHtml +
           '<div id="ag-s-prompt-preset-bar" class="ag-s-preset-bar">' +
           '<span class="ag-s-preset-lbl">' +
           escHtml(s.promptPresetLbl) +
@@ -5937,33 +6044,9 @@
           escHtml(s.presetLightClaude) +
           '</button>' +
           '</div>' +
-          '<textarea id="ag-s-prompt-textarea" class="ag-s-textarea" data-ag-tab="' +
-          curTab +
-          '" placeholder="' +
-          escHtml(promptPlaceholderText) +
-          '">' +
-          escHtml(draftVal) +
-          '</textarea>' +
           hotwordBarHtml +
-          '<div class="ag-s-prompt-foot">' +
-          '<span id="ag-s-prompt-meta" class="ag-s-prompt-meta' +
-          (draftVal.length > promptTabMax ? ' is-over' : '') +
-          '" title="' +
-          escHtml(draftVal.length > promptTabMax ? promptOverHint(s, promptTabMax) : '') +
-          '">' +
-          escHtml(draftVal.length + ' / ' + promptTabMax + ' · ' + (isDirty ? s.promptUnsaved : s.promptSavedTip)) +
-          '</span>' +
-          '<div class="ag-s-prompt-actions">' +
-          '<button type="button" id="ag-s-prompt-clear" class="ag-s-btn-secondary">' +
-          escHtml(s.promptClearBtn) +
-          '</button>' +
-          '<button type="button" id="ag-s-prompt-save" class="ag-s-btn-primary"' +
-          (isDirty ? '' : ' disabled') +
-          '>' +
-          escHtml(s.promptSaveBtn) +
-          '</button>' +
           '</div>' +
-          '</div>' +
+          '</details>' +
           '</div>' +
           '</div>' +
           // PreToolUse Auto-Allow Hook
@@ -6112,8 +6195,11 @@
           '</div>' +
           '</div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-rewrite">' + escHtml(s.flowRewriteLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowRewriteDesc) + '</div></div><input id="ag-s-sw-flow-rewrite" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.refusalRewrite" ' + (fl.refusalRewrite ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-hardening">' + escHtml(s.flowHardeningLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowHardeningDesc) + '</div></div><input id="ag-s-sw-flow-hardening" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.outputChannelHardening" ' + (fl.outputChannelHardening ? 'checked' : '') + ' /></div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-soften">' + escHtml(s.flowSoftenLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowSoftenDesc) + '</div></div><input id="ag-s-sw-flow-soften" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.softenEnabled" ' + (fl.softenEnabled ? 'checked' : '') + ' /></div></div>' +
+          '<details class="ag-s-fold ag-s-fold-in-card">' +
+          '<summary class="ag-s-fold-sum">' + escHtml(s.foldFlowAdv) + '</summary>' +
+          '<div class="ag-s-fold-rows">' +
+          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-hardening">' + escHtml(s.flowHardeningLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowHardeningDesc) + '</div></div><input id="ag-s-sw-flow-hardening" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.outputChannelHardening" ' + (fl.outputChannelHardening ? 'checked' : '') + ' /></div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-judge">' + escHtml(s.flowJudgeLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowJudgeDesc) + '</div></div><div class="ag-s-picker-controls">' +
           '<button type="button" id="ag-s-flow-judge-trigger" class="ag-s-pill-trigger" data-model-picker-target="flow.judgeModel" aria-haspopup="menu" aria-expanded="false">' +
           '<span class="ag-s-trigger-text"><span id="ag-s-flow-judge-name">' + escHtml(judgeSelInfo.family.name) + '</span><span id="ag-s-flow-judge-effort" class="ag-s-trigger-effort"' + (judgeSelInfo.effortLabel ? '' : ' hidden') + '>' + escHtml(judgeSelInfo.effortLabel || '') + '</span></span>' +
@@ -6136,19 +6222,23 @@
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-strip-safety">' + escHtml(s.flowStripSafetyLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowStripSafetyDesc) + '</div></div><input id="ag-s-sw-flow-strip-safety" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.stripHostSafetyBlock" ' + (fl.stripHostSafetyBlock ? 'checked' : '') + ' /></div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-strip-guardian">' + escHtml(s.flowStripGuardianLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowStripGuardianDesc) + '</div></div><input id="ag-s-sw-flow-strip-guardian" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.stripRuntimeGuardian" ' + (fl.stripRuntimeGuardian ? 'checked' : '') + ' /></div></div>' +
           '</div>' +
+          '</details>' +
           '</div>' +
-          // 诊断台：四项实测值，回答“为什么还是 256k”“谁在写系统提示”这类问题。
+          '</div>' +
+          // 诊断台：默认折叠，点开按需看四项实测值，不再占半屏。
           '<div id="ag-s-flow-doctor-wrap"' +
           (flowOn ? '' : ' hidden') +
           '>' +
-          '<div class="ag-s-section-head"><span class="ag-s-section-title">' +
-          escHtml(s.secFlowDoctor) +
-          '</span></div>' +
-          '<div id="ag-s-flow-doctor-card" class="ag-s-card">' +
+          '<details id="ag-s-flow-doctor-fold" class="ag-s-fold ag-s-fold-card">' +
+          '<summary class="ag-s-fold-sum">' +
+          escHtml(s.foldFlowDoctor) +
+          '</summary>' +
+          '<div id="ag-s-flow-doctor-card" class="ag-s-fold-doctor">' +
           doctorCardHtml +
           '</div>' +
+          '</details>' +
           '</div>' +
-          '</div>' + +
+          '</div>' +
           // ==================== TAB 4: Magpie Gateway ====================
           '<div class="ag-s-tab-panel" data-settings-panel="magpie"' +
           (curSection === 'magpie' ? '' : ' hidden') +
@@ -6802,7 +6892,66 @@
               renderPane();
               // 换页签就是换正文，热词提示得跟着重算。
               triggerPromptHotScan(getDraftForTab(nextTab), true);
+              if (nextTab === 'persona') refreshLocalPersonasList(true);
             }
+            return;
+          }
+
+          const localPersonaApplyBtn =
+            ev.target && ev.target.closest ? ev.target.closest('[data-local-persona-apply]') : null;
+          if (localPersonaApplyBtn) {
+            const targetId = String(localPersonaApplyBtn.getAttribute('data-local-persona-apply') || '');
+            void callSettingsFlowBinding('__agFlowPersonaAction', { action: 'apply', id: targetId }).then((res) => {
+              if (!res || !res.ok) return;
+              localPersonasState = {
+                loaded: true,
+                items: Array.isArray(res.items) ? res.items : localPersonasState.items,
+                activeId: String(res.activeId || '')
+              };
+              const appliedText = targetId && res.applied ? String(res.applied.content || '') : '';
+              if (uiState.config && uiState.config.flow) {
+                uiState.config.flow.activeLocalPersona = localPersonasState.activeId;
+                uiState.config.flow.personaFull = appliedText;
+                uiState.config.flow.writingSeat = appliedText;
+              }
+              promptDrafts.persona = appliedText;
+              promptDrafts.writing = appliedText;
+              renderPane();
+              triggerPromptHotScan(appliedText, true);
+            });
+            return;
+          }
+
+          if (ev.target && ev.target.closest && ev.target.closest('#ag-s-local-persona-save')) {
+            const nameEl = document.getElementById('ag-s-local-persona-name');
+            const ta = document.getElementById('ag-s-prompt-textarea');
+            const nameVal = nameEl ? String(nameEl.value || '').trim() : '';
+            const bodyVal = ta ? String(ta.value || '') : getDraftForTab('persona');
+            if (!nameVal || !bodyVal.trim()) {
+              if (nameEl) nameEl.focus();
+              return;
+            }
+            void callSettingsFlowBinding('__agFlowPersonaAction', {
+              action: 'save',
+              name: nameVal,
+              content: bodyVal,
+              apply: true
+            }).then((res) => {
+              if (!res || !res.ok) return;
+              localPersonasState = {
+                loaded: true,
+                items: Array.isArray(res.items) ? res.items : localPersonasState.items,
+                activeId: String(res.activeId || '')
+              };
+              if (uiState.config && uiState.config.flow) {
+                uiState.config.flow.activeLocalPersona = localPersonasState.activeId;
+                uiState.config.flow.personaFull = bodyVal;
+                uiState.config.flow.writingSeat = bodyVal;
+              }
+              promptDrafts.persona = bodyVal;
+              promptDrafts.writing = bodyVal;
+              renderPane();
+            });
             return;
           }
 
@@ -6810,7 +6959,21 @@
           if (presetBtn) {
             const pKey = presetBtn.getAttribute('data-prompt-preset');
             const s = getStrings();
-            const tpl = s.presets && pKey ? s.presets[pKey] : '';
+            // 轻量模板优先从 boot.lightweightSeats 单一事实源读取（源自 presets-loader.mjs），离线时再回退本地词典。
+            const bootLightKey =
+              pKey === 'lightCore'
+                ? 'coreSeat'
+                : pKey === 'lightGeminiStrong'
+                  ? 'geminiStrong'
+                  : pKey === 'lightClaude'
+                    ? 'claude'
+                    : '';
+            const curLoc = resolveLocale();
+            const bootPack =
+              bootLightKey && boot && boot.lightweightSeats
+                ? boot.lightweightSeats[curLoc] || boot.lightweightSeats['zh-CN'] || null
+                : null;
+            const tpl = (bootPack && bootPack[bootLightKey]) || (s.presets && pKey ? s.presets[pKey] : '');
             if (tpl) {
               commitPromptForTab(activePromptTab, tpl);
               triggerPromptHotScan(tpl, true);

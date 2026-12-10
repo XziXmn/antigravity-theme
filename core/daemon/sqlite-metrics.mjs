@@ -18,23 +18,24 @@ import {
   formatContextLimitLabel,
   buildInlineTelemetryHtml,
   buildMetricsTooltipHtml,
-  buildTurnSummaries
+  buildTurnSummaries,
+  shortModelDisplaySafe
 } from './telemetry-renderer.mjs';
 import { estimateRequestCostUsd } from './usage-analytics.mjs';
 
+/**
+ * 紧凑短名：先交给渲染层统一清洗（渠道尾缀、括号、网关前缀、档位），Gemini 家族再缩到词干，
+ * 这样左下角既不会出现 `DeepSeek V4.1 Flash · Com` 这种把「当前」徽章挤掉的半截尾巴，
+ * 也保留了 `Neon` / `Hydrogen` / `3.8 Flash` 一贯的短名风格。
+ */
 function shortModelDisplay(name) {
-  const clean = String(name || '').replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+  const clean = shortModelDisplaySafe(name);
   if (!clean) return 'Unknown';
   const g4 = clean.match(/^gemini[\s-]+4[\s-]+([a-z0-9]+)/i);
   if (g4) return g4[1].charAt(0).toUpperCase() + g4[1].slice(1).toLowerCase();
   const gVer = clean.match(/^gemini[\s-]+(\d+(?:\.\d+)?)[\s-]+(pro|flash)/i);
   if (gVer) return `${gVer[1]} ${gVer[2].charAt(0).toUpperCase()}${gVer[2].slice(1).toLowerCase()}`;
-  // Gateway ids arrive as `provider/model:effort`; the compact pill wants just the model stem.
-  const stripped = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean;
-  return stripped
-    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i, '')
-    .replace(/-(?:high|xhigh|medium|low|trial|n|extra[\s_-]*high)$/i, '')
-    .trim();
+  return clean;
 }
 
 function buildContextBreakdown(last, contextLimitTokens, compactedPending, summaryTokens, valid = []) {
@@ -364,14 +365,15 @@ export function classifyCacheDrop({
 
 const QUOTA_EXHAUSTED_HINT_RE = /(?:QUOTA_EXHAUSTED|quota\s+exhausted|exhausted\s+your\s+capacity|model\s+quota|rate\s+limit\s+reached|usage\s+limit\s+reached|配额已耗尽|额度已用尽)/i;
 
-function buildModelContexts(valid, checkpointCount) {
+function buildModelContexts(valid, checkpointCount, resolveModelLimit = null) {
   const hasOrchestrator = valid.some((g) => g.role === 'execution' || g.role === 'planner' || /orchestrator/i.test(g.modelName || ''));
   const map = new Map();
   let lastKey = '';
   for (const g of valid) {
     const used = g.ctx > 0 ? g.ctx : g.ctxUsed || 0;
     if (used <= 0 || !g.modelName) continue;
-    const maxTok = g.maxCtx > 0 && used <= g.maxCtx ? g.maxCtx : null;
+    const resolvedByPolicy = typeof resolveModelLimit === 'function' ? Number(resolveModelLimit(g) || 0) : 0;
+    const maxTok = resolvedByPolicy > 0 ? resolvedByPolicy : g.maxCtx > 0 ? g.maxCtx : null;
     const role = hasOrchestrator ? (g.role || 'planner') : '';
     const shortName = shortModelDisplay(g.modelName);
     const key = `${role}:${shortName.toLowerCase()}`;
@@ -444,7 +446,17 @@ export function resolveContextLimitWithSource({
   return { limit: fallback, source: 'fallback', magpieLim: 0 };
 }
 
-export function createMetricsReader({ getDatabaseSync, getConfig, getSessionContextLimit, getMagpieContextWindow, getMagpieCatalogSig }) {
+export function createMetricsReader({
+  getDatabaseSync,
+  getConfig,
+  // The parameter must not share a name with the accessor declared at the bottom of this factory:
+  // a function declaration hoists over the destructured binding, so `getSessionContextLimit(cid)`
+  // silently returned this module's own cache, which is how a 256k executor window got promoted to
+  // an explicit "session override" and pinned every later turn.
+  getSessionContextLimit: readSessionOverride,
+  getMagpieContextWindow,
+  getMagpieCatalogSig
+}) {
   const metricsCache = new Map();
   const incrementalMetricsMap = new Map();
   const trajToCascadeMap = new Map();
@@ -511,7 +523,10 @@ export function createMetricsReader({ getDatabaseSync, getConfig, getSessionCont
     const fallbackLim = cfg.fallbackContextLimit || 256000;
     // A per-conversation override outranks every configured tier, so it has to participate in the
     // cache signature: without it the pill kept showing the previous denominator after a switch.
-    const sessionLim = Math.max(0, Math.round(Number(typeof getSessionContextLimit === 'function' ? getSessionContextLimit(cascadeId) : 0) || 0));
+    const sessionLim = Math.max(
+      0,
+      Math.round(Number(typeof readSessionOverride === 'function' ? readSessionOverride(cascadeId) : 0) || 0)
+    );
     const magpieSig = String((typeof getMagpieCatalogSig === 'function' ? getMagpieCatalogSig() : '') || '');
     const telemetryLayout = cfg.telemetryLayout === 'detailed' ? 'detailed' : 'compact';
     const telemetryCacheMode = cfg.telemetryCacheMode === 'step' ? 'step' : 'session';
@@ -801,15 +816,17 @@ export function createMetricsReader({ getDatabaseSync, getConfig, getSessionCont
           }
         }
       }
+      const lookupMagpieWindow = (item) => {
+        if (typeof getMagpieContextWindow !== 'function' || !item) return 0;
+        const fromActual = item.actualModelId ? Math.round(Number(getMagpieContextWindow(item.actualModelId) || 0)) : 0;
+        if (fromActual > 0) return fromActual;
+        const fromLabel = item.modelName ? Math.round(Number(getMagpieContextWindow(item.modelName) || 0)) : 0;
+        return fromLabel > 0 ? fromLabel : 0;
+      };
       const contextLimitResolution = resolveContextLimitWithSource({
         sessionLim,
         manualLim,
-        magpieLim:
-          Math.round(
-            Number(
-              typeof getMagpieContextWindow === 'function' ? getMagpieContextWindow(last.modelName || '') : 0
-            ) || 0
-          ) || 0,
+        magpieLim: lookupMagpieWindow(last),
         nativeLim: nativeContextLimit,
         fallbackLim
       });
@@ -1115,7 +1132,16 @@ export function createMetricsReader({ getDatabaseSync, getConfig, getSessionCont
       const genErrors = inc.items.filter((it) => it && it.errCode === 1).length;
       const totalErrorCount = stepErrorCount + genErrors;
 
-      const multiModels = buildModelContexts(valid, checkpointCount);
+      const multiModels = buildModelContexts(valid, checkpointCount, (g) => {
+        const res = resolveContextLimitWithSource({
+          sessionLim,
+          manualLim,
+          magpieLim: lookupMagpieWindow(g),
+          nativeLim: g.maxCtx > 0 ? g.maxCtx : 0,
+          fallbackLim
+        });
+        return res.limit;
+      });
 
       const tooltipHtml = buildMetricsTooltipHtml({
         genIdx: last.idx + 1,
@@ -1353,10 +1379,20 @@ export function createMetricsReader({ getDatabaseSync, getConfig, getSessionCont
     return raw;
   }
 
-  function getSessionContextLimit(cascadeId) {
+  /**
+   * What this reader last resolved for a conversation, kept only so the picker can render a
+   * denominator it already paid to compute. It is NOT the user's override: the override lives in
+   * the daemon's own map and comes in through `readSessionOverride`.
+   */
+  function getCachedSessionContextLimit(cascadeId) {
     const cid = String(cascadeId || '').trim();
     return cid ? sessionContextLimitMap.get(cid) || 0 : 0;
   }
 
-  return { parseConversationMetrics, extractTitleSnippets, resolveCascadeId, getSessionContextLimit };
+  return {
+    parseConversationMetrics,
+    extractTitleSnippets,
+    resolveCascadeId,
+    getSessionContextLimit: getCachedSessionContextLimit
+  };
 }
