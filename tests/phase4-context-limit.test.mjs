@@ -319,7 +319,7 @@ test('turn summaries: a session override becomes the denominator', () => {
   assert.equal(turns[0].ctxPct, 26);
 });
 
-test('telemetry tooltip: source badge and the four quick tiers are rendered', () => {
+test('telemetry tooltip: the context limit badge leaves the eyebrow row and hides detail in the tooltip', () => {
   const last = {
     idx: 0,
     ctx: 128000,
@@ -335,53 +335,114 @@ test('telemetry tooltip: source badge and the four quick tiers are rendered', ()
     outTok: 100,
     replace: (x) => x
   };
-  const html = buildMetricsTooltipHtml({
-    genIdx: 1,
-    streamTps: 20,
-    e2eTps: 20,
-    streamTpsValid: true,
-    last,
-    lastCacheRate: '0.0%',
-    ctxPct: 25,
-    contextLimitTokens: 500000,
-    contextLimitSource: 'session',
-    sessionContextLimit: 500000,
-    limitKStr: '500K',
-    remainCtx: 372000,
-    compactedPending: false,
-    compactSummaryKb: 0,
-    compactingNow: false,
-    slashCompactHint: false,
-    generatingPending: false,
-    pendingRetrying: false,
-    lastErrorMsg: '',
-    turnSteps: 4,
-    turnOut: 100,
-    turnThink: 0,
-    turnResp: 100,
-    turnDur: 5,
-    userStepsCount: 1,
-    validCount: 1,
-    totalStepsCount: 4,
-    totalIn: 1000,
-    totalCacheWrite: 0,
-    totalCache: 0,
-    totalPrompt: 1000,
-    sessionCacheRate: '0.0%',
-    totalOut: 100,
-    totalThink: 0,
-    totalResp: 100
-  });
+  const build = (contextLimitSource, extra = {}) =>
+    buildMetricsTooltipHtml({
+      genIdx: 1,
+      streamTps: 20,
+      e2eTps: 20,
+      streamTpsValid: true,
+      last,
+      lastCacheRate: '0.0%',
+      ctxPct: 25,
+      contextLimitTokens: 500000,
+      contextLimitSource,
+      sessionContextLimit: 0,
+      limitKStr: '500K',
+      remainCtx: 372000,
+      compactedPending: false,
+      compactSummaryKb: 0,
+      compactingNow: false,
+      slashCompactHint: false,
+      generatingPending: false,
+      pendingRetrying: false,
+      lastErrorMsg: '',
+      turnSteps: 4,
+      turnOut: 100,
+      turnThink: 0,
+      turnResp: 100,
+      turnDur: 5,
+      userStepsCount: 1,
+      validCount: 1,
+      totalStepsCount: 4,
+      totalIn: 1000,
+      totalCacheWrite: 0,
+      totalCache: 0,
+      totalPrompt: 1000,
+      sessionCacheRate: '0.0%',
+      totalOut: 100,
+      totalThink: 0,
+      totalResp: 100,
+      ...extra
+    });
 
-  assert.ok(html.includes('ag-tt-ctx-src'), 'source badge must exist');
-  assert.ok(html.includes('data-src="session"'), 'source badge must say session');
-  assert.ok(html.includes('会话覆写'), 'source badge must be readable');
+  // 眉标行不再出现彩色胶囊，也不再暴露内部工程术语。
+  for (const [src, forbidden] of [
+    ['session', '会话覆写'],
+    ['global', '全局档位'],
+    ['magpie', 'Magpie 目录'],
+    ['protobuf', '宿主上报'],
+    ['fallback', '默认兜底']
+  ]) {
+    const html = build(src);
+    assert.ok(!html.includes('class="ag-tt-ctx-src"'), `no source pill for ${src}`);
+    assert.ok(!html.includes(`>${forbidden}<`), `no internal jargon "${forbidden}" as visible text for ${src}`);
+    assert.ok(html.includes(`data-ctx-src="${src}"`), `capacity keeps its source attribute for ${src}`);
+    assert.match(html, /class="ag-tt-ctx-cap"[^>]*title="上限来源：/, `capacity carries a source tooltip for ${src}`);
+  }
+
+  // 悬停文案必须是白话，且带上真实窗口数值。
+  assert.match(build('session'), /title="上限来源：本会话手动指定（500K）"/);
+  assert.match(build('global'), /title="上限来源：设置页全局档位（500K）"/);
+  assert.match(build('magpie'), /title="上限来源：自动识别 · Magpie 模型目录（500K）"/);
+  assert.match(build('protobuf'), /title="上限来源：自动识别 · Antigravity 模型上限（500K）"/);
+  assert.match(build('fallback'), /title="上限来源：默认估算（500K）"/);
+
+  // 只有「下方四档按钮看不出」的状态才补无框弱副标题。
+  assert.match(build('global'), /<span class="ag-tt-ctx-src-sub" data-ctx-src="global"[^>]*>全局设置<\/span>/);
+  assert.match(build('fallback'), /<span class="ag-tt-ctx-src-sub" data-ctx-src="fallback"[^>]*>估算上限<\/span>/);
+  assert.ok(!build('session').includes('ag-tt-ctx-src-sub'), 'session needs no extra sub label');
+  assert.ok(!build('magpie').includes('ag-tt-ctx-src-sub'), 'magpie needs no extra sub label');
+  assert.ok(!build('protobuf').includes('ag-tt-ctx-src-sub'), 'protobuf needs no extra sub label');
+
+  const html = build('session', { sessionContextLimit: 500000 });
   assert.equal((html.match(/data-ag-ctx-limit="/g) || []).length, 4);
   assert.match(html, /data-ag-ctx-limit="500000" aria-pressed="true"/);
-  // 单模型会话没有左下角「当前」徽章，右列顶行才需要补一个模型名；多模型的断言见下一条用例。
-  assert.ok(html.includes('<span class="ag-tt-col-title">运行指标</span>'), 'right column keeps its label');
-  assert.match(html, /<span class="ag-tt-col-sub" title="m">m<\/span>/, 'a single-model session still names the model');
+  // 列眉标已取消：两列首行直接平齐，不再有「上下文窗口」「运行指标」灰字。
+  assert.ok(!html.includes('ag-tt-col-title'), 'column eyebrow labels are gone');
+  assert.ok(!html.includes('ag-tt-col-top'), 'column eyebrow row is gone');
+  assert.ok(!html.includes('>上下文窗口<'), 'context column label removed');
+  assert.ok(!html.includes('>运行指标<'), 'stats column label removed');
+  // 单模型会话的名称改为顶栏柔和附注；多模型的断言见下一条用例。
+  assert.match(
+    html,
+    /<span class="ag-tt-hdr-left">会话统计<span class="ag-tt-hdr-model" title="m">m<\/span>/,
+    'a single-model session names the model in the header'
+  );
   assert.ok(html.includes('会话累计（全模型合计）'), 'session totals must be labelled as cross-model');
+});
+
+test('telemetry tooltip: popover has no scrollbar and quota is inlined into the stats column', () => {
+  const css = fs.readFileSync(new URL('../core/styles/30-telemetry.css', import.meta.url), 'utf8');
+  const ui = fs.readFileSync(new URL('../core/runtime/50-telemetry-ui.js', import.meta.url), 'utf8');
+
+  // 弹窗外层不能再有死高度上限与原生滚动条。
+  const ttBlock = /#ag-live-metrics-tooltip\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(ttBlock, 'tooltip base block must exist');
+  assert.ok(!/max-height:\s*min\(74vh,\s*520px\)/.test(ttBlock[1]), 'no hard 520px cap on the popover');
+  assert.ok(!/overflow-y:\s*auto/.test(ttBlock[1]), 'no native scrollbar on the popover');
+  assert.match(ttBlock[1], /overflow:\s*visible/, 'popover overflows visibly');
+
+  // 矮屏兜底也必须把滚动条藏起来。
+  assert.match(css, /#ag-live-metrics-tooltip \.ag-tt-wrap\s*\{[\s\S]*?scrollbar-width:\s*none/, 'wrap hides its scrollbar');
+  assert.match(css, /#ag-live-metrics-tooltip \.ag-tt-wrap::-webkit-scrollbar\s*\{[\s\S]*?display:\s*none/, 'webkit scrollbar hidden');
+
+  // 额度区块必须内嵌到右列，且带过滤与刷新入口。
+  assert.match(css, /#ag-live-metrics-tooltip \.ag-tt-quota-sec\s*\{/, 'quota section has its own style');
+  assert.ok(ui.includes('ag-tt-col-stats'), 'quota mounts into the stats column');
+  assert.ok(ui.includes('function filterTooltipQuotaGroups'), 'quota groups are filtered');
+  assert.ok(ui.includes('ag-tt-quota-refresh'), 'quota section offers a refresh button');
+  assert.ok(ui.includes("statsCol.insertAdjacentHTML('beforeend', html)"), 'quota is appended to the stats column');
+  assert.ok(ui.includes('data-quota-sig'), 'quota repaint is signature guarded');
 });
 
 test('telemetry tooltip: the orchestrator block owns the active model in a multi-model session', () => {
@@ -447,9 +508,9 @@ test('telemetry tooltip: the orchestrator block owns the active model in a multi
     }
   };
   const html = buildMetricsTooltipHtml(base);
-  // 左下有「当前」徽章了，右列顶行就不再重复挂模型名。
-  assert.ok(html.includes('<span class="ag-tt-col-title">运行指标</span>'), 'label stays');
-  assert.equal(html.includes('ag-tt-col-sub'), false, 'multi-model session must not repeat the model in the header');
+  // 左下有「当前」徽章了，顶栏就不再重复挂模型名。
+  assert.ok(html.includes('<span class="ag-tt-hdr-left">会话统计</span>'), 'header stays clean');
+  assert.equal(html.includes('ag-tt-hdr-model'), false, 'multi-model session must not repeat the model in the header');
   // 左下角的名称走统一清洗，且「当前」徽章完整可见。
   assert.ok(html.includes('<span class="ag-tt-orch-label">DeepSeek V4.1 Flash</span>'), 'orch label must be cleaned');
   assert.ok(html.includes('<span class="ag-tt-orch-label">Neon</span>'), 'short Gemini names stay compact');

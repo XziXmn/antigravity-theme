@@ -288,7 +288,8 @@ test('sanitizeConfigPatch validates Codex UI preference fields and excludes Powe
   });
   assert.equal(patch.compactTypography, true);
   assert.equal(patch.topbarUsageMetric, 'todayTokens');
-  assert.equal(patch.overviewQuota, true);
+  // The sidebar quota card is gone, so the preference must not survive normalization any more.
+  assert.equal('overviewQuota' in patch, false);
   assert.equal('overviewProgress' in patch, false);
 
   const fallback = sanitizeConfigPatch({ topbarUsageMetric: 'quota' }, {

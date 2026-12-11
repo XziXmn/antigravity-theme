@@ -278,7 +278,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.6.0';
+  return '1.6.1';
 }
 
 export const BASE_VERSION = readBaseVersion();
@@ -593,9 +593,6 @@ export function sanitizeConfigPatch(currentCfg, patch) {
   if (['quota', 'sessionTokens', 'todayTokens', 'monthTokens', 'monthCost', 'icon'].includes(patch.topbarUsageMetric)) {
     base.topbarUsageMetric = patch.topbarUsageMetric;
   }
-  if (typeof patch.overviewQuota === 'boolean') {
-    base.overviewQuota = patch.overviewQuota;
-  }
   if (typeof patch.showClaudeQuota === 'boolean') {
     base.showClaudeQuota = patch.showClaudeQuota;
   }
@@ -687,7 +684,6 @@ export function createBundleController({
     quotaAutoResume: { ...DEFAULT_QUOTA_AUTO_RESUME },
     taskWatchdog: { ...DEFAULT_TASK_WATCHDOG },
     topbarUsageMetric: 'quota',
-    overviewQuota: true,
     showClaudeQuota: false,
     contextLimit: 'auto',
     manualContextLimit: 0,
@@ -787,7 +783,6 @@ export function createBundleController({
     )
       ? userCfg.topbarUsageMetric
       : 'quota';
-    const overviewQuota = userCfg.overviewQuota !== false;
     const showClaudeQuota = userCfg.showClaudeQuota === true;
 
     const rawContextLimit = userCfg.contextLimit;
@@ -903,7 +898,6 @@ export function createBundleController({
       quotaAutoResume,
       taskWatchdog,
       topbarUsageMetric,
-      overviewQuota,
       showClaudeQuota,
       i18nLocale,
       syncAiOutputLang,
@@ -990,7 +984,6 @@ export function createBundleController({
           quotaAutoResume,
           taskWatchdog,
           topbarUsageMetric,
-          overviewQuota,
           showClaudeQuota,
           i18nLocale,
           syncAiOutputLang,
@@ -1028,7 +1021,6 @@ export function createBundleController({
       quotaAutoResume,
       taskWatchdog,
       topbarUsageMetric,
-      overviewQuota,
       showClaudeQuota,
       i18nLocale,
       syncAiOutputLang,
@@ -1059,7 +1051,6 @@ export function createBundleController({
         quotaAutoResume,
         taskWatchdog,
         topbarUsageMetric,
-        overviewQuota,
         showClaudeQuota,
         i18nLocale,
         syncAiOutputLang,

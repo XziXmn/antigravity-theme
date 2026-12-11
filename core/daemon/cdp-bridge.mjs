@@ -1889,7 +1889,6 @@ export function createCdpManager({
                     compactTypography: activeConfig.compactTypography !== false,
                     compactAuroraFx: activeConfig.compactAuroraFx !== false,
                     topbarUsageMetric: activeConfig.topbarUsageMetric || 'quota',
-                    overviewQuota: activeConfig.overviewQuota !== false,
                     showClaudeQuota: Boolean(activeConfig.showClaudeQuota),
                     customSystemPrompt: activeConfig.customSystemPrompt || {
                       enabled: false,
@@ -2036,7 +2035,6 @@ export function createCdpManager({
                     compactTypography: activeConfig.compactTypography !== false,
                     compactAuroraFx: activeConfig.compactAuroraFx !== false,
                     topbarUsageMetric: activeConfig.topbarUsageMetric || 'quota',
-                    overviewQuota: activeConfig.overviewQuota !== false,
                     showClaudeQuota: Boolean(activeConfig.showClaudeQuota),
                     customSystemPrompt: activeConfig.customSystemPrompt || {
                       enabled: false,

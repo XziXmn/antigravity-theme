@@ -246,19 +246,6 @@ export function buildMetricsTooltipHtml({
       : '已压缩 · 下次调用刷新'
     : `余 ${fmtTok(remainCtx)} / ${limitKStr}`;
 
-  // 上下文上限的来源徽章：让用户一眼看出这个 500K 是自己钉的、目录查出来的，还是宿主兜底的。
-  const CTX_SRC_LABEL = {
-    session: '会话覆写',
-    global: '全局档位',
-    magpie: 'Magpie 目录',
-    protobuf: '宿主上报',
-    fallback: '默认兜底'
-  };
-  const ctxSrcKey = CTX_SRC_LABEL[contextLimitSource] ? contextLimitSource : 'fallback';
-  const ctxSrcHtml = `<span class="ag-tt-ctx-src" data-src="${escapeHtml(ctxSrcKey)}">${escapeHtml(
-    CTX_SRC_LABEL[ctxSrcKey]
-  )}</span>`;
-
   // 会话级四档快捷切换；0 表示跟随全局/自动。
   const ctxLimitOptions = [0, 256000, 500000, 1000000];
   const ctxLimitLabelOf = (v) => (v === 0 ? '自动' : v === 256000 ? '256K' : v === 500000 ? '500K' : '1M');
@@ -347,6 +334,24 @@ export function buildMetricsTooltipHtml({
       ? fmtTok(compactedEstTokens)
       : fmtTok(last.ctx);
   const maxTokDisp = ctxBreakdown && ctxBreakdown.maxTokens > 0 ? fmtTok(ctxBreakdown.maxTokens) : limitKStr;
+
+  // 上限来源不再占用眉标行的彩色胶囊：详细来源挂到容量数字的悬停提示上，
+  // 仅当「来源无法从下方四档按钮直接看出」时，才在眉标行右侧补一个无框弱副标题。
+  const CTX_SRC_STATE = {
+    session: { sub: '', title: '上限来源：本会话手动指定' },
+    global: { sub: '全局设置', title: '上限来源：设置页全局档位' },
+    magpie: { sub: '', title: '上限来源：自动识别 · Magpie 模型目录' },
+    protobuf: { sub: '', title: '上限来源：自动识别 · Antigravity 模型上限' },
+    fallback: { sub: '估算上限', title: '上限来源：默认估算' }
+  };
+  const ctxSrcKey = CTX_SRC_STATE[contextLimitSource] ? contextLimitSource : 'fallback';
+  const ctxSrcState = CTX_SRC_STATE[ctxSrcKey];
+  const ctxSrcTitle = `${ctxSrcState.title}（${maxTokDisp}）`;
+  const ctxSrcHtml = ctxSrcState.sub
+    ? `<span class="ag-tt-ctx-src-sub" data-ctx-src="${escapeHtml(ctxSrcKey)}" title="${escapeHtml(
+        ctxSrcTitle
+      )}">${escapeHtml(ctxSrcState.sub)}</span>`
+    : '';
   const totalCompactions = Math.max(
     compactionStats && typeof compactionStats.count === 'number' ? compactionStats.count : 0,
     multiModels?.compactions || 0,
@@ -474,18 +479,25 @@ export function buildMetricsTooltipHtml({
 
   return `<div class="ag-tt-wrap ${ctxLevelClass}">
     <div class="ag-tt-hdr">
-      <span class="ag-tt-hdr-left">会话统计</span>
+      <span class="ag-tt-hdr-left">会话统计${
+        !hasOrchBlock && cleanModelName
+          ? `<span class="ag-tt-hdr-model" title="${escapeHtml(last.modelName || '')}">${escapeHtml(
+              cleanModelName
+            )}</span>`
+          : ''
+      }</span>
       <span class="ag-tt-hdr-right">${liveChipHtml}<span class="ag-tt-flow-chip-slot"></span></span>
     </div>
     <div class="ag-tt-dual-grid">
       <div class="ag-tt-col ag-tt-col-ctx">
-        <div class="ag-tt-col-top">
-          <span class="ag-tt-col-title">上下文窗口</span>
-          ${ctxSrcHtml}
-        </div>
         <div class="ag-tt-ctx-headline">
           <span class="ag-tt-ctx-pct-main">${compactedPending ? '约已使用 ' : '已使用 '}${usedPctDisp}%</span>
-          <span class="ag-tt-ctx-cap">${compactedPending ? '≈' : ''}${usedTokDisp} / ${maxTokDisp}</span>
+          <span class="ag-tt-ctx-cap-wrap">
+            <span class="ag-tt-ctx-cap" data-ctx-src="${escapeHtml(ctxSrcKey)}" title="${escapeHtml(
+              ctxSrcTitle
+            )}">${compactedPending ? '≈' : ''}${usedTokDisp} / ${maxTokDisp}</span>
+            ${ctxSrcHtml}
+          </span>
         </div>
         ${ctxSwitchHtml}
         <div class="ag-tt-cat-bar">${catBarHtml}</div>
@@ -515,14 +527,6 @@ export function buildMetricsTooltipHtml({
         ${orchModelsHtml}
       </div>
       <div class="ag-tt-col ag-tt-col-stats">
-        <div class="ag-tt-col-top">
-          <span class="ag-tt-col-title">运行指标</span>
-          ${
-            !hasOrchBlock && cleanModelName
-              ? `<span class="ag-tt-col-sub" title="${escapeHtml(last.modelName || '')}">${escapeHtml(cleanModelName)}</span>`
-              : ''
-          }
-        </div>
         <div class="ag-tt-kpi-pair">
           <div class="ag-tt-kpi-item">
             <div class="ag-tt-kpi-lbl">生成速度</div>

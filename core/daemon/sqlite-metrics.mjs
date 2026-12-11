@@ -2,6 +2,7 @@
  * core/daemon/sqlite-metrics.mjs — Incremental Conversation DB Reader (node:sqlite)
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   parseGenMetadataRow,
@@ -10,6 +11,9 @@ import {
   extractUserStepSig,
   extractStep17Message,
   extractProtoLeafStrings,
+  extractStepTimingMs,
+  parseStepToolSummary,
+  extractStepsChecklistFromRows,
   isCancelText
 } from './protobuf.mjs';
 import { readRecentLsRetryInfo } from './ls-log.mjs';
@@ -190,6 +194,37 @@ export function computeCompactionStats(checkpointRows, valid, opts = {}) {
 
 const CACHE_DROP_MIN_CTX = 4000;
 const CACHE_DROP_IDLE_MS = 5 * 60 * 1000;
+
+const BRAIN_TASK_CHECKLIST_RE = /^\s*[-*+]\s+\[([ xX/\-])\]\s+(.+)$/;
+
+/**
+ * Fallback checklist source for turns where the agent never called `update_steps`.
+ *
+ * Antigravity mirrors its own plan into `brain/<cascade>/task.md`; reading it keeps the pill honest
+ * for workflows driven by that file instead of the tool, and a missing file is ordinary (the agent
+ * may simply not have written a plan), so every failure collapses to an empty list.
+ */
+function readBrainTaskChecklist(cascadeId) {
+  if (!cascadeId || !/^[0-9a-f-]{36}$/i.test(cascadeId)) return [];
+  try {
+    const file = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', cascadeId, 'task.md');
+    const text = fs.readFileSync(file, 'utf8');
+    const out = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (out.length >= 12) break;
+      const m = line.match(BRAIN_TASK_CHECKLIST_RE);
+      if (!m) continue;
+      const title = String(m[2] || '').trim();
+      if (!title) continue;
+      const mark = m[1];
+      const status = mark === 'x' || mark === 'X' ? 'complete' : mark === '/' ? 'running' : 'pending';
+      out.push({ title, status });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Strips the effort suffix so "Gemini 4 Neon (High)" and "Gemini 4 Neon (Low)" compare as the
@@ -532,7 +567,19 @@ export function createMetricsReader({
     const telemetryCacheMode = cfg.telemetryCacheMode === 'step' ? 'step' : 'session';
     const lsLogFile = extraOpts && typeof extraOpts.lsLogFile === 'string' ? extraOpts.lsLogFile : '';
     const lsSig = extraOpts && typeof extraOpts.lsSig === 'string' ? extraOpts.lsSig : '';
-    const sig = `${rawDbSig}|lim:${manualLim}:${fallbackLim}|sLim:${sessionLim}|mp:${magpieSig}|ly:${telemetryLayout}:${telemetryCacheMode}${lsSig ? `|ls:${lsSig}` : ''}`;
+    // `task.md` is a fallback checklist source that lives outside the conversation DB, so its stat
+    // has to join the cache signature; otherwise a rewritten plan would sit behind a stale payload.
+    let taskMdSig = '';
+    try {
+      const tst = fs.statSync(
+        path.join(os.homedir(), '.gemini', 'antigravity', 'brain', cascadeId, 'task.md'),
+        { throwIfNoEntry: false }
+      );
+      if (tst) taskMdSig = `${tst.mtimeMs}:${tst.size}`;
+    } catch {}
+    const sig = `${rawDbSig}|lim:${manualLim}:${fallbackLim}|sLim:${sessionLim}|mp:${magpieSig}|ly:${telemetryLayout}:${telemetryCacheMode}${
+      lsSig ? `|ls:${lsSig}` : ''
+    }${taskMdSig ? `|tm:${taskMdSig}` : ''}`;
 
     const cached = metricsCache.get(dbPath);
     if (cached && cached.sig === sig) {
@@ -619,6 +666,37 @@ export function createMetricsReader({
 
       const turnStat = db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 15 AND idx > ?').get(lastUserStepIdx);
       const rawTurnSteps = turnStat?.cnt ?? 0;
+
+      // The task pill only narrates the CURRENT turn, so every read below is bounded by the last
+      // user message. Without that bound, a finished turn would keep showing tools from three turns
+      // ago and the step counter would contradict the transcript.
+      const turnToolRows =
+        lastUserStepIdx >= 0
+          ? db
+              .prepare(
+                'SELECT idx, step_type, status, metadata FROM steps WHERE idx > ? AND step_type NOT IN (14, 15, 17, 23) ORDER BY idx DESC LIMIT 16'
+              )
+              .all(lastUserStepIdx)
+          : [];
+      const turnToolCountRow =
+        lastUserStepIdx >= 0
+          ? db
+              .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE idx > ? AND step_type NOT IN (14, 15, 17, 23)')
+              .get(lastUserStepIdx)
+          : null;
+      // `update_steps` / `update_focus` are bookkeeping calls: the pill renders the checklist itself,
+      // so counting them as "steps" would make the counter contradict the visible activity list.
+      // A raw LIKE on the metadata blob keeps this cheap (single scan over the turn's rows) without
+      // needing the 16-row activity window to be exhaustive.
+      const turnMetaToolCountRow =
+        lastUserStepIdx >= 0
+          ? db
+              .prepare(
+                'SELECT COUNT(*) AS cnt FROM steps WHERE idx > ? AND step_type NOT IN (14, 15, 17, 23) ' +
+                  "AND (instr(CAST(metadata AS TEXT), 'update_steps') > 0 OR instr(CAST(metadata AS TEXT), 'update_focus') > 0)"
+              )
+              .get(lastUserStepIdx)
+          : null;
 
       let inc = incrementalMetricsMap.get(dbPath);
       if (
@@ -1196,6 +1274,78 @@ export function createMetricsReader({
         sessionContextLimit: sessionLim
       });
 
+      // Task-progress snapshot for the composer pill. `tasks` prefers the agent's own
+      // `update_steps` checklist and only falls back to brain/task.md, so the pill never invents a
+      // plan the agent did not publish.
+      const turnStartTiming = lastUserMetaRow ? extractStepTimingMs(lastUserMetaRow.metadata) : null;
+      const turnStartMs = turnStartTiming?.startedMs || turnStartTiming?.createdMs || 0;
+      const recentActivity = [];
+      // turnToolRows is idx DESC (newest first), so walking it forward collects the NEWEST five and
+      // the reverse() below restores chronological order; walking it backwards would have shown the
+      // oldest five tools of a long turn forever.
+      for (let i = 0; i < turnToolRows.length && recentActivity.length < 5; i++) {
+        let row = null;
+        try {
+          row = parseStepToolSummary(turnToolRows[i]);
+        } catch {
+          row = null;
+        }
+        if (!row || row.isMetaTool) continue;
+        recentActivity.push({
+          id: row.id,
+          idx: row.idx,
+          label: row.label,
+          detail: row.detail,
+          durationMs: row.durationMs,
+          status: row.status
+        });
+      }
+      recentActivity.reverse();
+      let tasks = [];
+      try {
+        tasks = extractStepsChecklistFromRows(turnToolRows);
+      } catch {
+        tasks = [];
+      }
+      if (tasks.length === 0) tasks = readBrainTaskChecklist(cascadeId);
+      const runningStep = [...recentActivity].reverse().find((a) => a.status === 'running') || null;
+      const tpPhase = statusLevel === 'error'
+        ? 'error'
+        : pendingRetrying
+        ? 'retrying'
+        : compactingNow
+        ? 'compacting'
+        : runningStep
+        ? 'tool'
+        : generatingPending
+        ? 'thinking'
+        : 'complete';
+      const tpStatus = tpPhase === 'error'
+        ? 'error'
+        : generatingPending || pendingRetrying || compactingNow || runningStep
+        ? 'running'
+        : 'complete';
+      const tpElapsedMs =
+        tpStatus === 'running' && turnStartMs > 0
+          ? Math.max(0, Date.now() - turnStartMs)
+          : turnStartMs > 0 && lastReqTsMs >= turnStartMs
+          ? lastReqTsMs - turnStartMs
+          : Math.round((last.totDur || 0) * 1000);
+      const taskProgress = {
+        conversationId: cascadeId,
+        turnIdx: lastUserStepIdx,
+        status: tpStatus,
+        phase: tpPhase,
+        phaseDetail: runningStep?.label || (pendingRetrying ? pendingRetryReason : '') || '',
+        retryCount: pendingRetryCount || 0,
+        toolCount: Math.max(0, (turnToolCountRow?.cnt ?? 0) - (turnMetaToolCountRow?.cnt ?? 0)),
+        startedAtMs: turnStartMs,
+        elapsedMs: tpElapsedMs,
+        completedAtMs: tpStatus === 'complete' ? lastReqTsMs || Date.now() : 0,
+        tasks,
+        recentActivity
+      };
+
       const payload = {
         cid: cascadeId,
         cascadeId,
@@ -1261,7 +1411,8 @@ export function createMetricsReader({
           statusLevel,
           statusDotHtml,
           stepCacheRate: lastCacheRate + '%',
-          sessionCacheRate: sessionCacheRate + '%'
+          sessionCacheRate: sessionCacheRate + '%',
+          taskProgress
         }
       };
       setMetricsCache(dbPath, { sig, payload });

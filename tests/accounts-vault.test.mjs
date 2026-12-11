@@ -1075,10 +1075,22 @@ test('pending switches only quarantine a matching restored credential after a ne
 
 test('79-accounts-dashboard.js contains Stage 4 Codex minimalist dashboard & overview extension hooks', () => {
   const src = fs.readFileSync(new URL('../core/runtime/79-accounts-dashboard.js', import.meta.url), 'utf8');
-  for (const token of ['ag-pop-main-nav', 'ag-pt-kpi-grid', 'ag-pool-forecast-row', 'ag-acc-meter-row', 'ag-overview-sections', 'ag-ov-pool', 'ag-ov-qline']) {
+  for (const token of ['ag-pop-main-nav', 'ag-pt-kpi-grid', 'ag-pool-forecast-row', 'ag-acc-meter-row']) {
     assert.ok(src.includes(token), `expected ${token} in 79-accounts-dashboard.js`);
   }
   assert.ok(!src.includes("data-pop-main-tab=\"accounts\""), 'topbar usage dashboard must stay decoupled from accounts CRUD');
+});
+
+test('sidebar overview quota strip is fully retired (source + stylesheet)', () => {
+  const js = fs.readFileSync(new URL('../core/runtime/79-accounts-dashboard.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../core/styles/49-accounts-dashboard.css', import.meta.url), 'utf8');
+  // The quota moved into the metrics tooltip's right column; recreating either the markup or the
+  // styles here would resurrect the always-on card the design deliberately dropped.
+  for (const token of ['ag-ov-pool', 'ag-ov-qline', 'ag-pt-ov-toggle', 'ag-ov-quota-sec']) {
+    assert.ok(!js.includes(token), `unexpected ${token} markup in 79-accounts-dashboard.js`);
+    assert.ok(!css.includes(token), `unexpected ${token} rule in 49-accounts-dashboard.css`);
+  }
+  assert.match(js, /function purgeLegacyOverviewQuota\(\)/, 'legacy DOM purge hook must survive');
 });
 
 test('daemon.mjs imports ROOT_DIR for relaunchHost and switchAccount handles relaunchHost cleanly', async () => {
@@ -1881,9 +1893,12 @@ test('quota cards hide the 5h row whenever the weekly pool is effectively gone',
     src.includes('(hideFiveHour ? \'\' : renderAccMeterRow(s.win5h'),
     'the account card must drop the 5h row when that rule matches'
   );
+  // The sidebar overview strip is gone (quota now lives in the metrics tooltip's right column), so
+  // the rule is implemented exactly once, on the account card. Asserting the retired markup here
+  // would force a dead code path back to life.
   assert.ok(
-    src.includes("(hideFiveHour ? '' : renderOvLine('5h 限额', g.fh))"),
-    'the overview panel must follow the same rule'
+    !src.includes('renderOvLine'),
+    'the overview quota strip must stay retired instead of duplicating the hide rule'
   );
 });
 

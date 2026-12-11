@@ -442,7 +442,7 @@ export function parseStepToolSummary(row) {
     const s = strs[i];
     if (/^[a-z][a-z0-9_]{1,40}$/i.test(s) && !toolName && i > 0 && /^call_/i.test(strs[i - 1])) {
       toolName = s;
-    } else if (!toolName && /^(?:run_command|read_file|write_file|edit_file|search_web|find_by_name|grep_search|list_dir|multi_replace_file_content|replace_file_content|view_file|command_status|send_command_input|invoke_subagent|schedule)$/i.test(s)) {
+    } else if (!toolName && /^(?:run_command|read_file|write_file|edit_file|search_web|find_by_name|grep_search|list_dir|multi_replace_file_content|replace_file_content|view_file|command_status|send_command_input|invoke_subagent|schedule|update_steps|update_focus)$/i.test(s)) {
       toolName = s;
     }
     if (!argsObj && s.startsWith('{') && s.endsWith('}')) {
@@ -477,8 +477,112 @@ export function parseStepToolSummary(row) {
     detail,
     startedAtMs: beginMs || null,
     durationMs,
-    status
+    status,
+    isMetaTool: /^(?:update_steps|update_focus)$/i.test(toolName)
   };
+}
+
+/**
+ * Recovers the `update_steps` checklist the agent published during the current turn.
+ *
+ * `rows` arrives newest-first (the caller orders by idx DESC). The newest row that carries a
+ * parsable `{"steps":[...]}` blob wins, because that is the state the agent last committed to; an
+ * older snapshot would show stale statuses and make the pill contradict the transcript.
+ */
+export function extractStepsChecklistFromRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const STATUS_MAP = {
+    done: 'complete',
+    complete: 'complete',
+    completed: 'complete',
+    in_progress: 'running',
+    running: 'running',
+    failed: 'error',
+    error: 'error'
+  };
+  for (const row of rows) {
+    if (!row || !row.metadata) continue;
+    const strs = [];
+    try {
+      extractProtoLeafStrings(row.metadata, 0, strs);
+    } catch {
+      continue;
+    }
+    for (const s of strs) {
+      // A small metadata blob (timestamps only) decodes as one "clean" leaf that still embeds the
+      // JSON, so scanning only leaves that start with '{' silently loses the checklist.
+      for (const blob of findJsonObjectsWithSteps(String(s || ''))) {
+        let obj = null;
+        try {
+          obj = JSON.parse(blob);
+        } catch {
+          continue;
+        }
+        const rawSteps = Array.isArray(obj?.steps) ? obj.steps : null;
+        if (!rawSteps || rawSteps.length === 0) continue;
+        const out = [];
+        for (const item of rawSteps) {
+          if (out.length >= 12) break;
+          const title = typeof item?.title === 'string' ? item.title.trim() : '';
+          const rawStatus = typeof item?.status === 'string' ? item.status.trim().toLowerCase() : '';
+          if (!title || !rawStatus) continue;
+          out.push({ title, status: STATUS_MAP[rawStatus] || 'pending' });
+        }
+        if (out.length > 0) return out;
+      }
+    }
+  }
+  return [];
+}
+
+/**
+ * Pulls every brace-balanced `{...}` object out of `s` that mentions a `steps` key.
+ *
+ * Brace matching is string/escape aware because tool arguments routinely carry source snippets,
+ * and a naive `lastIndexOf('}')` would slice through a brace inside a string literal.
+ */
+function findJsonObjectsWithSteps(s) {
+  const out = [];
+  if (!s) return out;
+  let from = 0;
+  for (;;) {
+    const hit = s.indexOf('"steps"', from);
+    if (hit < 0) break;
+    from = hit + 7;
+    let start = -1;
+    for (let i = hit; i >= 0; i--) {
+      if (s[i] === '{') {
+        start = i;
+        break;
+      }
+    }
+    if (start < 0) continue;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < s.length; i++) {
+      const ch = s[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          out.push(s.slice(start, i + 1));
+          break;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 export function extractStep17Message(row) {

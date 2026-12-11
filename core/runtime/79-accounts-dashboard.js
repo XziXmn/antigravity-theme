@@ -63,7 +63,6 @@
     acctPlanFilter: 'all', // 'all' | 'ultra' | 'pro' | 'free'
     acctQuotaWin: '5h', // '5h' | 'weekly'
     acctSearchQuery: '',
-    overviewQuotaCollapsed: false,
     loadingAccounts: false,
     loadingAnalytics: false,
     busyAction: '',
@@ -3103,7 +3102,6 @@
           } catch {}
         }
         renderPane(true);
-        syncOverviewExtensions();
         if (ui.popoverOpen) renderUsagePopover(true);
         return;
       }
@@ -3133,138 +3131,23 @@
     return false;
   }
 
-  function resolveOverviewScrollMount(overviewEl) {
-    if (!overviewEl) return null;
-    const ch = Array.from(overviewEl.children || []);
-    const scrollable = ch.find((c) => /overflow-y-auto|flex-grow/.test(String(c.className || '')));
-    return scrollable || overviewEl;
+  // 侧边栏额度条已下线（额度改由会话统计弹窗右列承载）：只留一次性清理，避免旧 DOM 残留。
+  function purgeLegacyOverviewQuota() {
+    document.getElementById('ag-overview-sections')?.remove();
+    document.getElementById('ag-overview-quota-card')?.remove();
   }
+  purgeLegacyOverviewQuota();
 
+  // 旧调用点仍引用该名字，保留空壳以免运行期 ReferenceError。
   function syncOverviewExtensions() {
-    // Purge legacy misplaced card on overview-panel-host that clipped at bottom
-    const legacy = document.getElementById('ag-overview-quota-card');
-    if (legacy) legacy.remove();
-
-    const overview = document.querySelector('[data-testid="overview-panel"]');
-    const mountHost = resolveOverviewScrollMount(overview);
-    let box = document.getElementById('ag-overview-sections');
-    if (!mountHost || boot.modules?.metrics === false) {
-      if (box) box.remove();
-      return;
-    }
-
-    const prefs = window.__ag_ui_prefs && typeof window.__ag_ui_prefs === 'object' ? window.__ag_ui_prefs : {};
-    const showQuota = (prefs.overviewQuota !== undefined ? prefs.overviewQuota : boot.userConfig?.overviewQuota) !== false;
-    const qGroups = showQuota ? filterVisibleQuotaGroups(window.__ag_quota_state?.groups) : [];
-
-    if (qGroups.length === 0) {
-      if (box) box.remove();
-      return;
-    }
-
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'ag-overview-sections';
-      box.addEventListener('click', (ev) => {
-        if (ev.target?.closest?.('[data-ag-ov-toggle="quota"]')) {
-          ui.overviewQuotaCollapsed = !ui.overviewQuotaCollapsed;
-          syncOverviewExtensions();
-          return;
-        }
-        if (ev.target?.closest?.('[data-ag-ov-open-accounts]')) {
-          openAccountsInSettings();
-        }
-      });
-      mountHost.appendChild(box);
-    } else if (box.parentElement !== mountHost) {
-      mountHost.appendChild(box);
-    }
-
-    const nowMs = Date.now();
-    const liveGroups = qGroups.map((g) => {
-      const fh = resolveLiveQuotaWin(g.fiveHour, nowMs);
-      const wk = resolveLiveQuotaWin(g.weekly, nowMs);
-      // A pool may only report one window (a depleted weekly pool omits its 5h bucket). Missing
-      // windows must not be coerced to 100%, otherwise an exhausted pool would look untouched.
-      const fhPct = !fh?.disabled && typeof fh?.remainingPct === 'number' ? fh.remainingPct : null;
-      const wkPct = !wk?.disabled && typeof wk?.remainingPct === 'number' ? wk.remainingPct : null;
-      const present = [fhPct, wkPct].filter((v) => typeof v === 'number');
-      const minPct = present.length ? Math.min(...present) : 100;
-      const resetSec =
-        fhPct !== null && fhPct < 100 && fh?.resetInSec > 0
-          ? fh.resetInSec
-          : wkPct !== null && wkPct < 100 && wk?.resetInSec > 0
-          ? wk.resetInSec
-          : 0;
-      const resetTxt = resetSec > 0 ? `${fmtReset(resetSec)} 后重置` : '';
-      return { key: g.key, label: g.label, fh, wk, fhPct, wkPct, minPct, resetTxt };
-    });
-
-    const sig = JSON.stringify([
-      ui.overviewQuotaCollapsed,
-      isShowClaudeQuotaEnabled(),
-      liveGroups.map((g) => [g.key, g.fh, g.wk, g.resetTxt])
-    ]);
-    if (box.getAttribute('data-sig') === sig) return;
-    box.setAttribute('data-sig', sig);
-
-    let quotaHtml = '';
-    if (liveGroups.length > 0) {
-      const minPct = Math.min(...liveGroups.map((g) => g.minPct));
-      const qTone = minPct <= 20 ? 'critical' : minPct <= 50 ? 'warning' : '';
-      const qBadge = ui.overviewQuotaCollapsed ? `${minPct}%` : '';
-      const renderOvLine = (lbl, win) => {
-        // Omit a window the pool does not report rather than drawing a false 100% bar.
-        if (!win || (!win.disabled && typeof win.remainingPct !== 'number')) return '';
-        const pct = typeof win.remainingPct === 'number' ? Math.max(0, Math.min(100, win.remainingPct)) : null;
-        const tone = pct <= 20 ? 'critical' : pct <= 50 ? 'warning' : 'ok';
-        return (
-          '<div class="ag-ov-qline" data-tone="' + tone + '"' + quotaDisabledAttrs(win) + '>' +
-          '<span class="ag-ov-qlbl">' + esc(lbl) + '</span>' +
-          '<span class="ag-ov-qtrack"><i style="width:' + (pct ?? 0) + '%"></i></span>' +
-          '<span class="ag-ov-qpct">' + (pct === null ? '—' : pct + '%') + '</span>' +
-          '</div>'
-        );
-      };
-      quotaHtml =
-        '<section class="ag-pt-ov-sec" id="ag-ov-quota-sec">' +
-        '<button type="button" class="ag-pt-ov-toggle" data-ag-ov-toggle="quota" aria-expanded="' + (!ui.overviewQuotaCollapsed) + '">' +
-        '<span class="ag-pt-ov-title">当前额度</span>' +
-        (qBadge ? '<span class="ag-pt-ov-badge" data-tone="' + esc(qTone) + '">' + esc(qBadge) + '</span>' : '') +
-        '<span class="ag-pt-ov-chev">›</span>' +
-        '</button>' +
-        (ui.overviewQuotaCollapsed
-          ? ''
-          : '<div class="ag-pt-ov-qbody">' +
-            liveGroups
-              .map((g) => {
-                const labelShort = /claude|gpt/i.test(g.label || g.key) ? 'Claude / GPT' : /gemini/i.test(g.label || g.key) ? 'Gemini' : (g.label || g.key);
-                // Mirror the account-card rule so both views hide/show the 5h row identically.
-                const hideFiveHour = !g.fh?.disabled && typeof g.wkPct === 'number' && g.wkPct <= 1;
-                return (
-                  '<button type="button" class="ag-ov-pool" data-ag-ov-open-accounts="1">' +
-                  '<div class="ag-ov-pool-hd">' +
-                  '<span class="ag-ov-pool-name">' + esc(labelShort) + '</span>' +
-                  (g.resetTxt ? '<span class="ag-ov-pool-reset">' + esc(g.resetTxt) + '</span>' : '') +
-                  '</div>' +
-                  (hideFiveHour ? '' : renderOvLine('5h 限额', g.fh)) +
-                  renderOvLine('周限额', g.wk) +
-                  '</button>'
-                );
-              })
-              .join('') +
-            '</div>') +
-        '</section>';
-    }
-
-    box.innerHTML = quotaHtml;
+    purgeLegacyOverviewQuota();
   }
   window.__ag_sync_overview_extensions = syncOverviewExtensions;
 
   function syncSettingsDialog() {
     if (disposed) return;
     ensureTopbarWidget();
-    syncOverviewExtensions();
+    purgeLegacyOverviewQuota();
     if (accountsTabActive) {
       mountAccountsPane(false);
     }
@@ -3309,7 +3192,7 @@
   function isOwnUiNode(target) {
     if (!target || typeof target.closest !== 'function') return false;
     return Boolean(
-      target.closest('#ag-accounts-pane, #ag-usage-popover, #ag-topbar-usage-btn, #ag-overview-sections, #ag-device-modal')
+      target.closest('#ag-accounts-pane, #ag-usage-popover, #ag-topbar-usage-btn, #ag-device-modal')
     );
   }
 
@@ -3348,7 +3231,6 @@
       ensureTopbarMetricsWarm();
     }
     refreshTopbarBadge();
-    syncOverviewExtensions();
     if (accountsTabActive) renderPane();
   }, 15000);
 

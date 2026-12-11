@@ -249,8 +249,7 @@
   isolation: isolate;
   box-sizing: border-box;
   width: min(488px, calc(100vw - 24px));
-  max-height: min(74vh, 520px);
-  overflow-y: auto;
+  overflow: visible;
   padding: 10px 13px 10px;
   border-radius: 16px;
   background: var(--ag-tt-bg) !important;
@@ -312,6 +311,10 @@
 }
 
 #ag-live-metrics-tooltip .ag-tt-hdr-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
   font-size: 11.5px !important;
   font-weight: 600 !important;
   color: var(--ag-tt-ink) !important;
@@ -676,6 +679,42 @@
   border-top: 1px dashed var(--ag-tt-hairline);
 }
 
+/* 额度区块嵌入右列底部：无额外外框，只用一根发丝线区分层次。 */
+#ag-live-metrics-tooltip .ag-tt-quota-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 3.5px;
+  margin-top: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ag-tt-hairline);
+}
+
+#ag-live-metrics-tooltip .ag-tt-quota-meta {
+  font-size: 10px !important;
+  font-weight: 400 !important;
+  color: var(--ag-tt-ink-3) !important;
+  opacity: 0.85;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#ag-live-metrics-tooltip .ag-tt-quota-gname {
+  font-size: 10px !important;
+  font-weight: 500 !important;
+  color: var(--ag-tt-ink-3) !important;
+  margin-top: 1px;
+}
+
+#ag-live-metrics-tooltip .ag-tt-quota-row.is-disabled {
+  opacity: 0.55;
+}
+
+#ag-live-metrics-tooltip .ag-tt-quota-reset:empty {
+  display: none;
+}
+
 #ag-live-metrics-tooltip .ag-tt-quota-l1-rows {
   display: flex;
   flex-direction: column;
@@ -687,9 +726,9 @@
   justify-content: space-between;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
-  font-size: 9.5px !important;
-  font-weight: 600 !important;
+  margin-bottom: 0;
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
   color: var(--ag-tt-ink-3) !important;
 }
 
@@ -741,7 +780,7 @@
 #ag-live-metrics-tooltip .ag-tt-quota-rows {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 
 #ag-live-metrics-tooltip .ag-tt-quota-group {
@@ -761,12 +800,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 9.5px !important;
+  font-size: 10.5px !important;
+  line-height: 1.35 !important;
 }
 
 #ag-live-metrics-tooltip .ag-tt-quota-win {
   flex: 0 0 26px;
-  font-size: 8.8px !important;
+  font-size: 10px !important;
   font-weight: 500 !important;
   color: var(--ag-tt-ink-3) !important;
   white-space: nowrap;
@@ -783,7 +823,7 @@
 
 #ag-live-metrics-tooltip .ag-tt-quota-track {
   flex: 1 1 auto;
-  height: 4.5px;
+  height: 4px;
   border-radius: 999px;
   background-color: var(--ag-tt-track);
   overflow: hidden;
@@ -806,10 +846,11 @@
 }
 
 #ag-live-metrics-tooltip .ag-tt-quota-val {
-  flex: 0 0 28px;
+  flex: 0 0 30px;
   text-align: right;
   font-weight: 600 !important;
   color: var(--ag-tt-ink) !important;
+  font-family: var(--font-mono, ui-monospace, monospace) !important;
 }
 
 #ag-live-metrics-tooltip .ag-tt-quota-val.is-warn {
@@ -837,10 +878,12 @@
 }
 
 #ag-live-metrics-tooltip .ag-tt-quota-reset {
-  flex: 0 0 38px;
+  flex: 0 0 auto;
+  min-width: 26px;
   text-align: right;
-  font-size: 8.8px !important;
+  font-size: 9.5px !important;
   color: var(--ag-tt-ink-3) !important;
+  font-family: var(--font-mono, ui-monospace, monospace) !important;
   white-space: nowrap;
 }
 
@@ -1400,7 +1443,7 @@
   --ag-tt-track: rgba(0, 0, 0, 0.065);
   --ag-tt-chip-bg: rgba(0, 0, 0, 0.05);
   width: min(488px, calc(100vw - 24px));
-  padding: 10px 13px 10px;
+  padding: 9px 13px 10px;
   border-radius: 14px;
 }
 
@@ -1416,11 +1459,20 @@
   --ag-tt-chip-bg: rgba(255, 255, 255, 0.08);
 }
 
+#ag-live-metrics-tooltip .ag-tt-wrap {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+#ag-live-metrics-tooltip .ag-tt-wrap::-webkit-scrollbar {
+  display: none;
+}
+
 #ag-live-metrics-tooltip .ag-tt-dual-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.04fr) minmax(0, 1.06fr);
   gap: 0;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 @media (max-width: 500px) {
@@ -1454,27 +1506,11 @@
   }
 }
 
-#ag-live-metrics-tooltip .ag-tt-col-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-#ag-live-metrics-tooltip .ag-tt-col-title {
+#ag-live-metrics-tooltip .ag-tt-hdr-model {
   font-size: 11px !important;
-  font-weight: 600 !important;
+  font-weight: 400 !important;
   color: var(--ag-tt-ink-3) !important;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-#ag-live-metrics-tooltip .ag-tt-col-sub {
-  font-size: 10px !important;
-  color: var(--ag-tt-ink-3) !important;
-  max-width: 140px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1506,6 +1542,14 @@
   color: var(--ag-tt-ink) !important;
 }
 
+#ag-live-metrics-tooltip .ag-tt-ctx-cap-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
 #ag-live-metrics-tooltip .ag-tt-ctx-cap {
   font-size: 11px !important;
   color: var(--ag-tt-ink-3) !important;
@@ -1530,14 +1574,14 @@
 #ag-live-metrics-tooltip .ag-tt-cat-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
 }
 
 #ag-live-metrics-tooltip .ag-tt-cat-row {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 1.5px 0;
+  padding: 1px 0;
   font-size: 11px !important;
 }
 
@@ -2114,71 +2158,17 @@ body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* ── 上下文窗口来源徽章与四档切换（Phase 4） ─────────────────────────────
-   徽章告诉用户这个上限是谁定的：会话覆写 / 全局档位 / Magpie 目录 /
-   宿主 protobuf 上报 / 默认兜底。四档按钮直接把当前会话钉到某个窗口大小。 */
+/* ── 上下文窗口四档切换（Phase 4） ───────────────────────────────────────
+   四档按钮直接把当前会话钉到某个窗口大小；上限来源不再用彩色胶囊，
+   只在容量数字的悬停提示里说明，非直观状态才补一个无框弱副标题。 */
 
-#ag-live-metrics-tooltip .ag-tt-ctx-src {
-  display: inline-flex;
-  align-items: center;
+/* 上限来源的唯一弱提示：无框、无色底，仅在「下方四档按钮看不出」时出现。 */
+#ag-live-metrics-tooltip .ag-tt-ctx-src-sub {
   flex-shrink: 0;
-  margin-left: 4px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 0 !important;
-  background-color: var(--ag-tt-chip-bg) !important;
+  font-size: 10px !important;
+  font-weight: 400 !important;
   color: var(--ag-tt-ink-3) !important;
-  font-family: inherit !important;
-  font-size: 8.5px !important;
-  font-weight: 600 !important;
-  line-height: 1.5 !important;
-  letter-spacing: 0.01em;
   white-space: nowrap;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="session"] {
-  background-color: rgba(43, 127, 255, 0.14) !important;
-  color: #2B7FFF !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="global"] {
-  background-color: rgba(16, 185, 129, 0.14) !important;
-  color: #059669 !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="magpie"] {
-  background-color: rgba(139, 92, 246, 0.14) !important;
-  color: #7C3AED !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="protobuf"] {
-  background-color: rgba(245, 158, 11, 0.16) !important;
-  color: #B45309 !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="fallback"] {
-  background-color: var(--ag-tt-chip-bg) !important;
-  color: var(--ag-tt-ink-3) !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="session"] {
-  background-color: rgba(96, 165, 250, 0.20) !important;
-  color: #60A5FA !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="global"] {
-  background-color: rgba(52, 211, 153, 0.20) !important;
-  color: #34D399 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="magpie"] {
-  background-color: rgba(167, 139, 250, 0.20) !important;
-  color: #A78BFA !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-src[data-src="protobuf"] {
-  background-color: rgba(251, 191, 36, 0.20) !important;
-  color: #FBBF24 !important;
 }
 
 #ag-live-metrics-tooltip .ag-tt-ctx-switch {
@@ -2222,3 +2212,287 @@ body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .
   background-color: rgba(96, 165, 250, 0.22) !important;
   color: #60A5FA !important;
 }
+/* ---------------------------------------------------------------------------
+   Composer task-progress line (.ag-task-whisper)
+
+   Design contract (see AGENTS.md §1.6):
+   - At rest the header is frameless and borderless: one breathing dot + one line of text.
+   - Hover and open paint a full-radius pill with a soft shadow. No chevron anywhere: the whole
+     line is the toggle, and an expansion glyph would read as a second control.
+   - Header and drawer share one column flexbox with the drawer LAST, so opening grows the drawer
+     downward toward the composer and pushes the header up — the requested motion.
+   - The finished state lingers 18s and then disappears so a completed turn never permanently
+     occupies composer height (the reason the old sidebar card was removed).
+   --------------------------------------------------------------------------- */
+.ag-task-whisper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.ag-task-whisper[data-visible="0"] {
+  display: none !important;
+}
+
+.ag-tw-head {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: min(460px, 100%);
+  padding: 0 10px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ag-tt-ink-3, #71717A);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.16s ease, box-shadow 0.18s ease, color 0.16s ease;
+}
+
+.ag-tw-head:hover,
+.ag-tw-head:focus-visible,
+.ag-task-whisper[data-open="1"] .ag-tw-head {
+  background: rgba(255, 255, 255, 0.92);
+  color: #18181B;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  outline: none;
+}
+
+.ag-tw-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #A1A1AA;
+}
+
+.ag-tw-dot[data-tone="running"] {
+  background: #2B7FFF;
+  animation: ag-tw-pulse 1.6s ease-in-out infinite;
+}
+
+.ag-tw-dot[data-tone="warning"] {
+  background: #D97706;
+  animation: ag-tw-pulse 1.9s ease-in-out infinite;
+}
+
+.ag-tw-dot[data-tone="error"] {
+  background: #E11D48;
+}
+
+.ag-tw-dot[data-tone="done"] {
+  background: #10B981;
+}
+
+@keyframes ag-tw-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+/* Long labels ellipsize here, never on the flex parent: a parent-level ellipsis would push the
+   trailing step/time chips out of the visible area (AGENTS.md §1.2). */
+.ag-tw-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-tw-step,
+.ag-tw-time {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.ag-tw-step:empty,
+.ag-tw-time:empty {
+  display: none;
+}
+
+.ag-tw-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  width: min(380px, 100%);
+  margin-top: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease,
+    margin-top 0.22s ease;
+}
+
+.ag-task-whisper[data-open="1"] .ag-tw-drawer {
+  grid-template-rows: 1fr;
+  margin-top: 6px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ag-tw-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.ag-tw-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 11px;
+  border-radius: 14px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: var(--card, #FFFFFF);
+  box-shadow: 0 6px 20px -4px rgba(0, 0, 0, 0.10), 0 1px 4px rgba(0, 0, 0, 0.05);
+  color: var(--ag-tt-ink-2, #3F3F46);
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.ag-tw-sec-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 1px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--ag-tt-ink-3, #71717A);
+}
+
+.ag-tw-sec-val {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ag-tw-task,
+.ag-tw-act {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ag-tw-task-g {
+  flex-shrink: 0;
+  width: 10px;
+  text-align: center;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.ag-tw-task[data-st="complete"] .ag-tw-task-g {
+  color: #10B981;
+}
+
+.ag-tw-task[data-st="running"] .ag-tw-task-g {
+  color: #2B7FFF;
+}
+
+.ag-tw-task[data-st="error"] .ag-tw-task-g {
+  color: #E11D48;
+}
+
+.ag-tw-task[data-st="pending"] {
+  opacity: 0.62;
+}
+
+.ag-tw-task[data-st="complete"] .ag-tw-task-t {
+  opacity: 0.72;
+}
+
+.ag-tw-task-t,
+.ag-tw-act-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-tw-sep {
+  height: 1px;
+  margin: 4px 0 3px;
+  background: rgba(0, 0, 0, 0.07);
+}
+
+.ag-tw-act-dot {
+  flex-shrink: 0;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: #C4C4CC;
+}
+
+.ag-tw-act[data-st="running"] .ag-tw-act-dot {
+  background: #2B7FFF;
+}
+
+.ag-tw-act[data-st="error"] .ag-tw-act-dot {
+  background: #E11D48;
+}
+
+.ag-tw-act-dur {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ag-tt-ink-3, #71717A);
+  opacity: 0.85;
+}
+
+.ag-tw-empty {
+  padding: 1px 0;
+  font-size: 10.5px;
+  color: var(--ag-tt-ink-3, #71717A);
+  opacity: 0.85;
+}
+
+/* Dark theme */
+:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark, html[data-ag-theme-mode="dark"] body) .ag-tw-head:hover,
+:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark, html[data-ag-theme-mode="dark"] body) .ag-tw-head:focus-visible,
+:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark, html[data-ag-theme-mode="dark"] body) .ag-task-whisper[data-open="1"] .ag-tw-head {
+  background: rgba(38, 38, 42, 0.92);
+  color: #F4F4F5;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+
+:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark, html[data-ag-theme-mode="dark"] body) .ag-tw-card {
+  border-color: rgba(255, 255, 255, 0.10);
+  background: #1C1C1F;
+  color: #D4D4D8;
+  box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark, html[data-ag-theme-mode="dark"] body) .ag-tw-sep {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark, html[data-ag-theme-mode="dark"] body) .ag-tw-act-dot {
+  background: #52525B;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-tw-dot[data-tone="running"],
+  .ag-tw-dot[data-tone="warning"] {
+    animation: none;
+  }
+  .ag-tw-drawer,
+  .ag-tw-head {
+    transition: none;
+  }
+}
+

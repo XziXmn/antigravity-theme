@@ -8,7 +8,7 @@
       const staleEl = document.getElementById(staleId);
       if (staleEl) staleEl.remove();
     }
-    document.querySelectorAll('.ag-live-metrics-pill, .ag-composer-compact-rim, .ag-compact-swap-line, #ag-composer-quota-halo, svg[id*="quota-halo"]').forEach((el) => el.remove());
+    document.querySelectorAll('.ag-live-metrics-pill, .ag-composer-compact-rim, .ag-compact-swap-line, .ag-task-whisper, #ag-composer-quota-halo, svg[id*="quota-halo"]').forEach((el) => el.remove());
     document.querySelectorAll('[data-ag-row-mode]').forEach((el) => el.removeAttribute('data-ag-row-mode'));
     document.querySelectorAll('[data-ag-turn-row]').forEach((el) => el.removeAttribute('data-ag-turn-row'));
     document.querySelectorAll('[data-ag-compact-fx]').forEach((el) => el.removeAttribute('data-ag-compact-fx'));
@@ -469,11 +469,146 @@
     el.textContent = `≈ ${m}:${s}`;
   }
 
+  const QUOTA_REFRESH_SVG =
+    '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8a6 6 0 1 1-1.76-4.24"/><path d="M14 2v4h-4"/></svg>';
+
+  function escQuotaHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function isShowClaudeQuotaForTooltip() {
+    const prefs = window.__ag_ui_prefs && typeof window.__ag_ui_prefs === 'object' ? window.__ag_ui_prefs : {};
+    if (prefs.showClaudeQuota !== undefined) return Boolean(prefs.showClaudeQuota);
+    return Boolean(boot.userConfig?.showClaudeQuota ?? boot.showClaudeQuota);
+  }
+
+  function filterTooltipQuotaGroups(groups) {
+    const list = Array.isArray(groups) ? groups.filter(Boolean) : [];
+    if (isShowClaudeQuotaForTooltip()) return list;
+    const nonClaude = list.filter((g) => !/claude|gpt/i.test(`${g?.key || ''} ${g?.label || ''}`));
+    return nonClaude.length > 0 ? nonClaude : list.slice(0, 1);
+  }
+
+  function shortQuotaGroupLabel(g) {
+    const raw = String(g?.label || g?.key || '');
+    if (/claude|gpt/i.test(raw)) return 'Claude / GPT';
+    if (/gemini/i.test(raw)) return 'Gemini';
+    return raw;
+  }
+
+  function quotaWindowLabel(kind) {
+    if (kind === 'weekly') {
+      return I18N_LOCALE === 'en' ? '7d' : I18N_LOCALE === 'zh-TW' ? '週額' : '周额';
+    }
+    return '5h';
+  }
+
+  function resolveQuotaWindowForTooltip(win, nowMs) {
+    if (!win || typeof win !== 'object') return null;
+    if (win.disabled) {
+      return { pct: null, resetInSec: 0, disabled: true, resetTxt: '' };
+    }
+    const live = resolveLiveQuotaWindow(win, nowMs);
+    const pct = live && typeof live.pct === 'number' ? live.pct : null;
+    const resetInSec = live && typeof live.resetInSec === 'number' ? live.resetInSec : 0;
+    const resetTxt =
+      pct !== null && pct < 100 && resetInSec > 0 ? formatQuotaResetDuration(resetInSec, I18N_LOCALE) : '';
+    return { pct, resetInSec, disabled: false, resetTxt };
+  }
+
+  function buildTooltipQuotaSection(visibleGroups, nowMs) {
+    const secTitle = I18N_LOCALE === 'en' ? 'Quota' : I18N_LOCALE === 'zh-TW' ? '模型額度' : '模型额度';
+    const only = visibleGroups.length === 1 ? visibleGroups[0] : null;
+    const metaBits = [];
+    if (only) {
+      const poolName = shortQuotaGroupLabel(only);
+      if (poolName) metaBits.push(poolName);
+    }
+    const planName = String(window.__ag_quota_state?.planName || '').trim();
+    if (planName && !metaBits.includes(planName)) metaBits.push(planName);
+    const metaHtml = metaBits.length
+      ? `<span class="ag-tt-quota-meta">${escQuotaHtml(metaBits.join(' · '))}</span>`
+      : '';
+
+    const rows = [];
+    const sigParts = [I18N_LOCALE, planName];
+    for (const g of visibleGroups) {
+      const l5 = resolveQuotaWindowForTooltip(g.fiveHour, nowMs);
+      const lw = resolveQuotaWindowForTooltip(g.weekly, nowMs);
+      const hasLwPct = lw && typeof lw.pct === 'number';
+      const hideFiveHour = Boolean(l5 && !l5.disabled && hasLwPct && lw.pct <= 1);
+      const groupName = shortQuotaGroupLabel(g);
+      const multi = visibleGroups.length > 1;
+      const inner = [];
+      for (const kind of ['five', 'weekly']) {
+        const win = kind === 'five' ? l5 : lw;
+        if (!win) continue;
+        if (kind === 'five' && hideFiveHour) continue;
+        if (!win.disabled && typeof win.pct !== 'number') continue;
+        const pct = typeof win.pct === 'number' ? win.pct : null;
+        const tone = pct === null ? '' : pct <= 20 ? ' is-crit' : pct <= 50 ? ' is-warn' : '';
+        const winLbl = quotaWindowLabel(kind === 'five' ? '5h' : 'weekly');
+        const resetTxt = win.disabled ? '' : win.resetTxt;
+        const valTxt = win.disabled || pct === null ? '—' : `${pct}%`;
+        const poolPrefix = multi ? `${groupName} ` : '';
+        const tipParts = [`${poolPrefix}${winLbl}`.trim()];
+        if (win.disabled) {
+          tipParts.push(I18N_LOCALE === 'en' ? 'unavailable' : '不可用');
+        } else if (pct !== null) {
+          tipParts.push(I18N_LOCALE === 'en' ? `${pct}% left` : `剩余 ${pct}%`);
+          if (resetTxt) tipParts.push(I18N_LOCALE === 'en' ? `resets in ${resetTxt}` : `${resetTxt} 后重置`);
+        }
+        inner.push(
+          `<div class="ag-tt-quota-row${win.disabled ? ' is-disabled' : ''}" title="${escQuotaHtml(
+            tipParts.join(' · ')
+          )}">` +
+            `<span class="ag-tt-quota-win">${escQuotaHtml(winLbl)}</span>` +
+            `<span class="ag-tt-quota-track"><span class="ag-tt-quota-fill${tone}" style="width:${
+              pct === null ? 0 : pct
+            }%"></span></span>` +
+            `<span class="ag-tt-quota-val${tone}">${escQuotaHtml(valTxt)}</span>` +
+            `<span class="ag-tt-quota-reset">${escQuotaHtml(resetTxt)}</span>` +
+            `</div>`
+        );
+        sigParts.push(`${g.key}|${kind}|${pct}|${resetTxt}|${win.disabled ? 1 : 0}`);
+      }
+      if (inner.length === 0) continue;
+      if (multi) {
+        rows.push(`<div class="ag-tt-quota-gname">${escQuotaHtml(groupName)}</div>`);
+      }
+      rows.push(inner.join(''));
+    }
+    if (rows.length === 0) return null;
+
+    const loading = window.__ag_quota_loading ? ' is-loading' : '';
+    const refreshTitle = I18N_LOCALE === 'en' ? 'Refresh quota' : '刷新额度';
+    const html =
+      `<div class="ag-tt-quota-sec" data-quota-sig="${escQuotaHtml(sigParts.join('~'))}">` +
+      `<div class="ag-tt-quota-hdr">` +
+      `<span class="ag-tt-quota-hdr-left"><span>${escQuotaHtml(secTitle)}</span>${metaHtml}</span>` +
+      `<button type="button" class="ag-tt-quota-refresh${loading}" title="${escQuotaHtml(
+        refreshTitle
+      )}" aria-label="${escQuotaHtml(refreshTitle)}">${QUOTA_REFRESH_SVG}</button>` +
+      `</div>` +
+      `<div class="ag-tt-quota-rows">${rows.join('')}</div>` +
+      `</div>`;
+    return html;
+  }
+
   function syncTooltipQuotaOverlay(tt) {
     if (!tt) return;
     const wrap = tt.querySelector('.ag-tt-wrap');
     if (!wrap) return;
-    wrap.querySelectorAll('.ag-tt-quota-box, .ag-tt-quota-l1').forEach((el) => el.remove());
+    const statsCol = wrap.querySelector('.ag-tt-col-stats');
+    const existing = statsCol ? statsCol.querySelector('.ag-tt-quota-sec') : null;
+    if (!statsCol) {
+      wrap.querySelectorAll('.ag-tt-quota-box, .ag-tt-quota-l1, .ag-tt-quota-sec').forEach((el) => el.remove());
+    }
 
     const q = window.__ag_quota_state;
     const nowMs = Date.now();
@@ -490,6 +625,25 @@
     if (hasExpiredWindow && q && q.fetchedAt && nowMs - q.fetchedAt >= 15000) {
       requestQuotaStatus(true, 15000);
     }
+
+    if (!statsCol) return;
+
+    const visibleGroups = q && q.ok !== false ? filterTooltipQuotaGroups(groups) : [];
+    const html = visibleGroups.length > 0 ? buildTooltipQuotaSection(visibleGroups, nowMs) : null;
+    if (!html) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) {
+      const nextSig = /data-quota-sig="([^"]*)"/.exec(html);
+      if (nextSig && existing.getAttribute('data-quota-sig') === nextSig[1]) {
+        const btn = existing.querySelector('.ag-tt-quota-refresh');
+        if (btn) btn.classList.toggle('is-loading', Boolean(window.__ag_quota_loading));
+        return;
+      }
+      existing.remove();
+    }
+    statsCol.insertAdjacentHTML('beforeend', html);
   }
 
   window.__ag_on_quota_status = function (_reqId, payload) {
@@ -1363,6 +1517,369 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Composer task-progress line (.ag-task-whisper).
+  //
+  // Replaces the old sidebar progress card that a previous build dropped for being too heavy. The
+  // design rules are strict and encode product decisions, not style preferences:
+  //   * at rest the header is frameless and borderless (a single breathing dot + one line of text);
+  //   * hover / open paints a full-radius pill with a soft shadow, and NOTHING inside the header may
+  //     hint at expansion (no chevron: the whole line is the toggle);
+  //   * opening moves the header UP while the drawer grows DOWNWARD towards the composer, which is
+  //     why header and drawer share one column flexbox with the drawer last;
+  //   * a finished turn lingers for 18s and then disappears instead of permanently occupying height.
+  // ---------------------------------------------------------------------------
+  const TASK_WHISPER_LINGER_MS = 18000;
+  const taskWhisperStateByPane = Object.create(null);
+
+  const TASK_WHISPER_TXT = {
+    'zh-CN': {
+      tool: '正在执行',
+      thinking: '思考与生成中',
+      retrying: '重试中',
+      compacting: '正在压缩上下文',
+      error: '执行异常',
+      done: '本轮完成',
+      steps: (n) => `${n} 步`,
+      retryNth: (n) => `第 ${n} 次`,
+      progress: '进度',
+      empty: '暂无详细步骤'
+    },
+    'zh-TW': {
+      tool: '正在執行',
+      thinking: '思考與生成中',
+      retrying: '重試中',
+      compacting: '正在壓縮上下文',
+      error: '執行異常',
+      done: '本輪完成',
+      steps: (n) => `${n} 步`,
+      retryNth: (n) => `第 ${n} 次`,
+      progress: '進度',
+      empty: '暫無詳細步驟'
+    },
+    en: {
+      tool: 'Running',
+      thinking: 'Thinking & generating',
+      retrying: 'Retrying',
+      compacting: 'Compacting context',
+      error: 'Execution error',
+      done: 'Done',
+      steps: (n) => `${n} steps`,
+      retryNth: (n) => `#${n}`,
+      progress: 'Progress',
+      empty: 'No step details yet'
+    }
+  };
+
+  function taskWhisperLang() {
+    const loc = String(I18N_LOCALE || 'zh-CN');
+    if (/^en/i.test(loc)) return 'en';
+    if (/tw|hk|hant/i.test(loc)) return 'zh-TW';
+    return 'zh-CN';
+  }
+
+  function taskWhisperText() {
+    return TASK_WHISPER_TXT[taskWhisperLang()] || TASK_WHISPER_TXT['zh-CN'];
+  }
+
+  function twEsc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatTwElapsed(ms) {
+    const total = Math.max(0, Math.round(Number(ms) || 0) / 1000);
+    if (total < 60) return `${Math.round(total)}s`;
+    const m = Math.floor(total / 60);
+    const s = Math.floor(total % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function formatTwDuration(ms) {
+    if (ms == null || !isFinite(Number(ms)) || Number(ms) < 0) return '';
+    const sec = Number(ms) / 1000;
+    return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+  }
+
+  function syncTaskWhisperState(key) {
+    if (!taskWhisperStateByPane[key]) {
+      taskWhisperStateByPane[key] = {
+        el: null,
+        open: false,
+        cid: '',
+        lastTurnIdx: -1,
+        lastStatus: '',
+        finishedSeenAtMs: 0,
+        sig: '',
+        lastProgress: null,
+        inputBound: false
+      };
+    }
+    return taskWhisperStateByPane[key];
+  }
+
+  function hideTaskWhisperEl(el) {
+    if (el && el.getAttribute('data-visible') !== '0') el.setAttribute('data-visible', '0');
+  }
+
+  function applyTaskWhisperOpenState(st, el) {
+    if (!el) return;
+    el.setAttribute('data-open', st.open ? '1' : '0');
+    const head = el.querySelector('.ag-tw-head');
+    const drawer = el.querySelector('.ag-tw-drawer');
+    if (head) head.setAttribute('aria-expanded', st.open ? 'true' : 'false');
+    if (drawer) drawer.setAttribute('aria-hidden', st.open ? 'false' : 'true');
+  }
+
+  function closeAllTaskWhisperDrawers() {
+    for (const key of Object.keys(taskWhisperStateByPane)) {
+      const st = taskWhisperStateByPane[key];
+      if (!st || !st.open) continue;
+      st.open = false;
+      applyTaskWhisperOpenState(st, st.el);
+    }
+  }
+
+  function ensureTaskWhisperEl(pane) {
+    if (!pane || pane.key === 'side') return null;
+    if (!pane.inputBox || !pane.inputBox.parentElement) return null;
+    const st = syncTaskWhisperState(pane.key);
+    const host = pane.inputBox.parentElement;
+    if (st.el && st.el.isConnected && st.el.parentElement === host) return st.el;
+    let el = st.el && st.el.isConnected ? st.el : host.querySelector(':scope > .ag-task-whisper');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'ag-task-whisper';
+      el.setAttribute('data-visible', '0');
+      el.setAttribute('data-open', '0');
+      el.setAttribute('data-pane-key', pane.key);
+      el.innerHTML =
+        '<button type="button" class="ag-tw-head" aria-expanded="false">' +
+        '<span class="ag-tw-dot" data-tone="idle" aria-hidden="true"></span>' +
+        '<span class="ag-tw-text"></span>' +
+        '<span class="ag-tw-step"></span>' +
+        '<span class="ag-tw-time"></span>' +
+        '</button>' +
+        '<div class="ag-tw-drawer" aria-hidden="true">' +
+        '<div class="ag-tw-drawer-inner"><div class="ag-tw-card"></div></div>' +
+        '</div>';
+      const head = el.querySelector('.ag-tw-head');
+      if (head) {
+        head.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const cur = syncTaskWhisperState(pane.key);
+          cur.open = !cur.open;
+          applyTaskWhisperOpenState(cur, el);
+          if (cur.open) el.setAttribute('data-visible', '1');
+        });
+      }
+    }
+    if (el.parentElement !== host) host.insertBefore(el, pane.inputBox);
+    st.el = el;
+    if (!st.inputBound && pane.inputBox.addEventListener) {
+      st.inputBound = true;
+      pane.inputBox.addEventListener('input', () => {
+        const cur = syncTaskWhisperState(pane.key);
+        if (cur.open || cur.lastStatus !== 'complete') return;
+        if (cur.el && cur.el.getAttribute('data-visible') === '1') hideTaskWhisperEl(cur.el);
+      });
+    }
+    return el;
+  }
+
+  function taskWhisperHeadText(tp) {
+    const t = taskWhisperText();
+    switch (tp.phase) {
+      case 'tool':
+        return tp.phaseDetail ? `${t.tool} · ${tp.phaseDetail}` : t.tool;
+      case 'thinking':
+        return t.thinking;
+      case 'retrying':
+        return tp.retryCount > 0 ? `${t.retrying} · ${t.retryNth(tp.retryCount)}` : t.retrying;
+      case 'compacting':
+        return t.compacting;
+      case 'error':
+        return t.error;
+      default: {
+        const total = Array.isArray(tp.tasks) ? tp.tasks.length : 0;
+        if (total > 0) return `${t.done} · ${t.steps(total)}`;
+        if (tp.toolCount > 0) return `${t.done} · ${t.steps(tp.toolCount)}`;
+        return t.done;
+      }
+    }
+  }
+
+  function taskWhisperHeadStep(tp) {
+    if (Array.isArray(tp.tasks) && tp.tasks.length > 0) {
+      const done = tp.tasks.filter((x) => x.status === 'complete').length;
+      return `${done}/${tp.tasks.length}`;
+    }
+    if (tp.status === 'running' && tp.toolCount > 0) return taskWhisperText().steps(tp.toolCount);
+    return '';
+  }
+
+  function taskWhisperTone(tp) {
+    if (tp.status === 'error') return 'error';
+    if (tp.phase === 'retrying' || tp.phase === 'compacting') return 'warning';
+    if (tp.status === 'running') return 'running';
+    return 'done';
+  }
+
+  const TW_TASK_GLYPH = { complete: '✓', running: '●', error: '✕', pending: '○' };
+
+  function renderTaskWhisperCard(tp) {
+    const t = taskWhisperText();
+    const tasks = Array.isArray(tp.tasks) ? tp.tasks.slice(0, 8) : [];
+    const acts = Array.isArray(tp.recentActivity) ? tp.recentActivity.slice(-5) : [];
+    if (tasks.length === 0 && acts.length === 0) {
+      return `<div class="ag-tw-empty">${twEsc(t.empty)}</div>`;
+    }
+    let html = '';
+    if (tasks.length > 0) {
+      const done = tasks.filter((x) => x.status === 'complete').length;
+      html +=
+        `<div class="ag-tw-sec-hdr"><span class="ag-tw-sec-lbl">${twEsc(t.progress)}</span>` +
+        `<span class="ag-tw-sec-val">${done}/${tp.tasks.length}</span></div>`;
+      for (const task of tasks) {
+        const stt = TW_TASK_GLYPH[task.status] ? task.status : 'pending';
+        html +=
+          `<div class="ag-tw-task" data-st="${stt}">` +
+          `<span class="ag-tw-task-g" aria-hidden="true">${TW_TASK_GLYPH[stt]}</span>` +
+          `<span class="ag-tw-task-t" title="${twEsc(task.title)}">${twEsc(task.title)}</span>` +
+          '</div>';
+      }
+    }
+    if (acts.length > 0) {
+      if (tasks.length > 0) html += '<div class="ag-tw-sep"></div>';
+      for (const act of acts) {
+        const stt = TW_TASK_GLYPH[act.status] ? act.status : 'complete';
+        const dur = formatTwDuration(act.durationMs);
+        html +=
+          `<div class="ag-tw-act" data-st="${stt}">` +
+          `<span class="ag-tw-act-dot" aria-hidden="true"></span>` +
+          `<span class="ag-tw-act-lbl" title="${twEsc(act.detail || act.label)}">${twEsc(act.label)}</span>` +
+          (dur ? `<span class="ag-tw-act-dur">${dur}</span>` : '') +
+          '</div>';
+      }
+    }
+    return html;
+  }
+
+  function paintTaskWhisperTime(el, tp) {
+    if (!el) return;
+    const timeEl = el.querySelector('.ag-tw-time');
+    if (!timeEl) return;
+    const ms = tp.status === 'running' && tp.startedAtMs > 0 ? Date.now() - tp.startedAtMs : tp.elapsedMs;
+    const txt = formatTwElapsed(ms);
+    if (timeEl.textContent !== txt) timeEl.textContent = txt;
+  }
+
+  function inputHasDraft(inputBox) {
+    if (!inputBox) return false;
+    try {
+      const editor = inputBox.querySelector('[data-lexical-editor="true"], [contenteditable="true"], textarea');
+      if (!editor) return false;
+      const raw = editor.value != null ? String(editor.value) : String(editor.textContent || '');
+      return raw.trim().length > 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function syncTaskWhisperForPane(pane, payload) {
+    if (disposed || !ENABLED) return;
+    if (!pane || pane.key === 'side') return;
+    const tp = payload && payload.stats ? payload.stats.taskProgress : null;
+    const st = syncTaskWhisperState(pane.key);
+    const el = ensureTaskWhisperEl(pane);
+    if (!el) return;
+    if (!MODULES.metrics || !tp || !tp.conversationId) {
+      hideTaskWhisperEl(el);
+      return;
+    }
+
+    const now = Date.now();
+    if (st.cid !== tp.conversationId || st.lastTurnIdx !== tp.turnIdx) {
+      st.cid = tp.conversationId;
+      st.lastTurnIdx = tp.turnIdx;
+      st.open = false;
+      st.finishedSeenAtMs = 0;
+      applyTaskWhisperOpenState(st, el);
+    }
+    st.lastProgress = tp;
+    st.lastStatus = tp.status;
+
+    let visible;
+    if (tp.status === 'running' || tp.status === 'error') {
+      st.finishedSeenAtMs = 0;
+      visible = true;
+    } else {
+      if (st.finishedSeenAtMs === 0) st.finishedSeenAtMs = tp.completedAtMs > 0 ? tp.completedAtMs : now;
+      const stale = now - st.finishedSeenAtMs >= TASK_WHISPER_LINGER_MS;
+      visible = st.open ? true : !stale && !inputHasDraft(pane.inputBox);
+      if (!visible && !st.open) st.finishedSeenAtMs = st.finishedSeenAtMs || now;
+    }
+
+    el.setAttribute('data-visible', visible ? '1' : '0');
+
+    const tone = taskWhisperTone(tp);
+    const headText = taskWhisperHeadText(tp);
+    const stepText = taskWhisperHeadStep(tp);
+
+    const dot = el.querySelector('.ag-tw-dot');
+    if (dot && dot.getAttribute('data-tone') !== tone) dot.setAttribute('data-tone', tone);
+    const textEl = el.querySelector('.ag-tw-text');
+    if (textEl && textEl.textContent !== headText) textEl.textContent = headText;
+    const stepEl = el.querySelector('.ag-tw-step');
+    if (stepEl && stepEl.textContent !== stepText) stepEl.textContent = stepText;
+    paintTaskWhisperTime(el, tp);
+
+    const sig = JSON.stringify([
+      tone,
+      headText,
+      stepText,
+      tp.tasks,
+      tp.recentActivity.map((a) => [a.id, a.status, a.durationMs, a.label])
+    ]);
+    if (st.sig !== sig) {
+      st.sig = sig;
+      const card = el.querySelector('.ag-tw-card');
+      if (card) card.innerHTML = renderTaskWhisperCard(tp);
+    }
+  }
+
+  function syncTaskWhisperTickForPane(pane, now) {
+    if (!pane || pane.key === 'side') return;
+    const st = taskWhisperStateByPane[pane.key];
+    if (!st || !st.el || !st.el.isConnected) return;
+    const tp = st.lastProgress;
+    if (!tp) return;
+    if (tp.status === 'running') {
+      paintTaskWhisperTime(st.el, tp);
+      return;
+    }
+    if (!st.open && st.finishedSeenAtMs > 0 && now - st.finishedSeenAtMs >= TASK_WHISPER_LINGER_MS) {
+      hideTaskWhisperEl(st.el);
+    }
+  }
+
+  // Test hook: feed a synthetic snapshot through the same code path the daemon uses, so a live-window
+  // probe can verify the open/hover geometry without waiting for a real turn to finish.
+  window.__ag_sync_task_whisper = (tp) => {
+    const panes = discoverConversationPanes();
+    let applied = 0;
+    for (let i = 0; i < panes.length; i++) {
+      if (panes[i].key === 'side') continue;
+      syncTaskWhisperForPane(panes[i], { stats: { taskProgress: tp } });
+      applied++;
+    }
+    return applied;
+  };
+
   function applyPendingWaitVisualsForPane(pane, now) {
     const { key: paneKey, pillId, inputBox, container, cid: curCid } = pane;
     const ps = getOrCreatePaneState(paneKey);
@@ -1580,6 +2097,7 @@
     let mainSnap = null;
     for (let i = 0; i < panes.length; i++) {
       const snap = applyPendingWaitVisualsForPane(panes[i], now);
+      syncTaskWhisperTickForPane(panes[i], now);
       if (panes[i].key === 'main') mainSnap = snap;
     }
     return mainSnap;
@@ -2190,6 +2708,7 @@
           }
         }
       }
+      syncTaskWhisperForPane(pane, payload);
     }
 
     ensureTurnMetricsObserver();
@@ -2266,6 +2785,7 @@
         }
       }
       ensureMetricsPillForPane(pane, false, false);
+      syncTaskWhisperForPane(pane, pane.cid && metricsByCid[pane.cid] ? metricsByCid[pane.cid] : null);
     }
 
     ensureTurnMetricsObserver();
@@ -2339,12 +2859,14 @@
   };
   const _onEscapeKey = (e) => {
     if (e && e.key === 'Escape') {
+      closeAllTaskWhisperDrawers();
       _closeMetricsTooltip();
     }
   };
   const _onDocClick = (e) => {
     const t = e && e.target;
     if (!t || !t.closest) return;
+    if (!t.closest('.ag-task-whisper')) closeAllTaskWhisperDrawers();
     if (
       t.closest('.ag-live-metrics-pill') ||
       t.closest('#ag-live-metrics-pill') ||
@@ -2432,6 +2954,7 @@
       window.__ag_refresh_wait_ui = null;
     }
     window.__ag_auto_resume_send = null;
+    window.__ag_sync_task_whisper = null;
     if (window.__ag_render_metrics === renderMetricsHandler) {
       window.__ag_render_metrics = null;
     }
@@ -2467,6 +2990,7 @@
       nativeCompactFxByCid.clear();
       slashCompactPendingByCid.clear();
       document.querySelectorAll('.ag-composer-compact-rim, .ag-compact-swap-line').forEach((el) => el.remove());
+      document.querySelectorAll('.ag-task-whisper').forEach((el) => el.remove());
       document.querySelectorAll('[data-ag-compact-fx]').forEach((el) => el.removeAttribute('data-ag-compact-fx'));
       document.querySelectorAll('[data-ag-compact-phase]').forEach((el) => el.removeAttribute('data-ag-compact-phase'));
       document.querySelectorAll('[data-ag-row-mode]').forEach((el) => el.removeAttribute('data-ag-row-mode'));

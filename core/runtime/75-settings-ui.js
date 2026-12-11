@@ -345,7 +345,6 @@
           compactTypography: cfgObj.compactTypography !== false,
           compactAuroraFx: cfgObj.compactAuroraFx !== false,
           topbarUsageMetric: metric,
-          overviewQuota: cfgObj.overviewQuota !== false,
           showClaudeQuota: Boolean(cfgObj.showClaudeQuota),
           flow: cfgObj.flow
         });
@@ -399,7 +398,6 @@
             bootUserCfg.taskWatchdog || boot.taskWatchdog || {}
           ),
           topbarUsageMetric: bootUserCfg.topbarUsageMetric || boot.topbarUsageMetric || readStoredTopbarMetric() || 'quota',
-          overviewQuota: bootUserCfg.overviewQuota !== false && boot.overviewQuota !== false,
           showClaudeQuota: Boolean(bootUserCfg.showClaudeQuota ?? boot.showClaudeQuota),
           promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-hydrogen-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
@@ -487,8 +485,6 @@
             compactTypoDesc: '',
             bubbleTintLbl: '使用者訊息氣泡著色',
             bubbleTintDesc: '',
-            overviewQuotaLbl: '右側概覽顯示額度',
-            overviewQuotaDesc: '',
             showClaudeQuotaLbl: '顯示 Claude / GPT 額度',
             showClaudeQuotaDesc: '',
             modI18n: '中文介面本地化',
@@ -880,8 +876,6 @@
             compactTypoDesc: '',
             bubbleTintLbl: '用户消息气泡着色',
             bubbleTintDesc: '',
-            overviewQuotaLbl: '右侧概览显示额度',
-            overviewQuotaDesc: '',
             showClaudeQuotaLbl: '显示 Claude / GPT 额度',
             showClaudeQuotaDesc: '',
             modI18n: '中文界面汉化',
@@ -1270,8 +1264,6 @@
           compactTypoDesc: '',
           bubbleTintLbl: 'User Message Bubble Tint',
           bubbleTintDesc: '',
-          overviewQuotaLbl: 'Show Quota in Overview',
-          overviewQuotaDesc: '',
           showClaudeQuotaLbl: 'Show Claude / GPT Quota',
           showClaudeQuotaDesc: '',
           modI18n: 'Chinese UI Localization',
@@ -3600,8 +3592,6 @@
               res.config.taskWatchdog && typeof res.config.taskWatchdog === 'object' ? res.config.taskWatchdog : {}
             ),
             topbarUsageMetric: res.config.topbarUsageMetric || uiState.config.topbarUsageMetric || 'quota',
-            overviewQuota:
-              typeof res.config.overviewQuota === 'boolean' ? res.config.overviewQuota : uiState.config.overviewQuota,
             showClaudeQuota:
               typeof res.config.showClaudeQuota === 'boolean' ? res.config.showClaudeQuota : Boolean(uiState.config.showClaudeQuota),
             promptSuggestionModel: res.config.promptSuggestionModel || uiState.config.promptSuggestionModel,
@@ -3835,7 +3825,6 @@
             patch.taskWatchdog
           );
         }
-        if (typeof patch.overviewQuota === 'boolean') uiState.config.overviewQuota = patch.overviewQuota;
         if (typeof patch.showClaudeQuota === 'boolean') uiState.config.showClaudeQuota = patch.showClaudeQuota;
         syncUiPrefsToRuntime(uiState.config, { refreshTopbar: true });
         if (typeof window.__ag_sync_overview_extensions === 'function') {
@@ -5059,7 +5048,6 @@
           syncSwitch('ag-s-sw-flow-judge', Boolean(fl.judgeEnabled));
           syncSwitch('ag-s-sw-flow-soften', Boolean(fl.softenEnabled));
           syncSwitch('ag-s-sw-flow-remap', Boolean(fl.remapEnabled));
-          syncSwitch('ag-s-sw-ovquota', cfg.overviewQuota !== false);
           syncSwitch('ag-s-sw-show-claude', Boolean(cfg.showClaudeQuota));
 
           pane.querySelectorAll('.ag-s-seg-btn[data-seg]').forEach((btn) => {
@@ -5664,15 +5652,6 @@
           '</div></div>' +
           '<input id="ag-s-sw-compact" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-flag="compactTypography" ' +
           (cfg.compactTypography !== false ? 'checked' : '') +
-          ' /></div>' +
-          '<div class="ag-s-subrow">' +
-          '<div class="ag-s-row-info"><label class="ag-s-sub-label" for="ag-s-sw-ovquota" style="cursor:pointer">' +
-          escHtml(s.overviewQuotaLbl) +
-          '</label><div class="ag-s-sub-desc">' +
-          escHtml(s.overviewQuotaDesc) +
-          '</div></div>' +
-          '<input id="ag-s-sw-ovquota" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-flag="overviewQuota" ' +
-          (cfg.overviewQuota !== false ? 'checked' : '') +
           ' /></div>' +
           '<div class="ag-s-subrow">' +
           '<div class="ag-s-row-info"><label class="ag-s-sub-label" for="ag-s-sw-show-claude" style="cursor:pointer">' +
