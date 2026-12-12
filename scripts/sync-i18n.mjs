@@ -3,7 +3,7 @@
  * scripts/sync-i18n.mjs — Upstream Chinese Localization Dictionary Synchronizer
  *
  * Merges curated Chinese locale packs from tracked upstreams:
- *   1. CHANPAJN/antigravity-langpack (GPL-3.0): primary zh-CN / zh-SG / zh-TW packs
+ *   1. CHANPAJN/antigravity-langpack (MIT): primary zh-CN / zh-SG / zh-TW packs
  *   2. guuguo/antigravity-zh-launcher (MIT): supplementary IDE & UI phrases (zh-CN / zh-TW)
  *   3. Local 2.35.1+ clean supplements (no redundant parenthetical tails, keeps model/effort labels English)
  *
@@ -58,7 +58,7 @@ export const UPSTREAM_SPECS = Object.freeze({
     repo: 'CHANPAJN/antigravity-langpack',
     url: 'https://github.com/CHANPAJN/antigravity-langpack',
     branch: 'main',
-    license: 'GPL-3.0',
+    license: 'MIT',
     files: {
       'zh-CN': 'dict/base.zh-CN.json',
       'zh-SG': 'dict/base.zh-SG.json',
@@ -200,6 +200,71 @@ const HOST_UI_SUPPLEMENTS = [
   ["Locked while grouped by Status", "按状态分组时已锁定", "依狀態分組時鎖定"],
   ["Workspace + Worktree", "工作区 + Worktree", "工作區 + Worktree"],
   ["Project + Worktree", "项目 + Worktree", "專案 + Worktree"],
+  // Antigravity 2.39 / 2.40.0 — 归档会话视图与恢复/移动操作
+  ["Projects (Archived)", "项目管理（已归档）", "專案管理（已封存）"],
+  ["Workspaces (Archived)", "工作区（已归档）", "工作區（已封存）"],
+  ["Conversations (Archived)", "对话管理（已归档）", "對話管理（已封存）"],
+  ["Restore Conversation", "恢复对话", "還原對話"],
+  ["Move Conversation", "移动对话", "移動對話"],
+  ["Couldn't restore conversation", "无法恢复对话", "無法還原對話"],
+  ["Couldn't move conversation", "无法移动对话", "無法移動對話"],
+  ["Failed to restore conversation", "恢复对话失败", "還原對話失敗"],
+  ["Failed to move conversation", "移动对话失败", "移動對話失敗"],
+  // Antigravity 2.39 / 2.40.0 — Banked Resets 与额度提示
+  ["Banked Resets", "备选重置次数", "備用重設次數"],
+  ["Refill your Gemini limits to 100%. The soonest-expiring reset is used first.", "将 Gemini 额度恢复至 100%，优先消耗最早过期的重置次数。", "將 Gemini 額度恢復至 100%，優先消耗最早過期的重設次數。"],
+  ["Use 1 banked reset?", "使用 1 次备选重置？", "使用 1 次備用重設？"],
+  ["Resetting...", "正在重置...", "正在重設..."],
+  ["soonest-expiring banked reset", "最早过期的额度重置券", "最早到期的額度重設券"],
+  ["Gemini quota restored to 100%! Your banked reset was applied.", "Gemini 额度已恢复至 100%！额度重置券已生效。", "Gemini 額度已恢復至 100%！額度重設券已套用。"],
+  ["Could not reset quota right now. Please try again in a moment.", "暂时无法重置额度，请稍后再试。", "暫時無法重設額度，請稍後再試。"],
+  ["Only your Google One family plan manager can redeem banked resets.", "仅 Google One 家庭方案管理员可兑换备选重置。", "僅 Google One 家庭方案管理員可兌換備用重設。"],
+  ["Banked resets cannot be used right now.", "当前无法使用备选重置。", "目前無法使用備用重設。"],
+  ["Out of quota", "额度已用完", "額度已用完"],
+  ["Antigravity Starter Quota", "Antigravity 入门额度", "Antigravity 入門額度"],
+  ["Starter Quota", "入门额度", "入門額度"],
+  ["AI Credits are used when you've exceeded your model quota.", "超出模型额度后将使用 AI 积分。", "超出模型額度後將使用 AI 點數。"],
+  // Antigravity 2.39 / 2.40.0 — 权限体系
+  ["Grant permission", "授予权限", "授予權限"],
+  ["Review permissions", "查看权限", "檢視權限"],
+  ["Next: Review Permissions", "下一步：查看权限", "下一步：檢視權限"],
+  ["Cloud Permissions", "云端权限", "雲端權限"],
+  ["Approved Sites", "已批准的网站", "已核准的網站"],
+  ["Site Access", "网站访问权限", "網站存取權限"],
+  ["Configure the websites the agent can visit or read.", "配置智能体可访问或读取的网站。", "設定代理程式可造訪或讀取的網站。"],
+  ["Needs permission to continue.", "需要权限才能继续。", "需要權限才能繼續。"],
+  ["App permissions are unavailable right now.", "当前无法获取应用权限。", "目前無法取得應用程式權限。"],
+  ["Failed to resolve permissions. Please try again.", "解析权限失败，请重试。", "解析權限失敗，請重試。"],
+  ["Failed to update permissions. Please try again.", "更新权限失败，请重试。", "更新權限失敗，請重試。"],
+  ["Could not apply the selected permissions.", "无法应用所选权限。", "無法套用所選權限。"],
+  ["Manage workspace agent settings and permissions.", "管理工作区智能体设置与权限。", "管理工作區代理程式設定與權限。"],
+  ["Manage project agent settings and permissions.", "管理项目智能体设置与权限。", "管理專案代理程式設定與權限。"],
+  ["The app needs both permissions to use your computer.", "应用需要这两项权限才能操作你的电脑。", "應用程式需要這兩項權限才能操作你的電腦。"],
+  ["Requesting your permission:", "请求你的权限：", "請求你的權限："],
+  ["Requesting your permission to open site:", "请求权限以打开网站：", "請求權限以開啟網站："],
+  ["Requesting your permission to download from:", "请求权限以下载自：", "請求權限以下載自："],
+  ["Requesting your permission in Terminal:", "在终端中请求你的权限：", "在終端機中請求你的權限："],
+  ["Requesting your permission to open URL:", "请求权限以打开链接：", "請求權限以開啟連結："],
+  ["Conflicts with your configured Ask permission:", "与你已配置的询问权限冲突：", "與你已設定的詢問權限衝突："],
+  // Antigravity 2.40.0 — Voice、Seasonal Touches 与其它新增文案
+  ["Hide Seasonal Touches", "隐藏节日装饰", "隱藏節慶裝飾"],
+  ["Your sign-in needs an update. Sign in again to use Voice.", "你的登录状态需要更新，请重新登录以使用语音功能。", "你的登入狀態需要更新，請重新登入以使用語音功能。"],
+  ["Dismiss voice dictation error", "关闭语音听写错误提示", "關閉語音聽寫錯誤提示"],
+  ["Previous voice", "上一个音色", "上一個音色"],
+  ["Next voice", "下一个音色", "下一個音色"],
+  ["Choose Antigravity's Voice", "选择 Antigravity 语音音色", "選擇 Antigravity 語音音色"],
+  ["End Voice mode", "结束语音模式", "結束語音模式"],
+  ["Natural voice", "声音自然", "聲音自然"],
+  ["Good voice call", "语音通话良好", "語音通話良好"],
+  ["Bad voice call", "语音通话不佳", "語音通話不佳"],
+  ["Additional voice call feedback", "更多语音通话反馈", "更多語音通話回饋"],
+  ["Forked conversation ready", "分支对话已就绪", "分支對話已就緒"],
+  ["Your MCP servers", "你的 MCP 服务器", "你的 MCP 伺服器"],
+  ["Input required", "需要输入", "需要輸入"],
+  ["Get more access", "获取更多权限", "取得更多權限"],
+  ["Send feedback or report a problem.", "发送反馈或报告问题。", "傳送意見回饋或回報問題。"],
+  ["Use /feedback on its own to open the feedback form", "单独使用 /feedback 以打开反馈表单", "單獨使用 /feedback 以開啟意見回饋表單"],
+  ["Feedback is not available here", "此处暂不支持反馈", "此處暫不支援意見回饋"]
 ];
 
 function hostUiSupplements(locale) {

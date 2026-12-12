@@ -470,6 +470,28 @@
   }
 
   /**
+   * How far the up-walk from an input node may travel before giving up.
+   *
+   * 2.40.0 wraps the composer in far more layers than the 2.16 builds did: the Service context now
+   * sits ~190 `return` hops above `antigravity.agentSidePanelInputBox`. The old 40-hop ceiling stopped
+   * miles short, which silently disabled the whole checkpoint hook.
+   */
+  const MAX_FIBER_RETURN_DEPTH = 400;
+
+  /** Node budget for the detached-tree fallback; one pass costs a few dozen microseconds. */
+  const MAX_FIBER_TREE_NODES = 4000;
+
+  /** Returns the Service held by a `tag === 10` fiber, or null. */
+  function serviceOnFiber(fiber) {
+    if (!fiber || fiber.tag !== 10) return null;
+    const val = fiber.memoizedProps && fiber.memoizedProps.value;
+    if (looksLikeSendService(val)) return val;
+    const nested = val && val.service;
+    if (looksLikeSendService(nested)) return nested;
+    return null;
+  }
+
+  /**
    * Walks up from any mounted node looking for the conversation Service context.
    *
    * `tag === 10` is a FunctionComponent's fiber tag; the Service itself is the context value, which
@@ -479,12 +501,55 @@
     const fk = fiberKeyOf(node);
     if (!fk) return null;
     let cur = node[fk];
-    for (let depth = 0; depth < 40 && cur; depth++, cur = cur.return) {
-      if (!cur || cur.tag !== 10) continue;
-      const val = cur.memoizedProps && cur.memoizedProps.value;
-      if (looksLikeSendService(val)) return val;
-      const nested = val && val.service;
-      if (looksLikeSendService(nested)) return nested;
+    for (let depth = 0; depth < MAX_FIBER_RETURN_DEPTH && cur; depth++, cur = cur.return) {
+      const hit = serviceOnFiber(cur);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /** Pulls the React root/host fiber parked on a container element, whichever key React used. */
+  function rootFiberOf(el) {
+    if (!el || typeof el !== 'object') return null;
+    let keys;
+    try {
+      keys = Object.keys(el);
+    } catch {
+      return null;
+    }
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (
+        k.indexOf('__reactContainer$') === 0 ||
+        k.indexOf('__reactFiber$') === 0 ||
+        k.indexOf('__reactInternalInstance$') === 0
+      ) {
+        const fiber = el[k];
+        if (fiber && typeof fiber === 'object') return fiber;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Depth-first sweep of a detached fiber tree.
+   *
+   * A Provider that is not on the up-walk path of any probe node is unreachable by `return` hops; this
+   * walks `child` / `sibling` instead and is only paid when every up-walk probe came back empty.
+   */
+  function findSendServiceInTree(rootEl) {
+    const start = rootFiberOf(rootEl);
+    if (!start) return null;
+    const stack = [start];
+    let seen = 0;
+    while (stack.length > 0 && seen < MAX_FIBER_TREE_NODES) {
+      const cur = stack.pop();
+      seen += 1;
+      if (!cur || typeof cur !== 'object') continue;
+      const hit = serviceOnFiber(cur);
+      if (hit) return hit;
+      if (cur.sibling) stack.push(cur.sibling);
+      if (cur.child) stack.push(cur.child);
     }
     return null;
   }
@@ -516,7 +581,15 @@
       const hit = findSendServiceFrom(nodes[i]);
       if (hit) return hit;
     }
-    return null;
+    // Last resort: the Provider may live on a branch no probe node can reach by walking `return`.
+    let treeRoot = null;
+    try {
+      const doc = root.document;
+      treeRoot = doc && (doc.getElementById('root') || doc.body);
+    } catch {
+      /* detached document during teardown */
+    }
+    return treeRoot ? findSendServiceInTree(treeRoot) : null;
   }
 
   /** Runs the original call with a patched config, and never swallows a legitimate throw. */

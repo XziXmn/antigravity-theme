@@ -105,6 +105,7 @@ test('worker rotation waits for old agy exit, ignores stale events, and never le
     modules: { promptSuggestions: true }
   };
   const engine = createPromptSuggestionEngine({
+    platform: 'darwin',
     getConfig: () => cfg,
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -184,6 +185,7 @@ test('stop() escalates to SIGKILL when a hung agy worker ignores SIGTERM', async
     modules: { promptSuggestions: true }
   };
   const engine = createPromptSuggestionEngine({
+    platform: 'darwin',
     getConfig: () => cfg,
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -214,6 +216,82 @@ test('stop() escalates to SIGKILL when a hung agy worker ignores SIGTERM', async
   spawned[1].finishExit(0, 'SIGTERM');
 });
 
+test('Windows worker teardown tree-kills the agy process group instead of leaking MCP children', async () => {
+  // 回归根因：Windows 上 `child.kill('SIGKILL')` 只能杀掉 agy 本体，agy 派生出的 MCP 子进程会变孤儿；
+  // 必须用 taskkill /T /F 收整棵树，否则每轮换模型/改设置都会泄漏一组常驻进程。
+  const spawned = [];
+  const treeKills = [];
+  const engine = createPromptSuggestionEngine({
+    platform: 'win32',
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => 'C:\\Users\\demo\\agy.cmd',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      c.pid = 8200 + spawned.length;
+      spawned.push(c);
+      return c;
+    },
+    winTreeKillImpl: (pid, opts) => {
+      treeKills.push({ pid, sync: Boolean(opts && opts.sync) });
+      return true;
+    },
+    stopKillTimeoutMs: 40,
+    restartGraceMs: 10
+  });
+
+  engine.syncState({ eagerStart: true });
+  assert.equal(spawned.length, 1);
+
+  // 优雅停：只关 stdin，不发 SIGTERM（Windows 上 `agy` 不认 SIGTERM）
+  engine.stop({ wantRestart: false });
+  assert.equal(spawned[0].stdin.ended, true, 'graceful stop must close stdin');
+  assert.deepEqual(spawned[0].signals, [], 'win32 graceful stop must never send SIGTERM');
+
+  // 超时仍未退出 → 异步 taskkill 整棵树
+  await wait(120);
+  assert.deepEqual(treeKills, [{ pid: 8200, sync: false }], 'hung worker must be tree-killed asynchronously');
+  spawned[0].finishExit(1, null);
+  await wait(20);
+
+  // daemon 退出路径：terminateAll 必须同步收树，不能留给进程自己退
+  engine.syncState({ eagerStart: true });
+  assert.equal(spawned.length, 2);
+  engine.stop({ wantRestart: false });
+  assert.deepEqual(spawned[1].signals, [], 'second graceful stop must also skip SIGTERM');
+  engine.stop({ wantRestart: false, terminateAll: true });
+  assert.deepEqual(
+    treeKills[treeKills.length - 1],
+    { pid: 8201, sync: true },
+    'terminateAll on Windows must synchronously tree-kill lingering workers'
+  );
+  spawned[1].finishExit(1, null);
+
+  // taskkill 不可用（或 stdin 已被销毁）时必须退回 SIGKILL，不能静静挂死
+  const spawned3 = [];
+  const eng3 = createPromptSuggestionEngine({
+    platform: 'win32',
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => 'C:\\Users\\demo\\agy.exe',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      c.pid = 8300;
+      spawned3.push(c);
+      return c;
+    },
+    winTreeKillImpl: () => false,
+    stopKillTimeoutMs: 500
+  });
+  eng3.syncState({ eagerStart: true });
+  spawned3[0].stdin.destroyed = true;
+  eng3.stop({ wantRestart: false });
+  assert.deepEqual(
+    spawned3[0].signals,
+    ['SIGKILL'],
+    'destroyed stdin plus a failed tree kill must fall back to SIGKILL'
+  );
+  spawned3[0].finishExit(1, null);
+});
+
 test('model switch serializes teardown before spawning new model and disabling during rotation cancels restart', async () => {
   const spawned = [];
   const cfg = {
@@ -222,6 +300,7 @@ test('model switch serializes teardown before spawning new model and disabling d
     modules: { promptSuggestions: true }
   };
   const engine = createPromptSuggestionEngine({
+    platform: 'darwin',
     getConfig: () => cfg,
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {

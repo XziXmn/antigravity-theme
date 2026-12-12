@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-09T02:45:00.000Z",
+  "updatedAt": "2026-12-12T05:47:20.945Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -21,7 +21,10 @@
         "315b39e": "CDP fallback-port guard from PR #21",
         "86ea1d4": "2.37+ connector, automation and popup localization (dictionary and contextual rules).",
         "8046c13": "8046c13f4819dc98d63daaf89230fb6fdbe6dba4 — Antigravity 2.38 i18n, split-TextNode context window card, prompt-suggestion & workspace strings",
-        "04bc8d7": "04bc8d7723d92f8735ae7258a0cb9d8df897372b — Prompt suggestions worker backoff/error state hardening, narrow trigger gate, Hydrogen recommendation & settings error banner"
+        "04bc8d7": "04bc8d7723d92f8735ae7258a0cb9d8df897372b — Prompt suggestions worker backoff/error state hardening, narrow trigger gate, Hydrogen recommendation & settings error banner",
+        "678a519": "Exclude CodeMirror/code-block/diff containers from i18n translation",
+        "bd8051f": "Windows prompt-suggest worker tree-kill to prevent orphaned MCP child processes",
+        "d54f81e": "Archived Projects/Workspaces/Conversations localization strings"
       }
     },
     "langpack": {
@@ -30,16 +33,16 @@
       "repo": "CHANPAJN/antigravity-langpack",
       "url": "https://github.com/CHANPAJN/antigravity-langpack",
       "branch": "main",
-      "license": "GPL-3.0",
+      "license": "MIT",
       "files": {
         "zh-CN": "dict/base.zh-CN.json",
         "zh-SG": "dict/base.zh-SG.json",
         "zh-TW": "dict/base.zh-TW.json"
       },
-      "commit": "05d18657ecaf4e99d4fd695acd69f51cb1dccfe4",
-      "shortCommit": "05d1865",
-      "commitDate": "2026-12-04",
-      "commitSubject": "feat(v1.8.8): support split-TextNode Context Window card, Cloud/Environment/API Key UI & sync 15 locales (2,931 entries)",
+      "commit": "e30023efc66ea7c1a108bd21b99a630878d09388",
+      "shortCommit": "e30023e",
+      "commitDate": "2026-12-11",
+      "commitSubject": "feat(v1.10.0): sync official Gemini API key, Stable 2.39.0 permissions, Banked Resets & Insiders 20261210 UI (3,260 entries, 6,724 unique clones)",
       "dictionaryCommit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
       "selectedPatches": {
         "196edcf": "Windows shortcut matching and per-PID exemption. Existing loopback and proxy handling retained.",
@@ -57,10 +60,10 @@
         "zh-CN": "locales/zh-CN.json",
         "zh-TW": "locales/zh-TW.json"
       },
-      "commit": "0d1419b2c3e3c1b3a0a2987cf23b1cd5c15e339e",
-      "shortCommit": "0d1419b",
-      "commitDate": "2026-11-28",
-      "commitSubject": "fix(overlay): support 2.36 upstream anchors, harden overlay guard, and expand 9-locale keys"
+      "commit": "b838dec968abc6918cc8d72cea1615d5730e58c3",
+      "shortCommit": "b838dec",
+      "commitDate": "2026-12-11",
+      "commitSubject": "新增启动器自动更新、自检与九语额度补译"
     },
     "chuanban": {
       "id": "chuanban-antigravity-theme-patch",
@@ -69,10 +72,10 @@
       "url": "https://github.com/Anarcadia/chuanban-antigravity-theme-patch",
       "branch": "main",
       "license": "MIT",
-      "commit": "17cbe58a0598575f48d96fb01ab067511c83ea51",
-      "shortCommit": "17cbe58",
-      "commitDate": "2026-12-01",
-      "commitSubject": "release: v6.1.7 (M2 post-update cooldown fix, /btw token dedup #57 & Amark artifact menu fix)",
+      "commit": "afa6c78cc00422ebc4497230a84ad76eedb3d7e1",
+      "shortCommit": "afa6c78",
+      "commitDate": "2026-12-11",
+      "commitSubject": "release: v6.3.15 — Issue #91 session-scoped decoupled cold-boot quota hydration & 90s cooldown",
       "selectedPatches": {
         "17cbe58": "M2 post-update cooldown handling and /btw token deduplication"
       }
@@ -493,18 +496,18 @@
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3186,
-      "sha256": "9100b5b47a394818d94febb12512e1114e580d49ec34224f800d3b70fc50ae9b"
+      "entries": 3547,
+      "sha256": "fc2976b34846205e019f12aafe4831073faf1178f239b43e3f0b70fb5b542d0a"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3169,
-      "sha256": "b474cf2bff4709ae572d766a71ba7496e21a960d0337a68d73d424922be54215"
+      "entries": 3531,
+      "sha256": "e282ac9971486709fc6957c27a9b445b29b2b0b57cf31f740dd7336e98217504"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3186,
-      "sha256": "710f2fbdf0ccc732a0cace5b334112ded1acb327a856f4accffebd2f53068d1c"
+      "entries": 3547,
+      "sha256": "0ba34d6f66a62915859eef094b49d7c628852d40d6ec49e3effc6e9613480c23"
     }
   }
 }

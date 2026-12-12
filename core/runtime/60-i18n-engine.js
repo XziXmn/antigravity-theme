@@ -256,8 +256,51 @@
           dynFilterSkills: (x) => '篩選技能與規則：' + x,
           dynSeeNMore: (n) => '檢視另外 ' + n + ' 項',
           dynSeeNMoreSkills: (n) => '檢視另外 ' + n + ' 項技能與規則',
+          dynShowNMore: (n) => '顯示另外 ' + n + ' 項',
+          changesTakeEffectRelaunch: (app) => '重新啟動 ' + app + ' 後生效。',
+          failedToRelaunch: (app) => '重新啟動 ' + app + ' 失敗，請手動重新啟動。',
+          savedApiKeyEndingIn: (tail) => '已儲存末碼為 ' + tail + ' 的 Gemini API 金鑰',
+          saveRuleAlwaysAllow: (target) => '儲存規則以一律允許 ' + target + '？',
+          permActions: {
+            read: '讀取',
+            write: '寫入',
+            run: '執行',
+            'run (unsandboxed)': '於沙箱外執行',
+            use: '使用',
+            'download from': '下載自',
+            access: '存取',
+            'grant administrator access for': '授予系統管理員權限以執行'
+          },
+          requestingPermTo: (act, target) => '要求權限：' + act + ' ' + target,
+          fromWorkflow: (name) => '來自工作流程：' + name,
+          yourSurfaceSetting: (name) => '你的' + name + '設定',
+          bankedResetRedeemed: (a, b) => '已兌換 ' + a + '！' + b + ' 額度已恢復至 100%。',
+          bankedResetExpires: (label, date, left) => label + ' · ' + date + ' 到期（剩餘 ' + left + '）',
+          bankedResetsCount: (n) => n + ' 張額度重設券',
+          bankedResetAvailable: '張可用',
+          updateAppOnHost: (host) => '在 ' + host + ' 上更新 Antigravity',
+          skipCount: (n) => '略過 (' + n + ')',
+          showAllCount: (n) => '顯示全部 (' + n + ')',
+          permSplit: {
+            allowDownloadsRunPrefix: '是，本次允許下載自 ',
+            allowDownloadsConvPrefix: '是，在此對話中允許下載自 ',
+            alwaysAllowDownloadsPrefix: '是，一律允許下載自 ',
+            allowConvPrefix: '是，在此對話中允許 ',
+            alwaysAllowPrefix: '是，一律允許 ',
+            andAlwaysAllowConvPrefix: '是，且在此對話中一律允許「',
+            andAlwaysAllowPrefix: '是，且一律允許「',
+            saveRuleConvPrefix: '是，在此對話中儲存規則：「',
+            saveRuleGlobalPrefix: '是，全域儲存規則：「',
+            quoteConvSuffix: '」',
+            quoteGlobalSuffix: '」',
+            quoteEndSuffix: '」',
+            forThisRunSuffix: '',
+            inThisConvSuffix: ''
+          },
           stepsChip: (n) => n + ' 步',
           daysCount: (n) => n + ' 天',
+          hoursCount: (n) => n + ' 小時',
+          minutesCount: (n) => n + ' 分鐘',
           secondsCount: (n) => n + ' 秒',
           moveToGroupNamed: (t) => '移至分組：' + t,
           removeFromRecent: (t) => '從最近記錄移除 ' + t,
@@ -494,8 +537,53 @@
           dynFilterSkills: (x) => (IS_SG ? '筛选 Skill 与规则：' : '筛选技能与规则：') + x,
           dynSeeNMore: (n) => '查看另外 ' + n + ' 项',
           dynSeeNMoreSkills: (n) => '查看另外 ' + n + (IS_SG ? ' 项 Skill 与规则' : ' 项技能与规则'),
+          dynShowNMore: (n) => '显示另外 ' + n + ' 项',
+          changesTakeEffectRelaunch: (app) => '重启 ' + app + ' 后生效。',
+          failedToRelaunch: (app) => '重启 ' + app + ' 失败，请手动重启。',
+          savedApiKeyEndingIn: (tail) =>
+            '已保存尾号为 ' + tail + (IS_SG ? ' 的 Gemini API Key' : ' 的 Gemini API 密钥'),
+          saveRuleAlwaysAllow: (target) => '保存规则以始终允许 ' + target + '？',
+          permActions: {
+            read: '读取',
+            write: '写入',
+            run: '运行',
+            'run (unsandboxed)': IS_SG ? '在 Sandbox 外运行' : '在沙箱外运行',
+            use: '使用',
+            'download from': '下载自',
+            access: '访问',
+            'grant administrator access for': '授予管理员权限以执行'
+          },
+          requestingPermTo: (act, target) => '请求权限：' + act + ' ' + target,
+          fromWorkflow: (name) => (IS_SG ? '来自 Workflow：' : '来自工作流：') + name,
+          yourSurfaceSetting: (name) => (IS_SG ? '你的 ' + name + ' 设置' : '你的' + name + '设置'),
+          bankedResetRedeemed: (a, b) =>
+            '已兑换 ' + a + '！' + b + (IS_SG ? ' Quota 已恢复至 100%。' : ' 额度已恢复至 100%。'),
+          bankedResetExpires: (label, date, left) => label + ' · ' + date + ' 过期（剩余 ' + left + '）',
+          bankedResetsCount: (n) => n + (IS_SG ? ' 张 Quota 重置券' : ' 张额度重置券'),
+          bankedResetAvailable: '张可用',
+          updateAppOnHost: (host) => '在 ' + host + ' 上更新 Antigravity',
+          skipCount: (n) => '跳过 (' + n + ')',
+          showAllCount: (n) => '显示全部 (' + n + ')',
+          permSplit: {
+            allowDownloadsRunPrefix: '是，本次允许下载自 ',
+            allowDownloadsConvPrefix: '是，在本对话中允许下载自 ',
+            alwaysAllowDownloadsPrefix: '是，始终允许下载自 ',
+            allowConvPrefix: '是，在本对话中允许 ',
+            alwaysAllowPrefix: '是，始终允许 ',
+            andAlwaysAllowConvPrefix: '是，且在本对话中始终允许「',
+            andAlwaysAllowPrefix: '是，且始终允许「',
+            saveRuleConvPrefix: '是，在本对话中保存规则：「',
+            saveRuleGlobalPrefix: '是，全局保存规则：「',
+            quoteConvSuffix: '」',
+            quoteGlobalSuffix: '」',
+            quoteEndSuffix: '」',
+            forThisRunSuffix: '',
+            inThisConvSuffix: ''
+          },
           stepsChip: (n) => n + ' 步',
           daysCount: (n) => n + ' 天',
+          hoursCount: (n) => n + ' 小时',
+          minutesCount: (n) => n + ' 分钟',
           secondsCount: (n) => n + ' 秒',
           moveToGroupNamed: (t) => '移至分组：' + t,
           removeFromRecent: (t) => '从最近记录移除 ' + t,
@@ -579,7 +667,7 @@
     }
 
     const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR =
-      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics';
+      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .ag-task-whisper';
     const TEXT_IMMUTABLE_EXCLUDE_SELECTOR = 'textarea, input, ' + CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR;
 
     const mergedExcludeParts = splitTopLevelSelectors(DEFAULT_EXCLUDE_I18N);
@@ -724,6 +812,64 @@
     const RE_THOUGHT_FOR = /^Thought for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
     const RE_THINKING_FOR = /^Thinking for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)(…|\.\.\.)?$/i;
     const RE_RUNNING_FOR = /^Running\s+for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
+
+    /* Antigravity 2.39 / 2.40.0新增的宿主文案：额度重置、权限请求、归档会话与反馈入口。 */
+    const RE_SHOW_N_MORE = /^Show\s+(\d+)\s+more$/i;
+    const RE_CHANGES_RELAUNCH = /^Changes take effect after relaunching\s+(.+?)\.?$/i;
+    const RE_FAILED_RELAUNCH = /^Failed to relaunch\s+(.+?)\.\s*Please relaunch manually\.?$/i;
+    const RE_SAVED_GEMINI_KEY = /^Saved Gemini API key ending in\s+(.+)$/i;
+    const RE_SAVE_RULE_ALLOW = /^Save rule to always allow\s+(.+?)\?$/i;
+    const RE_REQ_PERM_TO =
+      /^Requesting permission to (read|write|run \(unsandboxed\)|run|use|download from|access|grant administrator access for)\s+(.+)$/i;
+    const RE_FROM_WORKFLOW_COLON = /^From workflow:\s*(.+)$/i;
+    const RE_FROM_WORKFLOW_PAREN = /^From workflow\s*\((.+)\)$/i;
+    const RE_YOUR_SETTING = /^Your\s+(.+?)\s+setting$/i;
+    const RE_BANKED_REDEEMED = /^Redeemed\s+(.+?)!\s+(.+?)\s+(?:is|are)\s+back to 100%\.?$/i;
+    const RE_BANKED_EXPIRES = /^(.+?)\s*·\s*Expires\s+(.+?)\s*\((.+?)\s+left\)$/i;
+    const RE_BANKED_COUNT = /^(\d+)\s+banked resets?$/i;
+    const RE_UPDATE_APP_HOST = /^Update Antigravity on\s+(.+)$/i;
+    const RE_SKIP_COUNT = /^Skip\s*\((\d+)\)$/i;
+    const RE_SHOW_ALL_COUNT = /^Show all\s*\((\d+)\)$/i;
+
+    const EN_DURATION_UNITS = {
+      d: 'daysCount',
+      day: 'daysCount',
+      days: 'daysCount',
+      h: 'hoursCount',
+      hr: 'hoursCount',
+      hrs: 'hoursCount',
+      hour: 'hoursCount',
+      hours: 'hoursCount',
+      m: 'minutesCount',
+      min: 'minutesCount',
+      mins: 'minutesCount',
+      minute: 'minutesCount',
+      minutes: 'minutesCount',
+      s: 'secondsCount',
+      sec: 'secondsCount',
+      secs: 'secondsCount',
+      second: 'secondsCount',
+      seconds: 'secondsCount'
+    };
+
+    /** `3 days and 4 hours` / `2d` → 本地化时长，单位缺失时原样返回。 */
+    function formatEnDuration(raw) {
+      const src = String(raw || '').trim();
+      if (!src) return src;
+      let out = src;
+      const parts = src.split(/\s+and\s+|,\s*/i);
+      const localized = [];
+      for (let i = 0; i < parts.length; i += 1) {
+        const hit = parts[i].trim().match(/^(\d+)\s*([a-z]+)$/i);
+        if (!hit) return src;
+        const key = EN_DURATION_UNITS[hit[2].toLowerCase()];
+        if (!key || typeof L[key] !== 'function') return src;
+        localized.push(L[key](hit[1]));
+      }
+      if (localized.length > 0) out = localized.join(L.ephemeralConjCount || '和 ');
+      return out;
+    }
+
     const RE_EPHEMERAL_SUMMARY =
       /^(Explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|Ran\s+(?:\d+\s+)?commands?|Edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?)(?:,\s*(explored(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?|ran\s+(?:\d+\s+)?commands?|edited(?:\s+(?:\d+\s+)?(?:files?|artifacts?)(?:\s+and\s+(?:\d+\s+)?(?:files?|artifacts?))?)?))*$/i;
     const RE_EPHEMERAL_DUAL_OR_COUNT_CLAUSE =
@@ -982,6 +1128,33 @@
     const BUILTIN_PROJECT_HEADER_LABELS = new Set(['Standalone', 'Archived']);
     const BUILTIN_BREADCRUMB_LABELS = new Set(['Standalone', 'Archived', 'New Conversation', 'New conversation']);
 
+    /** 读取元素在当前翻译写入前的原始文本：优先查原文表，逐层回退到当前 nodeValue。 */
+    function readElementOriginalText(el, depth) {
+      if (!el) return '';
+      const level = typeof depth === 'number' ? depth : 0;
+      if (level > 6) return el.textContent || '';
+      const kids = el.childNodes;
+      if (!kids || typeof kids.length !== 'number') return el.textContent || '';
+      let out = '';
+      for (let i = 0; i < kids.length; i += 1) {
+        const c = kids[i];
+        if (!c) continue;
+        if (c.nodeType === 3) {
+          let raw = c.nodeValue;
+          try {
+            const rec = origTextMap && origTextMap.get(c);
+            if (rec && typeof rec.origRaw === 'string') raw = rec.origRaw;
+          } catch {
+            /* 非 Live 节点：只能用当前值 */
+          }
+          out += raw || '';
+        } else if (c.nodeType === 1) {
+          out += readElementOriginalText(c, level + 1);
+        }
+      }
+      return out || el.textContent || '';
+    }
+
     function resolveContextualDictTranslation(trimmed, contextEl, baseVal, isAttr) {
       if (!contextEl || !contextEl.closest) return baseVal;
       if (trimmed === 'Repo') {
@@ -1104,6 +1277,35 @@
       if (trimmed === '% left' && contextEl.closest('[data-testid="model-quota-panel"]')) {
         return '%' + L.pctLeft;
       }
+      if (trimmed === 'available' && contextEl.closest('[data-testid="banked-resets-count"]')) {
+        return L.bankedResetAvailable;
+      }
+      // 权限选择项被宿主拆成多个文本节点（“Yes, allow” + 目标 + “in this conversation”），
+      // 单节点无法自行判定语境，必须回读整串原文。
+      if (
+        Number(contextEl.childElementCount) > 0 &&
+        contextEl.closest('[data-testid="ask-question-option-text"], [data-testid="ask-question-option-hover-card"]')
+      ) {
+        const ps = L.permSplit;
+        const fullOrig = readElementOriginalText(contextEl).trim();
+        if (trimmed === 'Yes, allow downloads from') {
+          return /in this conversation$/i.test(fullOrig) ? ps.allowDownloadsConvPrefix : ps.allowDownloadsRunPrefix;
+        }
+        if (trimmed === 'Yes, always allow downloads from') return ps.alwaysAllowDownloadsPrefix;
+        if (trimmed === 'Yes, allow' && /in this conversation$/i.test(fullOrig)) return ps.allowConvPrefix;
+        if (trimmed === 'Yes, always allow') return ps.alwaysAllowPrefix;
+        if (trimmed === "Yes, and always allow '") {
+          return /in this conversation$/i.test(fullOrig) ? ps.andAlwaysAllowConvPrefix : ps.andAlwaysAllowPrefix;
+        }
+        if (trimmed === "Yes, save rule for '") {
+          return /globally$/i.test(fullOrig) ? ps.saveRuleGlobalPrefix : ps.saveRuleConvPrefix;
+        }
+        if (trimmed === "' in this conversation" && ps.quoteConvSuffix !== undefined) return ps.quoteConvSuffix;
+        if (trimmed === "' globally" && ps.quoteGlobalSuffix !== undefined) return ps.quoteGlobalSuffix;
+        if (trimmed === "'" && ps.quoteEndSuffix !== undefined) return ps.quoteEndSuffix;
+        if (trimmed === 'for this run' && ps.forThisRunSuffix !== undefined) return ps.forThisRunSuffix;
+        if (trimmed === 'in this conversation' && ps.inThisConvSuffix !== undefined) return ps.inThisConvSuffix;
+      }
       return baseVal;
     }
 
@@ -1145,6 +1347,9 @@
         }
       }
       if (typeof replacement === 'string') {
+        // 拆分节点场景里有些片段（“for this run” / “in this conversation”）中文没有对应尾巴，
+        // 必须返回空串把该文本节点清掉，不能回退成英文。
+        if (replacement === '') return '';
         if (RE_HAS_CJK.test(replacement) && RE_PURE_ALPHA.test(raw)) {
           return replacement;
         }
@@ -1167,8 +1372,7 @@
       }
 
       // 4. Leading-char O(1) dispatched dynamic patterns
-      const c0 = trimmed.charCodeAt(0);
-      if (c0 >= 48 && c0 <= 57) {
+      const c0 = trimmed.charCodeAt(0);      if (c0 >= 48 && c0 <= 57) {
         const mPct = trimmed.match(RE_PCT_LEFT);
         if (mPct) return replaceTrimmed(raw, trimmed, mPct[1] + '%' + L.pctLeft);
         const mUsed = trimmed.match(RE_PCT_USED);
@@ -1215,8 +1419,59 @@
         if (RE_ACTIVE_CONVS.test(trimmed)) return raw.replace(RE_ACTIVE_CONVS, '$1' + L.activeConvs);
         if (RE_PROJECTS_COUNT.test(trimmed)) return raw.replace(RE_PROJECTS_COUNT, '$1' + L.projectsCount);
         if (RE_CALLS_MB.test(trimmed)) return raw.replace(RE_CALLS_MB, '$1' + L.callsMb + '$2');
+        const mBankedCountNum = trimmed.match(RE_BANKED_COUNT);
+        if (mBankedCountNum) return replaceTrimmed(raw, trimmed, L.bankedResetsCount(mBankedCountNum[1]));
         return null;
       }
+
+      /* Antigravity 2.39 / 2.40.0 增量文案：首字母分布太散，统一在首字母分派前扫一遍。 */
+      const mShowN = trimmed.match(RE_SHOW_N_MORE);
+      if (mShowN) return replaceTrimmed(raw, trimmed, L.dynShowNMore(mShowN[1]));
+      const mShowAll = trimmed.match(RE_SHOW_ALL_COUNT);
+      if (mShowAll) return replaceTrimmed(raw, trimmed, L.showAllCount(mShowAll[1]));
+      const mSkip = trimmed.match(RE_SKIP_COUNT);
+      if (mSkip) return replaceTrimmed(raw, trimmed, L.skipCount(mSkip[1]));
+      const mChanges = trimmed.match(RE_CHANGES_RELAUNCH);
+      if (mChanges) return replaceTrimmed(raw, trimmed, L.changesTakeEffectRelaunch(mChanges[1].trim()));
+      const mFailedRelaunch = trimmed.match(RE_FAILED_RELAUNCH);
+      if (mFailedRelaunch) return replaceTrimmed(raw, trimmed, L.failedToRelaunch(mFailedRelaunch[1].trim()));
+      const mApiKey = trimmed.match(RE_SAVED_GEMINI_KEY);
+      if (mApiKey) return replaceTrimmed(raw, trimmed, L.savedApiKeyEndingIn(mApiKey[1].trim()));
+      const mSaveRule = trimmed.match(RE_SAVE_RULE_ALLOW);
+      if (mSaveRule) return replaceTrimmed(raw, trimmed, L.saveRuleAlwaysAllow(mSaveRule[1].trim()));
+      const mPermTo = trimmed.match(RE_REQ_PERM_TO);
+      if (mPermTo) {
+        const act = L.permActions[mPermTo[1].toLowerCase()] || mPermTo[1];
+        return replaceTrimmed(raw, trimmed, L.requestingPermTo(act, mPermTo[2].trim()));
+      }
+      const mFromWfColon = trimmed.match(RE_FROM_WORKFLOW_COLON);
+      if (mFromWfColon) return replaceTrimmed(raw, trimmed, L.fromWorkflow(mFromWfColon[1].trim()));
+      const mFromWfParen = trimmed.match(RE_FROM_WORKFLOW_PAREN);
+      if (mFromWfParen) return replaceTrimmed(raw, trimmed, L.fromWorkflow(mFromWfParen[1].trim()));
+      const mYourSetting = trimmed.match(RE_YOUR_SETTING);
+      if (mYourSetting) return replaceTrimmed(raw, trimmed, L.yourSurfaceSetting(lookupTermOrSelf(mYourSetting[1].trim())));
+      const mBankedRedeemed = trimmed.match(RE_BANKED_REDEEMED);
+      if (mBankedRedeemed) {
+        return replaceTrimmed(
+          raw,
+          trimmed,
+          L.bankedResetRedeemed(mBankedRedeemed[1].trim(), mBankedRedeemed[2].trim())
+        );
+      }
+      const mBankedExpires = trimmed.match(RE_BANKED_EXPIRES);
+      if (mBankedExpires) {
+        return replaceTrimmed(
+          raw,
+          trimmed,
+          L.bankedResetExpires(
+            mBankedExpires[1].trim(),
+            mBankedExpires[2].trim(),
+            formatEnDuration(mBankedExpires[3].trim())
+          )
+        );
+      }
+      const mUpdateApp = trimmed.match(RE_UPDATE_APP_HOST);
+      if (mUpdateApp) return replaceTrimmed(raw, trimmed, L.updateAppOnHost(mUpdateApp[1].trim()));
 
       const firstUpper = trimmed[0].toUpperCase();
       if (firstUpper === 'S') {
@@ -1411,6 +1666,7 @@
             .replace(/(\d+)\s*minutes?/gi, '$1 ' + L.unitMin)
             .replace(/(\d+)\s*seconds?/gi, '$1 ' + L.unitSec)
             .replace(/,\s*/g, ' ')
+            .replace(/\s+and\s+/gi, ' ')
             .trim();
           return L.usedLimit(degree, type, timeStr);
         }

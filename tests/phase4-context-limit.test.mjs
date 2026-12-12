@@ -108,7 +108,7 @@ test('magpie model window: override beats catalogue, catalogue beats cached list
  * 沙箱故意不提供 `addEventListener`：该模块只在存在监听接口时才起轮询定时器，缺了它单测
  * 就能完全同步地跑完，不会有句柄泄漏。
  */
-function loadContextLimitModule({ boot = undefined, storage = new Map(), location = undefined } = {}) {
+function loadContextLimitModule({ boot = undefined, storage = new Map(), location = undefined, doc = undefined } = {}) {
   const localStorage = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -116,6 +116,7 @@ function loadContextLimitModule({ boot = undefined, storage = new Map(), locatio
   };
   const win = { localStorage };
   if (location) win.location = location;
+  if (doc) win.document = doc;
   const sandbox = { window: win, localStorage, console, boot };
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
@@ -227,6 +228,38 @@ test('context limit module: the send wrapper stamps the resolved window', () => 
   assert.equal(calls.length, 2);
   // 还原之后必须回到未打补丁的形态。
   assert.equal(calls[1][0].cascadeConfig.checkpointConfig.maxTokenLimit, undefined);
+});
+
+test('hook: a 190-deep composer tree still reaches the service (2.40.0 blew past the old 40-hop cap)', () => {
+  // 回归根因：2.40.0 把编辑器包进约 190 层宿主组件，旧上限 40 永远走不到 Provider，
+  // 钩子静默失联（installed 一直为 false），上下文窗口就只能看不能改。
+  const service = { forkConversation() {}, sendUserCascadeMessage() {} };
+  let chain = { tag: 10, memoizedProps: { value: service }, return: null };
+  for (let i = 0; i < 187; i += 1) chain = { tag: 5, memoizedProps: {}, return: chain };
+  const node = {};
+  node['__reactFiber$deep'] = { tag: 5, return: chain };
+
+  assert.equal(loadContextLimitModule().api.findSendServiceFrom(node), service);
+});
+
+test('hook: a provider off every up-walk path is still found from the root fiber', () => {
+  // Provider 挂在兄弟分支上：从任何一个探针节点向上都碰不到，只有从 #root 的 container 深搜才命中。
+  const service = { forkConversation() {}, sendUserCascadeMessage() {} };
+  const provider = { tag: 10, memoizedProps: { value: service }, child: null, sibling: null };
+  const branch = { tag: 5, memoizedProps: {}, child: provider, sibling: null };
+  const hostRoot = { tag: 3, memoizedProps: {}, child: null, sibling: branch };
+  const container = {};
+  container['__reactContainer$root'] = hostRoot;
+
+  const hit = loadContextLimitModule({
+    doc: {
+      getElementById: (id) => (id === 'root' ? container : null),
+      querySelector: () => null,
+      body: {}
+    }
+  }).api.findSendService();
+
+  assert.equal(hit, service);
 });
 
 test('context limit module: per-conversation overrides are capped at 256 entries', () => {

@@ -426,7 +426,7 @@ test('60-i18n-engine localizes Antigravity labels, connector dialogs and browser
   const panelText = [
     ['Context Window', '上下文窗口', contextPanel],
     ['Instructions and tools', '指令与工具', contextPanel],
-    ['Compacted since the last response; counts update after the next one.', '自上次回复后已压缩。计数将在下一次回复后更新。', contextPanel],
+    ['Compacted since the last response; counts update after the next one.', '自上次回复后已压缩上下文，Token 统计将在下一轮回复后更新。', contextPanel],
     ['Compacting', '正在压缩'],
     ['Free', '剩余', contextPanel],
     ['% used', '% 已用', contextPanel],
@@ -1918,4 +1918,160 @@ test('settings expose the task watchdog block', () => {
   assert.match(bridgeSrc, /taskWatchdogCtrl\?\.observeMetrics/);
   assert.match(bridgeSrc, /taskWatchdogStatus/);
   assert.ok(featuresSrc.includes('/core/daemon/task-watchdog.mjs'), 'sparse checkout pulls the module');
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* Antigravity 2.40.0 i18n 回归                                                                   */
+/* -------------------------------------------------------------------------------------------- */
+
+test('i18n exclude selectors cover CodeMirror, code blocks and diff gutters (2.40.0)', () => {
+  const headSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '00-head.js'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '60-i18n-engine.js'), 'utf8');
+  // 2.40.0 起宿主用 CodeMirror 渲染代码块与 diff，漏排除会把用户代码译成中文。
+  for (const sel of [
+    '.cm-editor',
+    '.cm-content',
+    '.cm-line',
+    '.code-block',
+    '.code-line',
+    '.line-content',
+    '[class*="language-"]',
+    '[data-testid="code-gutter-diff"]'
+  ]) {
+    assert.ok(headSrc.includes(sel), 'DEFAULT_EXCLUDE_I18N must cover ' + sel);
+    assert.ok(engineSrc.includes(sel), 'CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR must cover ' + sel);
+  }
+  // 主题自己的任务进度胶囊也必须在整树翻译之外，否则它的文案会被二次翻译打乱。
+  assert.match(engineSrc, /\.ag-turn-metrics, \.ag-task-whisper'/);
+});
+
+test('60-i18n-engine covers Antigravity 2.40.0 archive, banked-reset, permission and quota copy', () => {
+  const i18nDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
+    .join('\n');
+
+  const plain = {
+    tagName: 'SPAN',
+    childElementCount: 0,
+    closest: () => null,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    querySelectorAll: () => []
+  };
+  // 额度重置券卡片：`available` 只有在 [data-testid="banked-resets-count"] 里才读作“张可用”。
+  const bankedBox = Object.assign({}, plain, {
+    closest: (sel) => (String(sel).indexOf('banked-resets-count') !== -1 ? {} : null)
+  });
+  // 权限选择项被宿主拆成多个文本节点，尾巴片段在中文里要清成空串。
+  const permBox = Object.assign({}, plain, {
+    childElementCount: 1,
+    childNodes: [{ nodeType: 3, nodeValue: 'for this run' }],
+    textContent: 'for this run',
+    closest: (sel) => (String(sel).indexOf('ask-question-option-text') !== -1 ? {} : null)
+  });
+
+  const cases = [
+    ['Show 2 More', '显示另外 2 项', plain],
+    ['Projects (Archived)', '项目管理（已归档）', plain],
+    ['2 banked resets', '2 张额度重置券', plain],
+    ['Saved Gemini API key ending in 9f3a', '已保存尾号为 9f3a 的 Gemini API 密钥', plain],
+    ['Requesting permission to run (unsandboxed) npm test', '请求权限：在沙箱外运行 npm test', plain],
+    [
+      'You have used some of your weekly limit, it will fully refresh in 3 days and 4 hours.',
+      '你已消耗部分每周额度，将在 3 天 4 小时 后完全重置。',
+      plain
+    ],
+    ['available', '张可用', bankedBox],
+    ['for this run', '', permBox]
+  ];
+
+  const textNodes = cases.map(([src, , parentElement]) => ({ nodeType: 3, nodeValue: src, parentElement }));
+
+  let walkIdx = -1;
+  const headChildren = [];
+  const headEl = {
+    appendChild(el) {
+      el.parentNode = headEl;
+      headChildren.push(el);
+    }
+  };
+  const fakeDoc = {
+    head: headEl,
+    body: {
+      nodeType: 1,
+      tagName: 'BODY',
+      classList: { contains: () => false },
+      style: { removeProperty() {} },
+      closest: () => null,
+      matches: () => false,
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      querySelectorAll: () => []
+    },
+    hidden: false,
+    documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
+    getElementById: (id) => headChildren.find((e) => e.id === id) || null,
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: '',
+      textContent: '',
+      style: {},
+      setAttribute() {},
+      removeAttribute() {},
+      remove() {}
+    }),
+    getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createTreeWalker: () => ({
+      currentNode: null,
+      nextNode() {
+        walkIdx += 1;
+        if (walkIdx >= textNodes.length) return false;
+        this.currentNode = textNodes[walkIdx];
+        return true;
+      }
+    }),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const sandbox = {
+    location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+    navigator: { platform: 'Win32', onLine: true },
+    history: { pushState() {}, replaceState() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    requestAnimationFrame: () => 1,
+    document: fakeDoc,
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __AG_BOOT_PAYLOAD__: {
+      version: '1.6.1-test',
+      platform: 'win32',
+      enabled: true,
+      i18nLocale: 'zh-CN',
+      cssText: '',
+      customCss: '',
+      themeVars: {},
+      i18nDict,
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+      selectors: {},
+      userConfig: { modules: { i18n: true } },
+      customJs: ''
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`, sandbox);
+
+  for (let i = 0; i < cases.length; i += 1) {
+    assert.equal(textNodes[i].nodeValue, cases[i][1], 'untranslated: ' + cases[i][0]);
+  }
 });

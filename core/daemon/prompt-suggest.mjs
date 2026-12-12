@@ -341,6 +341,50 @@ const STOP_KILL_TIMEOUT_MS = 4000;
 const RESTART_GRACE_MS = 150;
 const MAX_QUEUE_SIZE = 6;
 
+function isChildAlive(child) {
+  return Boolean(
+    child &&
+      (child.exitCode === null || child.exitCode === undefined) &&
+      (child.signalCode === null || child.signalCode === undefined)
+  );
+}
+
+/**
+ * Windows 上 `child.kill()` 只拿到直接子进程，`agy` 派生出来的 MCP 子进程会变成孤儿；
+ * 必须用 `taskkill /T` 连整棵树一起收掉。其他平台继续走信号。
+ */
+function killWindowsProcessTree(
+  pid,
+  { sync = false, allowRealTaskkill = true, winTreeKillImpl = null, onAsyncFailure = null } = {}
+) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (typeof winTreeKillImpl === 'function') {
+    try {
+      return winTreeKillImpl(pid, { sync: Boolean(sync) }) !== false;
+    } catch {
+      return false;
+    }
+  }
+  if (!allowRealTaskkill) return false;
+  const args = ['/PID', String(pid), '/T', '/F'];
+  if (sync) {
+    try {
+      const res = spawnSync('taskkill', args, { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+      return !res?.error && res?.status === 0;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    execFile('taskkill', args, { windowsHide: true, timeout: 4000 }, (err) => {
+      if (err && typeof onAsyncFailure === 'function') onAsyncFailure(err);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createPromptSuggestionEngine({
   getConfig,
   runOnce = false,
@@ -348,6 +392,8 @@ export function createPromptSuggestionEngine({
   listLiveModels = null,
   spawnImpl = spawn,
   execFileImpl = execFileAsync,
+  winTreeKillImpl = null,
+  platform = process.platform,
   stopKillTimeoutMs = STOP_KILL_TIMEOUT_MS,
   restartGraceMs = RESTART_GRACE_MS,
   turnTimeoutMs = TURN_TIMEOUT_MS,
@@ -404,6 +450,44 @@ export function createPromptSuggestionEngine({
     try { child.stderr?.destroy?.(); } catch {}
   }
 
+  /**
+   * 强杀一个 worker。Windows 必须走 `taskkill /T /F`，否则 `agy` 派生出的 MCP 子进程不会被回收。
+   * 调度失败时退回 `SIGKILL`，绝不让一个挂死的 worker 永远占着进程表。
+   */
+  function forceTerminateChild(child, { sync = false, onFallbackError = null } = {}) {
+    if (!child) return false;
+    if (platform === 'win32') {
+      const dispatched = killWindowsProcessTree(child.pid, {
+        sync,
+        allowRealTaskkill: spawnImpl === spawn,
+        winTreeKillImpl,
+        onAsyncFailure: () => {
+          if (!isChildAlive(child)) return;
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            if (typeof onFallbackError === 'function') onFallbackError();
+          }
+        }
+      });
+      if (dispatched) return true;
+      try {
+        child.kill('SIGKILL');
+        return true;
+      } catch {
+        if (typeof onFallbackError === 'function') onFallbackError();
+        return false;
+      }
+    }
+    try {
+      child.kill('SIGKILL');
+      return true;
+    } catch {
+      if (typeof onFallbackError === 'function') onFallbackError();
+      return false;
+    }
+  }
+
   function clearStoppingChild(child) {
     if (!child) return;
     stoppingProcs.delete(child);
@@ -432,7 +516,7 @@ export function createPromptSuggestionEngine({
     }
   }
 
-  function retireChild(child, { wantRestart = false } = {}) {
+  function retireChild(child, { wantRestart = false, forceImmediate = false, syncTerminate = false } = {}) {
     if (!child) return;
     if (wantRestart) pendingStart = true;
 
@@ -458,20 +542,9 @@ export function createPromptSuggestionEngine({
       }
       const killTimer = setTimeout(() => {
         stoppingKillTimers.delete(child);
-        const stillAlive =
-          (child.exitCode === null || child.exitCode === undefined) &&
-          (child.signalCode === null || child.signalCode === undefined);
-        if (stillAlive) {
-          let killThrew = false;
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            killThrew = true;
-          }
-          if (killThrew) {
-            finalizeStopped();
-            return;
-          }
+        if (isChildAlive(child)) {
+          const ok = forceTerminateChild(child, { sync: false, onFallbackError: finalizeStopped });
+          if (!ok) return;
         } else {
           finalizeStopped();
           return;
@@ -482,20 +555,45 @@ export function createPromptSuggestionEngine({
       stoppingKillTimers.set(child, killTimer);
     }
 
-    try { child.stdin?.end?.(); } catch {}
+    let stdinEnded = false;
+    if (child.stdin && !child.stdin.destroyed) {
+      try {
+        child.stdin.end();
+        stdinEnded = true;
+      } catch {}
+    }
+
+    const giveUp = () => {
+      clearStoppingChild(child);
+      maybeScheduleAfterStopping();
+    };
+
+    if (platform === 'win32') {
+      // Windows 上 SIGTERM 不是 `agy` 认的优雅退出信号，关 stdin 才是；
+      // 剩下的靠 `taskkill /T /F` 把 MCP 子进程一并收掉。
+      if (forceImmediate || syncTerminate || !stdinEnded) {
+        const ok = forceTerminateChild(child, { sync: syncTerminate, onFallbackError: giveUp });
+        if (!ok) giveUp();
+      }
+      return;
+    }
+
+    if (forceImmediate) {
+      const ok = forceTerminateChild(child, { sync: syncTerminate, onFallbackError: giveUp });
+      if (!ok) giveUp();
+      return;
+    }
+
     let termThrew = false;
     try {
       child.kill('SIGTERM');
     } catch {
       termThrew = true;
     }
-    if (termThrew) {
-      clearStoppingChild(child);
-      maybeScheduleAfterStopping();
-    }
+    if (termThrew) giveUp();
   }
 
-  function stop({ wantRestart = false, terminateAll = false, preserveQueue = false } = {}) {
+  function stop({ wantRestart = false, terminateAll = false, preserveQueue = false, forceImmediate = false } = {}) {
     if (restartTimer) {
       clearTimeout(restartTimer);
       restartTimer = null;
@@ -519,13 +617,17 @@ export function createPromptSuggestionEngine({
       flushQueueUncompleted();
     }
     if (old) {
-      retireChild(old, { wantRestart });
+      retireChild(old, { wantRestart, forceImmediate, syncTerminate: terminateAll && platform === 'win32' });
     } else if (wantRestart && stoppingProcs.size === 0 && isEnabled()) {
       pendingStart = false;
       scheduleStart(restartGraceMs);
     }
     if (terminateAll) {
       for (const lingering of [...stoppingProcs]) {
+        if (platform === 'win32') {
+          forceTerminateChild(lingering, { sync: true });
+          continue;
+        }
         try { lingering.stdin?.end?.(); } catch {}
         try { lingering.kill('SIGTERM'); } catch {}
       }
@@ -541,12 +643,8 @@ export function createPromptSuggestionEngine({
     if (stoppingProcs.size > 0) {
       for (const lingering of [...stoppingProcs]) {
         try {
-          if (process.platform === 'win32' && lingering.pid > 0) {
-            spawnSync('taskkill', ['/F', '/PID', String(lingering.pid), '/T'], {
-              windowsHide: true,
-              stdio: 'ignore',
-              timeout: 2000
-            });
+          if (platform === 'win32') {
+            forceTerminateChild(lingering, { sync: true });
           } else {
             lingering.kill('SIGKILL');
           }
@@ -855,7 +953,8 @@ export function createPromptSuggestionEngine({
     if (refreshBin) getAgyBin({ refresh: true });
     if (!isEnabled()) {
       clearWorkerError();
-      stop();
+      // 用户主动关掉功能时立即收尾：Windows 上等 SIGTERM 只会留下 MCP 子进程孤儿。
+      stop({ forceImmediate: platform === 'win32' });
       return;
     }
     ensureStarted({ resetError });
