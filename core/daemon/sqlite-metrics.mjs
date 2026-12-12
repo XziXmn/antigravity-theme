@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   parseGenMetadataRow,
+  parseExecutorMetadataRow,
   parseCheckpointStepInfo,
   extractStepStartMs,
   extractUserStepSig,
@@ -400,7 +401,36 @@ export function classifyCacheDrop({
 
 const QUOTA_EXHAUSTED_HINT_RE = /(?:QUOTA_EXHAUSTED|quota\s+exhausted|exhausted\s+your\s+capacity|model\s+quota|rate\s+limit\s+reached|usage\s+limit\s+reached|配额已耗尽|额度已用尽)/i;
 
-function buildModelContexts(valid, checkpointCount, resolveModelLimit = null) {
+export function enrichRolesFromExecutorMetadata(valid, executorRanges = []) {
+  const ranges = executorRanges.filter(r => Number.isSafeInteger(r?.lastStepIdx) && r.lastStepIdx >= 0)
+    .sort((a, b) => a.lastStepIdx - b.lastStepIdx);
+  const lastStep = ranges.at(-1)?.lastStepIdx ?? -1;
+  // The active executor is only persisted when it finishes. Never extend it into closed ranges.
+  const active = valid.findLast(g => g.maxStepIdx > lastStep && g.executionModelEnum > 0);
+  return valid.map(g => {
+    if (g.role || !Number.isSafeInteger(g.maxStepIdx) || g.maxStepIdx < 0) return g;
+    let lo = 0, hi = ranges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (ranges[mid].lastStepIdx < g.maxStepIdx) lo = mid + 1;
+      else hi = mid;
+    }
+    const range = ranges[lo] ?? active;
+    if (!(range?.executionModelEnum > 0)) return g;
+    const role = g.modelEnum > 0 ? (g.modelEnum === range.executionModelEnum ? 'execution' : 'planner') : ranges[lo]?.role;
+    return role ? { ...g, role } : g;
+  });
+}
+
+export function buildModelContexts(valid, checkpointCount, resolveModelLimit = null, executorRanges = []) {
+  valid = enrichRolesFromExecutorMetadata(valid, executorRanges);
+  const roles = new Map();
+  for (const g of valid) {
+    if (!g.modelName || !g.role) continue;
+    const name = shortModelDisplay(g.modelName).toLowerCase();
+    if (!roles.has(name)) roles.set(name, new Set());
+    roles.get(name).add(g.role);
+  }
   const hasOrchestrator = valid.some((g) => g.role === 'execution' || g.role === 'planner' || /orchestrator/i.test(g.modelName || ''));
   const map = new Map();
   let lastKey = '';
@@ -409,8 +439,9 @@ function buildModelContexts(valid, checkpointCount, resolveModelLimit = null) {
     if (used <= 0 || !g.modelName) continue;
     const resolvedByPolicy = typeof resolveModelLimit === 'function' ? Number(resolveModelLimit(g) || 0) : 0;
     const maxTok = resolvedByPolicy > 0 ? resolvedByPolicy : g.maxCtx > 0 ? g.maxCtx : null;
-    const role = hasOrchestrator ? (g.role || 'planner') : '';
     const shortName = shortModelDisplay(g.modelName);
+    const known = roles.get(shortName.toLowerCase());
+    const role = g.role || (known?.size === 1 ? known.values().next().value : /orchestrator/i.test(g.modelName) ? 'planner' : '');
     const key = `${role}:${shortName.toLowerCase()}`;
     const prev = map.get(key);
     const resolvedMax = maxTok ?? prev?.maxTokens ?? null;
@@ -837,6 +868,10 @@ export function createMetricsReader({
         } catch {}
       }
 
+      let executorRanges = [];
+      try {
+        executorRanges = db.prepare('SELECT idx, data FROM executor_metadata ORDER BY idx ASC').all().map(parseExecutorMetadataRow);
+      } catch { /* Older databases lack executor_metadata. */ }
       db.close();
       db = null;
       setIncrementalMetrics(dbPath, inc);
@@ -1219,7 +1254,7 @@ export function createMetricsReader({
           fallbackLim
         });
         return res.limit;
-      });
+      }, executorRanges);
 
       const tooltipHtml = buildMetricsTooltipHtml({
         genIdx: last.idx + 1,

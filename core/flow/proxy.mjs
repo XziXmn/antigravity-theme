@@ -1543,10 +1543,6 @@ export function createFlowProxyServer({
     const rawIncomingModel = String(origPayload?.model || origPayload?.request?.model || '').trim();
     const isDirectExternalIncoming = isMagpieModelId(rawIncomingModel);
     const isCompactionReq = isNativeCompactionRequest(origPayload);
-    if (!isCompactionReq && getModelQuotaCooldownMs(rawIncomingModel) > 0) {
-      sendSseResult(res, buildGeminiSse(QUOTA_FALLBACK_TEXT, { finishReason: 'STOP', model: rawIncomingModel }), 200);
-      return;
-    }
     if (isCompactionReq) {
       try {
         await handleNativeCompactionPassThrough(req, res, bodyBuf, reqPath, origPayload, flowCfg);
@@ -2191,7 +2187,7 @@ export function createFlowProxyServer({
           traj: origTraj.slice(0, 12),
           mode,
           isSubagent,
-          isOrchestratorWorker: subInfo.isOrchestratorWorker,
+          isOrchestratorWorker: isExecutionTurn && turnRole.reason !== 'subagent',
           route: `native:${mpRoute.reason}`,
           ...(needsSeatReinject ? { compactionReinject: true } : {}),
           injectedChars: nativePrep.injectedChars,
@@ -2223,7 +2219,7 @@ export function createFlowProxyServer({
         traj: origTraj.slice(0, 12),
         mode,
         isSubagent,
-        isOrchestratorWorker: subInfo.isOrchestratorWorker,
+        isOrchestratorWorker: isExecutionTurn && turnRole.reason !== 'subagent',
         route: `magpie:${mpRoute.reason}`,
         ...(needsSeatReinject ? { compactionReinject: true } : {}),
         injectedChars: mpPrep.injectedChars,
@@ -2411,7 +2407,7 @@ export function createFlowProxyServer({
               diagEntryExec.ms = Date.now() - t0;
               // A downgraded hop that actually served the turn becomes the new executor preference:
               // the client label and the answered model must stop disagreeing on the next turn.
-              if (i > 0 && mpRoute.reason !== 'subagent') {
+              if (i > 0 && mpRoute.reason === 'executor-chain') {
                 emit('magpie-fallback-applied', {
                   cascadeId: origTraj,
                   role: 'executor',
@@ -2477,7 +2473,7 @@ export function createFlowProxyServer({
               attempts: attempted.length,
               ok: true
             });
-            if (i > 0 && mpRoute.reason !== 'subagent') {
+            if (i > 0 && mpRoute.reason === 'executor-chain') {
               emit('magpie-fallback-applied', {
                 cascadeId: origTraj,
                 role: 'executor',
@@ -2580,6 +2576,12 @@ export function createFlowProxyServer({
         `[Magpie 执行模型不可用] ${attempted.length > 0 ? attempted.map((a) => `${a.model}(${a.status})`).join(' -> ') : '执行链模型均处于冷却中'}`,
         modelName
       );
+      return;
+    }
+
+    // A native quota limit must not block a configured Magpie route.
+    if (!isCompactionReq && getModelQuotaCooldownMs(modelName || rawIncomingModel) > 0) {
+      sendSseResult(res, buildGeminiSse(QUOTA_FALLBACK_TEXT, { finishReason: 'STOP', model: modelName || rawIncomingModel }), 200);
       return;
     }
 

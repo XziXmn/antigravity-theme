@@ -30,7 +30,8 @@ export const EFFORT_ORDER = Object.freeze([
   'high',
   'xhigh',
   'max',
-  'ultra'
+  'ultra',
+  'persistent'
 ]);
 
 export const EFFORT_LABELS = Object.freeze({
@@ -41,7 +42,8 @@ export const EFFORT_LABELS = Object.freeze({
   high: 'High',
   xhigh: 'Extra High',
   max: 'Max',
-  ultra: 'Ultra'
+  ultra: 'Ultra',
+  persistent: 'Persistent'
 });
 
 const MAGPIE_SUPPORTED_MIME_TYPES = Object.freeze({
@@ -680,7 +682,7 @@ export function buildMagpieCatalogIndex(discoveredModels = [], magpieCfg = DEFAU
         const slotNum = allocator ? allocator.take(variantId) : slot++;
         if (slotNum === null || slotNum > MAGPIE_PLACEHOLDER_MAX) break;
         const placeholder = `MODEL_PLACEHOLDER_M${slotNum}`;
-        const effortLabel = EFFORT_LABELS[lvl] || lvl;
+        const effortLabel = EFFORT_LABELS[lvl] || (lvl ? lvl.charAt(0).toUpperCase() + lvl.slice(1) : lvl);
         const displayName = `${m.displayName} (${effortLabel})`;
         const entryMeta = {
           variantId,

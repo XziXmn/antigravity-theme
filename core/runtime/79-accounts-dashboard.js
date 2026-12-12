@@ -1525,14 +1525,10 @@
     });
     lastFilteredReqs = filtered;
     const dropCount = allReqs.filter((r) => r.cacheAnomaly).length;
-    const now = new Date();
     const fmtTime = (ms) => {
       if (!ms) return '—';
       const d = new Date(ms);
       const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
-        return hhmm;
-      }
       return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hhmm}`;
     };
     const fmtFullTime = (ms) => {

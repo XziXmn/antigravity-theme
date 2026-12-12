@@ -142,8 +142,8 @@
       let refreshingModels = false;
       let refreshingAll = false;
       let magpieState = (boot && boot.magpie && typeof boot.magpie === 'object')
-        ? { config: Object.assign({ enabled: false, baseUrl: '', syncMode: 'all', selectedModels: [], defaultEfforts: {}, orchestratorModel: '', executorModel: '', executorQueue: [], fallbackCooldownSec: 120, fallbackToNative: true, fallbackToNative: true }, boot.magpie), status: null }
-        : { config: { enabled: false, baseUrl: '', syncMode: 'all', selectedModels: [], defaultEfforts: {}, orchestratorModel: '', executorModel: '', executorQueue: [], fallbackCooldownSec: 120 }, status: null };
+        ? { config: Object.assign({ enabled: false, baseUrl: '', syncMode: 'all', selectedModels: [], defaultEfforts: {}, orchestratorModel: '', executorModel: '', executorQueue: [], fallbackCooldownSec: 120, fallbackToNative: true }, boot.magpie), status: null }
+        : { config: { enabled: false, baseUrl: '', syncMode: 'all', selectedModels: [], defaultEfforts: {}, orchestratorModel: '', executorModel: '', executorQueue: [], fallbackCooldownSec: 120, fallbackToNative: true }, status: null };
       let magpieSearchQuery = '';
       let magpieProviderFilter = 'all';
       let magpieStatusMsg = '';
@@ -1838,7 +1838,8 @@
         high: 'High',
         xhigh: 'Extra High',
         max: 'Max',
-        ultra: 'Ultra'
+        ultra: 'Ultra',
+        persistent: 'Persistent'
       };
 
       // Cached per bundle instance: the BFS is cheap but not free, and a hot-reload must not
@@ -1946,19 +1947,18 @@
       }
 
       function collectMagpieOrchestratorRoleKeys(store) {
-        const cmc = store?.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+        const data = store?.getState?.()?.userStatus?.cascadeModelConfigData;
+        const cmc = data?.clientModelConfigs || [];
         const keys = [];
         const seen = new Set();
         for (const item of cmc) {
           const mid = String(item?.modelId || '').trim();
           if (!mid || !mid.startsWith('ag-mp-') || mid.startsWith('ag-mp-orch-')) continue;
-          // Strip the *full* effort vocabulary, not just the native five: a gateway model exposing
-          // `none`/`ultra` otherwise registers `ag-mp-xxx-ultra` as its own family, which the
-          // native role walk then tries to render as a separate group.
-          const roleKey = mid.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, '');
-          if (roleKey && !seen.has(roleKey)) {
-            seen.add(roleKey);
-            keys.push(roleKey);
+          // Our picker groups every effort. The host strips only its five native suffixes.
+          for (const key of [nativeFamilyKeyForModel(mid, data.groupedModels), mid.replace(NATIVE_ROLE_EFFORT_SUFFIX_RE, '')]) {
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            keys.push(key);
           }
         }
         return keys;
@@ -1978,8 +1978,12 @@
           if (!orchRolesProv) return { ok: false, addedCount: 0 };
 
           if (!orchRolesProv.__ag_orig_getState) {
-            const origGetState = orchRolesProv.getState.bind(orchRolesProv);
-            orchRolesProv.__ag_orig_getState = origGetState;
+            orchRolesProv.__ag_orig_getState = orchRolesProv.getState.bind(orchRolesProv);
+          }
+          // The provider survives hot reloads. Rebind the collector without stacking wrappers.
+          const origGetState = orchRolesProv.__ag_orig_getState;
+          if (orchRolesProv.__ag_getState_collector !== collectMagpieOrchestratorRoleKeys) {
+            orchRolesProv.__ag_getState_collector = collectMagpieOrchestratorRoleKeys;
             orchRolesProv.getState = function () {
               const raw = origGetState();
               if (typeof raw !== 'string') return raw;
@@ -2136,14 +2140,7 @@
         }
       }
 
-      /**
-       * Pushes the plugin-side gateway selection back onto the native preferences at startup.
-       *
-       * The explicit click path has always written both sides, so a divergence here means the
-       * native preference was reset (the language server falls back when it does not know an
-       * injected `ag-mp-*` enum across restarts) or the config was edited by hand. Re-aligning once
-       * keeps "either side changes both" true for the whole session instead of only for clicks.
-       */
+      // Restore missing enums only. A valid native selection may have changed while the plugin was offline.
       function reconcileMagpieConfigToNativeOrchPrefs() {
         if (magpieBootNativeReconciled || disposed || nativeOrchMirroring) return false;
         if (!magpieState?.config?.enabled) return false;
@@ -2154,33 +2151,27 @@
         const { store } = findReactStoreAndAgentService();
         if (!hasMagpieInFrontendStore(store)) return false;
 
-        const pairs = [
-          ['orchestratorModel', 'orchestratorModel'],
-          ['orchestratorExecutorModel', 'executorModel']
-        ];
-        for (const [prefKey, legacyField] of pairs) {
-          const wantedModel = String(magpieState?.config?.[legacyField] || '').trim();
-          if (!wantedModel) continue;
-          const model = models.find((m) => String(m?.id || '') === wantedModel);
-          if (!model) continue;
-          const enumVal = resolveNativeEnumForMagpieModel(model);
-          if (!enumVal) continue;
-          let cur = 0;
-          try {
-            cur = Number(ctx.getState().getPrefValue(prefKey)) || 0;
-          } catch {
-            continue;
-          }
-          if (cur === enumVal) {
-            lastObservedNativeOrchPrefs[prefKey] = enumVal;
-            continue;
-          }
+        const cat = readNativeModelCatalogue();
+        if (!cat.variants.length) return false;
+        for (const prefKey of NATIVE_ORCH_PREF_KEYS) {
+          const field = prefKey === 'orchestratorModel' ? prefKey : 'executorModel';
+          const wanted = String(magpieState.config[field] || '').trim();
           nativeOrchMirroring = true;
           try {
-            Promise.resolve(ctx.getState().setPrefValue(prefKey, enumVal)).catch(() => {});
+            const cur = Number(ctx.getState().getPrefValue(prefKey)) || 0;
+            if (cur && cat.variants.some((v) => v.enumVal === cur)) {
+              syncOneNativePrefToMagpie(prefKey, cur);
+              continue;
+            }
+            const model = models.find((m) => m.id === wanted);
+            const enumVal = wanted && resolveNativeEnumForMagpieModel(model || { id: wanted }, cat);
+            if (!enumVal) continue;
             lastObservedNativeOrchPrefs[prefKey] = enumVal;
+            Promise.resolve(ctx.getState().setPrefValue(prefKey, enumVal)).catch(() => {
+              if (lastObservedNativeOrchPrefs[prefKey] === enumVal) lastObservedNativeOrchPrefs[prefKey] = null;
+            });
           } catch {
-            // A failed native write must not block the other role's reconciliation.
+            lastObservedNativeOrchPrefs[prefKey] = null;
           } finally {
             nativeOrchMirroring = false;
           }
@@ -2254,7 +2245,7 @@
         const baseKey = nativeFamilyKeyForModel(hit.modelId, cat.grouped);
         const grp = cat.grouped && cat.grouped[baseKey];
         const displayName = String(grp?.displayName || '').trim();
-        const effort = (String(hit.modelId).match(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/) || [, ''])[1];
+        const effort = hit.modelId.startsWith(baseKey + '-') ? hit.modelId.slice(baseKey.length + 1) : '';
         const models = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
         let matched = displayName ? models.find((m) => String(m?.displayName || '') === displayName) : null;
         if (!matched && displayName) {
@@ -2263,8 +2254,8 @@
             (m) => String(m?.displayName || '').replace(/\s*\((?:[^)]*)\)\s*$/, '') === displayName
           );
         }
-        if (!matched) return null;
-        return { modelId: String(matched.id || ''), effort: effort || '' };
+        const modelId = String(matched?.id || magpieTagModelId(hit));
+        return modelId ? { modelId, effort } : null;
       }
 
       async function setNativeOrchPref(prefKey, enumVal) {
@@ -2326,7 +2317,8 @@
               modelId: mid,
               label: String(item.label || mid),
               enumVal,
-              tagTitle: String(item.tagTitle || '')
+              tagTitle: String(item.tagTitle || ''),
+              tagDescription: String(item.tagDescription || '')
             });
           }
           const prov = window.__ag_orch_roles_prov || null;
@@ -2366,7 +2358,7 @@
             if (key.length > best.length) best = key;
           }
         }
-        return best || mid.replace(/-(low|medium|high|xhigh|max|none|ultra|minimal)$/, '');
+        return best || mid.replace(/-(low|medium|high|xhigh|max|none|ultra|minimal|persistent)$/, '');
       }
 
       // Effort ordering mirrors the native `l9b` table in main.js.
@@ -2380,9 +2372,10 @@
         high: 4,
         xhigh: 5,
         max: 6,
-        ultra: 7
+        ultra: 7,
+        persistent: 8
       };
-      const NATIVE_EFFORT_SUFFIX_ANY_RE = /-(none|minimal|low|medium|high|xhigh|max|ultra)$/i;
+      const NATIVE_EFFORT_SUFFIX_ANY_RE = /-(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/i;
 
       function normalizeNativeEffortKey(raw) {
         const key = String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
@@ -2651,8 +2644,10 @@
           for (const ph of [defaultInfo.placeholder, defaultInfo.id]) {
             const m = /^MODEL_PLACEHOLDER_M(\d+)$/.exec(String(ph || '').trim());
             if (!m) continue;
-            const id = 'enum:' + Number(m[1]);
-            if (familyHasModelId(families, id)) return id;
+            const n = Number(m[1]);
+            for (const id of ['enum:' + (1000 + n), 'enum:' + n]) {
+              if (familyHasModelId(families, id)) return id;
+            }
           }
           const cat = readNativeModelCatalogue();
           for (const key of ['id', 'placeholder']) {
@@ -2937,27 +2932,27 @@
         };
       }
 
-      /** Finds the enum the native picker would store for this Magpie model at its default effort. */
-      function resolveNativeEnumForMagpieModel(model, cat) {
-        if (!model || !model.id) return 0;
+      function magpieTagModelId(variant) {
+        const tag = String(variant.tagDescription || '');
+        const separator = tag.lastIndexOf('·');
+        return separator < 0 ? '' : tag.slice(separator + 1).trim();
+      }
+
+      function resolveNativeEnumForMagpieModel(model, cat, effort, exactOnly = false) {
+        if (!model?.id) return 0;
         const catalogue = cat || readNativeModelCatalogue();
-        const byDisplay = [];
-        for (const v of catalogue.variants) {
-          if (!v.modelId.startsWith('ag-mp-')) continue;
-          const baseKey = nativeFamilyKeyForModel(v.modelId, catalogue.grouped);
-          const grp = catalogue.grouped && catalogue.grouped[baseKey];
-          const dn = String(grp?.displayName || v.label || '');
-          if (dn === String(model.displayName || '')) byDisplay.push(v);
-        }
-        if (byDisplay.length === 0) return 0;
-        const wanted =
-          String((magpieState?.config?.defaultEfforts || {})[model.id] || '').trim() ||
-          String((catalogue.grouped && catalogue.grouped[nativeFamilyKeyForModel(byDisplay[0].modelId, catalogue.grouped)]?.defaultThinkingSuffix) || '');
-        if (wanted) {
-          const exact = byDisplay.find((v) => v.modelId.endsWith('-' + wanted));
-          if (exact) return exact.enumVal;
-        }
-        return byDisplay[0].enumVal;
+        const variants = catalogue.variants.filter((v) => {
+          if (!v.modelId.startsWith('ag-mp-')) return false;
+          const id = magpieTagModelId(v);
+          if (id) return id === model.id;
+          const group = catalogue.grouped[nativeFamilyKeyForModel(v.modelId, catalogue.grouped)];
+          return model.displayName && (group?.displayName || v.label) === model.displayName;
+        });
+        if (!variants.length) return 0;
+        const family = nativeFamilyKeyForModel(variants[0].modelId, catalogue.grouped);
+        const wanted = effort || magpieState?.config?.defaultEfforts?.[model.id] || catalogue.grouped[family]?.defaultThinkingSuffix;
+        const exact = variants.find((v) => v.modelId === (wanted ? family + '-' + wanted : family));
+        return exact?.enumVal || (exactOnly ? 0 : variants[0].enumVal);
       }
 
       /**
@@ -3053,7 +3048,7 @@
         } else {
           const models = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
           const model = models.find((m) => String(m?.id || '') === wanted);
-          enumVal = model ? resolveNativeEnumForMagpieModel(model) : 0;
+          enumVal = resolveNativeEnumForMagpieModel(model || { id: wanted }, null, ev.effort);
         }
         if (!enumVal) return false;
         nativeOrchMirroring = true;
@@ -3141,6 +3136,34 @@
         );
         magpieSaveChain = run.catch(() => {});
         return waitForResult ? run : magpieSaveChain;
+      }
+
+      async function saveMagpieDefaultEffort(mid, effort) {
+        const result = await magpieSaveLocal((cfg) => {
+          const efforts = Object.assign({}, cfg.defaultEfforts || {});
+          if (effort) efforts[mid] = effort;
+          else delete efforts[mid];
+          cfg.defaultEfforts = efforts;
+        }, { rerender: false, syncPicker: true });
+        if (!result?.ok || disposed || (magpieState.config.defaultEfforts?.[mid] || '') !== effort) return;
+        const ctx = getNativeSettingsCtx();
+        if (!ctx) return;
+        const model = magpieState.status?.models?.find((m) => m.id === mid) || { id: mid };
+        const next = resolveNativeEnumForMagpieModel(model, null, effort, true);
+        if (!next) return;
+        for (const key of NATIVE_ORCH_PREF_KEYS) {
+          const current = Number(ctx.getState().getPrefValue(key));
+          if (current === next || resolveMagpieTargetForNativeEnum(current)?.modelId !== mid) continue;
+          nativeOrchMirroring = true;
+          try {
+            await ctx.getState().setPrefValue(key, next);
+            lastObservedNativeOrchPrefs[key] = next;
+          } catch (err) {
+            magpieStatusMsg = String(err?.message || err);
+          } finally {
+            nativeOrchMirroring = false;
+          }
+        }
       }
 
       function refreshMagpieFromDaemon() {
@@ -7641,13 +7664,7 @@
           }, { rerender: false, syncPicker: true });
         } else if (t.hasAttribute && t.hasAttribute('data-mp-default-effort')) {
           const mid = String(t.getAttribute('data-mp-default-effort') || '');
-          const nextEff = Object.assign({}, magpieState?.config?.defaultEfforts || {});
-          const val = String(t.value || '').trim();
-          if (val) nextEff[mid] = val;
-          else delete nextEff[mid];
-          magpieSaveLocal((cfg) => {
-            cfg.defaultEfforts = nextEff;
-          }, { rerender: false, syncPicker: true });
+          void saveMagpieDefaultEffort(mid, String(t.value || '').trim());
         } else if (t.hasAttribute && t.hasAttribute('data-mp-q-effort')) {
           const raw = String(t.getAttribute('data-mp-q-effort') || '');
           const sep = raw.lastIndexOf(':');
@@ -7681,6 +7698,9 @@
        */
       const scheduleOrchBootSync = () => {
         const bootStartedAt = Date.now();
+        if (magpieState?.config?.enabled && !magpieLoadedFromDaemon && !magpieFetchInFlight) {
+          refreshMagpieFromDaemon();
+        }
         const attempt = () => {
           if (disposed) return false;
           // Bind to the native SettingsContext as early as possible: it is what makes the native

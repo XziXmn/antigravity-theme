@@ -2355,6 +2355,7 @@
   "Offloads routine steps to a faster executor. Same quality, fewer tokens used.": "将常规步骤自动交由更快的执行模型处理，保持同等质量并减少 Token 消耗。",
   "Controls how much time and quota the model spends reasoning before responding. Higher effort improves accuracy on hard problems, at the cost of slower responses and higher quota use.": "控制模型在作答前投入的思考时间与配额开销。提高思考强度能提升复杂问题的准确率，但响应会变慢且消耗更多配额。",
   "Default uses server-managed routing and Orchestrator quota. Custom pins specific models for orchestration and execution.": "默认模式使用服务端智能路由与编排器配额；自定义模式可分别固定规划与执行阶段所用的具体模型。",
+  "Default (Gemini Pro)": "默认 (Gemini Pro)",
   "Orchestrator model selection": "编排器模型选择",
   "Enable Best-of-2": "开启双方案对比 (Best-of-2)",
   "No model specified for Battle Mode, falling back to use current selected model": "未指定对比模式模型，已回退使用当前所选模型",

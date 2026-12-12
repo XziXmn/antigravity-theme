@@ -12,7 +12,7 @@
   if (window.top !== window && !IS_SWARM_PLUGIN_FRAME) return;
   if (!boot || typeof boot !== 'object') return;
 
-  const PATCH_VERSION = boot.version || '1.6.2';
+  const PATCH_VERSION = boot.version || '1.6.3';
   const COMPACT_AURORA_FX = boot.compactAuroraFx !== false;
   window.__ag_compact_aurora_fx = COMPACT_AURORA_FX;
   const CORE_HASH = String(boot.coreHash || '');

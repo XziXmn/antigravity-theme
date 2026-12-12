@@ -1368,12 +1368,12 @@ test('Orchestrator picker mirrors native X8b / cX defaults (medium fallback, hig
   assert.match(settingsSrc, /prefVal > 0 && \(families\.length === 0 \|\| familyHasModelId\(families, 'enum:' \+ prefVal\)\)/);
 });
 
-test('injected Magpie role keys collapse every effort suffix into one family', () => {
+test('injected Magpie role keys support grouped families and the native five-suffix lookup', () => {
   const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
   const sandbox = {};
   vm.createContext(sandbox);
   vm.runInContext(
-    [extractFunctionBody(settingsSrc, 'collectMagpieOrchestratorRoleKeys'), 'this.collect = collectMagpieOrchestratorRoleKeys;'].join('\n'),
+    [settingsSrc.match(/const NATIVE_ROLE_EFFORT_SUFFIX_RE = .*;/)[0], extractFunctionBody(settingsSrc, 'nativeFamilyKeyForModel'), extractFunctionBody(settingsSrc, 'collectMagpieOrchestratorRoleKeys'), 'this.collect = collectMagpieOrchestratorRoleKeys;'].join('\n'),
     sandbox
   );
 
@@ -1383,14 +1383,17 @@ test('injected Magpie role keys collapse every effort suffix into one family', (
     { modelId: 'ag-mp-4f6b490ff8-ultra' },
     { modelId: 'ag-mp-dbb9899470-none' },
     { modelId: 'ag-mp-dbb9899470' },
+    { modelId: 'ag-mp-new-persistent' },
+    { modelId: 'ag-mp-new-future' },
     { modelId: 'ag-mp-orch-should-skip-high' },
     { modelId: 'gemini-4-neon-high' }
   ];
-  const keys = sandbox.collect({ getState: () => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: cmc } } }) });
-
-  // The native role walk renders one family per key. Leaving `ultra`/`none` attached produced
-  // phantom groups (`ag-mp-xxx-ultra`) that the native submenu could not resolve.
-  assert.deepEqual(Array.from(keys), ['ag-mp-4f6b490ff8', 'ag-mp-dbb9899470']);
+  const data = { clientModelConfigs: cmc, groupedModels: { 'ag-mp-new': {} } };
+  const keys = sandbox.collect({ getState: () => ({ userStatus: { cascadeModelConfigData: data } }) });
+  assert.deepEqual(Array.from(keys), [
+    'ag-mp-4f6b490ff8', 'ag-mp-4f6b490ff8-ultra', 'ag-mp-dbb9899470', 'ag-mp-dbb9899470-none',
+    'ag-mp-new', 'ag-mp-new-persistent', 'ag-mp-new-future'
+  ]);
 });
 
 test('native Orchestrator preference writes both the native enum and the Magpie gateway model', async () => {
@@ -1441,6 +1444,7 @@ test('native Orchestrator preference writes both the native enum and the Magpie 
     [
       'let nativeOrchMirroring = false;',
       "const lastObservedNativeOrchPrefs = { orchestratorModel: null, orchestratorExecutorModel: null };",
+      extractFunctionBody(settingsSrc, 'magpieTagModelId'),
       extractFunctionBody(settingsSrc, 'resolveMagpieTargetForNativeEnum'),
       // The click path delegates the Magpie-side write to the shared mirror helper, so the helper
       // has to exist in the harness as well.
@@ -1527,6 +1531,7 @@ test('Orchestrator preference mirrors both ways and execution-chain fallbacks re
   vm.createContext(sandbox);
   vm.runInContext(
     [
+      extractFunctionBody(settingsSrc, 'magpieTagModelId'),
       extractFunctionBody(settingsSrc, 'resolveMagpieTargetForNativeEnum'),
       extractFunctionBody(settingsSrc, 'syncOneNativePrefToMagpie'),
       extractFunctionBody(settingsSrc, 'observeNativeOrchPrefChanges'),
@@ -1561,7 +1566,8 @@ test('Orchestrator preference mirrors both ways and execution-chain fallbacks re
     proxySrc.match(/emit\('magpie-fallback-applied', \{/g).length >= 2,
     'both the native hop and the Magpie hop must report an applied fallback'
   );
-  assert.match(proxySrc, /if \(i > 0 && mpRoute\.reason !== 'subagent'\) \{/);
+  const executorHops = proxySrc.match(/if \(i > 0 && mpRoute\.reason === 'executor-chain'\) \{\s*emit\('magpie-fallback-applied'/g);
+  assert.equal(executorHops?.length, 2, 'only executor-chain hops may rewrite the executor');
   assert.match(daemonSrc, /ev\?\.type === 'magpie-fallback-applied' && ev\.role === 'executor'/);
   assert.match(daemonSrc, /bundleCtrl\.updateUserConfig\(\{ magpie: patch \}\)/);
   assert.match(pickerSrc, /ev\.type === 'magpie-fallback-applied'/);
@@ -1615,10 +1621,7 @@ test('Native picker thinking efforts sort Low->Medium->High->Extra High and excl
   vm.createContext(sandbox);
   vm.runInContext(
     [
-      'const NATIVE_ROLE_EFFORT_RANK = ["low", "medium", "high", "xhigh", "max"];',
-      'const NATIVE_ROLE_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;',
-      'const NATIVE_EFFORT_CANONICAL_RANK = { none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6, ultra: 7 };',
-      'const NATIVE_EFFORT_SUFFIX_ANY_RE = /-(none|minimal|low|medium|high|xhigh|max|ultra)$/i;',
+      settingsSrc.slice(settingsSrc.indexOf('const NATIVE_ROLE_EFFORT_RANK'), settingsSrc.indexOf('function normalizeNativeEffortKey')),
       extractFunctionBody(settingsSrc, 'normalizeNativeEffortKey'),
       extractFunctionBody(settingsSrc, 'extractVariantEffortKey'),
       extractFunctionBody(settingsSrc, 'sortNativeVariantList'),
@@ -1635,6 +1638,9 @@ test('Native picker thinking efforts sort Low->Medium->High->Extra High and excl
     sandbox
   );
 
+  const variants = ['future', 'persistent', 'ultra'].map(level => ({ modelId: 'ag-mp-x-' + level }));
+  assert.deepEqual(Array.from(sandbox.sortNativeVariantList(variants, 'ag-mp-x', {}), v => v.modelId),
+    ['ag-mp-x-ultra', 'ag-mp-x-persistent', 'ag-mp-x-future']);
   const live = sandbox.buildLive();
   assert.equal(live.some((f) => /orchestrator/i.test(f.name)), false, 'Live utility picker must exclude Orchestrator');
   const liveHydrogen = live.find((f) => f.key === 'gemini-4-hydrogen');
@@ -2074,4 +2080,135 @@ test('60-i18n-engine covers Antigravity 2.40.0 archive, banked-reset, permission
   for (let i = 0; i < cases.length; i += 1) {
     assert.equal(textNodes[i].nodeValue, cases[i][1], 'untranslated: ' + cases[i][0]);
   }
+});
+
+function orchFixture() {
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'core/runtime/75-settings-ui.js'), 'utf8');
+  const data = {
+    groupedModels: { 'ag-mp-x': { displayName: 'External', defaultThinkingSuffix: 'low' } },
+    clientModelConfigs: ['native', 'ag-mp-x-low', 'ag-mp-x-persistent', 'ag-mp-x-future'].map((modelId, i) => ({
+      modelId, tagDescription: i ? 'A · B · gateway/x' : '', modelOrAlias: { choice: { case: 'model', value: 1600 + i } }
+    }))
+  };
+  const prefs = { orchestratorModel: 1601, orchestratorExecutorModel: 1600 };
+  const writes = [];
+  const store = { getState: () => ({ userStatus: { cascadeModelConfigData: data } }) };
+  const config = { enabled: true, orchestratorModel: 'gateway/x', executorModel: 'gateway/x', defaultEfforts: {} };
+  const ctx = vm.createContext({
+    window: {}, disposed: false, nativeOrchMirroring: false, magpieBootNativeReconciled: false,
+    magpieLoadedFromDaemon: false, magpieFetchInFlight: false, lastObservedNativeOrchPrefs: {},
+    NATIVE_ORCH_PREF_KEYS: Object.keys(prefs), magpieState: { config, status: null },
+    getNativeSettingsCtx: () => ({ getState: () => ({
+      getPrefValue: key => prefs[key], setPrefValue(key, val) { writes.push([key, val]); prefs[key] = val; }
+    }) }),
+    magpieSaveLocal(fn) { fn(config); return Promise.resolve({ ok: true }); },
+    refreshMagpieFromDaemon() { ctx.fetchCount++; }, fetchCount: 0,
+    syncFrontendOrchestratorRoles: () => ({ ok: true }), hasMagpieInFrontendStore: () => true,
+    findReactStoreAndAgentService: () => ({ store }), updateMagpieSection() {}
+  });
+  const functions = ['magpieTagModelId', 'nativeFamilyKeyForModel', 'readNativeModelCatalogue', 'resolveMagpieTargetForNativeEnum',
+    'resolveNativeEnumForMagpieModel', 'syncOneNativePrefToMagpie', 'reconcileMagpieConfigToNativeOrchPrefs',
+    'observeNativeOrchPrefChanges', 'mirrorFallbackIntoExecutorPref'];
+  for (const name of functions) vm.runInContext((name === 'mirrorFallbackIntoExecutorPref' ? 'async ' : '') + extractFunctionBody(src, name), ctx);
+  return { ctx, config, prefs, writes, src };
+}
+
+test('Orchestrator resolves cold gateway tags and mirrors the served effort', async () => {
+  const { ctx, prefs } = orchFixture();
+  const target = ctx.resolveMagpieTargetForNativeEnum(1603);
+  assert.equal(target?.modelId, 'gateway/x');
+  assert.equal(target.effort, 'future');
+  await ctx.mirrorFallbackIntoExecutorPref({ model: 'gateway/x', effort: 'persistent', via: 'magpie' });
+  assert.equal(prefs.orchestratorExecutorModel, 1602);
+});
+
+test('Orchestrator boot fetches once without an open settings tab', () => {
+  const { ctx, src } = orchFixture();
+  vm.runInContext(src.slice(src.indexOf('const scheduleOrchBootSync ='), src.indexOf('scheduleOrchBootSync();')) + 'scheduleOrchBootSync();', ctx);
+  assert.equal(ctx.fetchCount, 1);
+  ctx.magpieFetchInFlight = true;
+  vm.runInContext('scheduleOrchBootSync();', ctx);
+  assert.equal(ctx.fetchCount, 1);
+});
+
+test('Orchestrator boot repairs missing/stale enums but mirrors valid native choices', () => {
+  for (const stale of [0, 9999]) {
+    const { ctx, prefs, config, writes } = orchFixture();
+    prefs.orchestratorModel = stale;
+    ctx.magpieState.status = { models: [{ id: 'gateway/x', displayName: 'External' }] };
+    assert.equal(ctx.reconcileMagpieConfigToNativeOrchPrefs(), true);
+    assert.deepEqual(writes, [['orchestratorModel', 1601]]);
+    assert.equal(config.executorModel, '');
+    assert.deepEqual(ctx.lastObservedNativeOrchPrefs, prefs);
+    ctx.observeNativeOrchPrefChanges();
+    assert.equal(writes.length, 1);
+  }
+});
+
+test('Orchestrator boot respects a conflicting injected native selection without a write loop', () => {
+  const { ctx, config, prefs, writes } = orchFixture();
+  config.orchestratorModel = 'gateway/previous';
+  prefs.orchestratorModel = 1602;
+  ctx.magpieState.status = { models: [{ id: 'gateway/x', displayName: 'External' }] };
+  assert.equal(ctx.reconcileMagpieConfigToNativeOrchPrefs(), true);
+  assert.equal(config.orchestratorModel, 'gateway/x');
+  assert.equal(config.defaultEfforts['gateway/x'], 'persistent');
+  assert.equal(ctx.reconcileMagpieConfigToNativeOrchPrefs(), false);
+  assert.deepEqual(writes, []);
+});
+
+test('Orchestrator defaults prefer offset M537 and M669 enums with legacy fallback', () => {
+  const { src, ctx } = orchFixture();
+  ctx.getNativeOrchPref = () => 0;
+  ctx.resolveNativeRoleDefaultEnum = () => '';
+  ctx.familyHasModelId = (ids, id) => ids.includes(id);
+  vm.runInContext(extractFunctionBody(src, 'resolveNativeRolePickerModelId'), ctx);
+  for (const n of [537, 669]) {
+    ctx.nativeRoleDefaultInfo = () => ({ placeholder: 'MODEL_PLACEHOLDER_M' + n });
+    const ids = ['enum:' + n, 'enum:' + (1000 + n)];
+    assert.equal(ctx.resolveNativeRolePickerModelId('executor', ids), ids[1]);
+    assert.equal(ctx.resolveNativeRolePickerModelId('executor', ids.slice(0, 1)), ids[0]);
+  }
+});
+
+test('default effort edits update only selected roles and existing variants', async () => {
+  const { ctx, src, prefs, writes } = orchFixture();
+  vm.runInContext('async ' + extractFunctionBody(src, 'saveMagpieDefaultEffort'), ctx);
+  await ctx.saveMagpieDefaultEffort('gateway/x', 'persistent');
+  assert.deepEqual(writes, [['orchestratorModel', 1602]]);
+  prefs.orchestratorExecutorModel = 1601;
+  await ctx.saveMagpieDefaultEffort('gateway/x', 'persistent');
+  await ctx.saveMagpieDefaultEffort('gateway/x', 'missing');
+  assert.deepEqual(writes.slice(1), [['orchestratorExecutorModel', 1602]]);
+});
+
+test('hot reload replaces stale role collector once and notifies existing listeners', () => {
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const original = () => JSON.stringify({ orchestrators: ['native'], executors: ['native'] });
+  const notifications = [];
+  const provider = {
+    __ag_orig_getState: original,
+    getState: () => JSON.stringify({ orchestrators: ['ag-mp-test'], executors: ['ag-mp-test'] }),
+    __ag_orig_onDidChange: () => {},
+    __ag_listeners: new Set([state => notifications.push(state)])
+  };
+  const ids = ['none', 'ultra', 'persistent'].map(level => 'ag-mp-test-' + level);
+  const data = { clientModelConfigs: ids.map(modelId => ({ modelId })), groupedModels: { 'ag-mp-test': {} } };
+  const store = { getState: () => ({ userStatus: { cascadeModelConfigData: data } }) };
+  const sync = vm.runInNewContext([
+    src.match(/const NATIVE_ROLE_EFFORT_SUFFIX_RE = .*;/)[0],
+    ...['nativeFamilyKeyForModel', 'collectMagpieOrchestratorRoleKeys', 'syncFrontendOrchestratorRoles']
+      .map(name => extractFunctionBody(src, name)),
+    'syncFrontendOrchestratorRoles'
+  ].join('\n'), { window: { __ag_orch_roles_prov: provider } });
+  assert.equal(sync(store).ok, true);
+  assert.equal(provider.__ag_orig_getState, original);
+  const refreshed = provider.getState;
+  const state = JSON.parse(provider.getState());
+  for (const role of ['orchestrators', 'executors']) {
+    assert.deepEqual(state[role], ['native', 'ag-mp-test', ...ids]);
+  }
+  assert.deepEqual(notifications, [provider.getState()]);
+  assert.equal(sync(store).ok, true);
+  assert.equal(provider.getState, refreshed);
 });

@@ -8,6 +8,8 @@ import { PassThrough } from 'node:stream';
 
 import {
   DEFAULT_MAGPIE_CONFIG,
+  EFFORT_LABELS,
+  EFFORT_ORDER,
   MAGPIE_PLACEHOLDER_MAX,
   MAGPIE_PLACEHOLDER_START,
   buildMagpieCatalogIndex,
@@ -22,7 +24,7 @@ import {
   resolveMagpieRouteForRequest,
   sanitizeMagpiePatch
 } from '../core/flow/magpie-client.mjs';
-import { classifyModelLane, detectPlanExecuteTurnRole } from '../core/flow/plan-execute.mjs';
+import { classifyModelLane, detectPlanExecuteTurnRole, extractNativeOrchestratorMeta } from '../core/flow/plan-execute.mjs';
 import {
   SKIP_THOUGHT_SIGNATURE,
   buildMagpieV1BetaUrl,
@@ -2015,4 +2017,110 @@ test('the Magpie slot map and catalogue survive a daemon restart through the dis
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('gemini-pro-coordinator is a native primary with or without catalogue metadata', () => {
+  const modelName = 'gemini-pro-coordinator';
+  const meta = extractNativeOrchestratorMeta({ models: { [modelName]: { model: 'MODEL_PLACEHOLDER_M535' } } });
+  assert.deepEqual(meta.orchestratorPrimaryIds, [modelName]);
+  assert.equal(detectPlanExecuteTurnRole({ modelName }).isNativeOrchestratorPrimary, true);
+  assert.equal(detectPlanExecuteTurnRole({ modelName: 'MODEL_PLACEHOLDER_M535', nativeMeta: meta }).isNativeOrchestratorPrimary, true);
+  assert.equal(detectPlanExecuteTurnRole({ modelName: 'gemini-pro-coordinator-other' }).isNativeOrchestratorPrimary, false);
+});
+
+test('persistent follows ultra and unknown effort names keep their keys', () => {
+  assert.equal(EFFORT_ORDER.at(-1), 'persistent');
+  assert.equal(EFFORT_LABELS.persistent, 'Persistent');
+  const model = { ...SAMPLE_MODELS[0], reasoningLevels: ['custom', 'persistent', 'ultra'] };
+  const index = buildMagpieCatalogIndex([model], normalizeMagpieConfig({ enabled: true, syncMode: 'all' }));
+  const key = magpieBaseKeyForModel(model.id);
+  assert.deepEqual(index.groupedModels[key].supportedThinkingLevels, [
+    { thinkingSuffix: 'ultra', thinkingDisplayName: 'Ultra' },
+    { thinkingSuffix: 'persistent', thinkingDisplayName: 'Persistent' },
+    { thinkingSuffix: 'custom', thinkingDisplayName: 'Custom' }
+  ]);
+  assert.equal(index.variantsById.get(`${key}-persistent`).effort, 'persistent');
+});
+
+for (const fallback of ['native', 'magpie']) {
+  test(`only executor-chain persists a ${fallback} fallback after subagent-chain succeeds`, async (t) => {
+    const events = [];
+    const reply = 'data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'served' }] }, finishReason: 'STOP' }] }) + '\n\n';
+    const upstream = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(reply);
+    });
+    await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => upstream.close(resolve)));
+    const target = fallback === 'magpie' ? SAMPLE_MODELS[1].id : 'gemini-3.8-flash-low';
+    const cfg = normalizeMagpieConfig({ enabled: true, baseUrl: 'http://127.0.0.1:3425', executorModel: SAMPLE_MODELS[0].id, executorQueue: [{ model: target }] });
+    const cooled = new Map([[SAMPLE_MODELS[0].id, { until: Date.now() + 60000 }]]);
+    const { server } = createFlowProxyServer({
+      getConfig: () => ({ upstream: `http://127.0.0.1:${upstream.address().port}`, defaultMode: 'default' }),
+      getMagpieConfig: () => cfg,
+      getMagpieApiKey: () => 'k',
+      getMagpieBridge: () => ({
+        getCachedModels: () => SAMPLE_MODELS,
+        getCatalogIndex: () => buildMagpieCatalogIndex(SAMPLE_MODELS, cfg),
+        getEffectiveBaseUrl: () => cfg.baseUrl,
+        getCooldownMap: () => cooled,
+        getNativeModels: () => [{ id: 'gemini-3.8-flash-low' }]
+      }),
+      onEvent: (event) => { if (event.type === 'magpie-fallback-applied') events.push(event.model); },
+      magpieFetchImpl: async () => new Response(reply, { headers: { 'Content-Type': 'text/event-stream' } }),
+      sessionStore: createFlowSessionStore({ storePath: '' })
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    for (const [model, labels] of [['gemini-4-neon-high', { subagent: 'true' }], ['MODEL_PLACEHOLDER_M669', {}]]) {
+      const resp = await fetch(`http://127.0.0.1:${server.address().port}/v1internal:streamGenerateContent?alt=sse`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, request: { labels, contents: [{ role: 'user', parts: [{ text: 'go' }] }] } })
+      });
+      assert.match(await resp.text(), /served/);
+      assert.deepEqual(events, labels.subagent ? [] : [target]);
+    }
+  });
+}
+
+test('native quota cooldown blocks native retries but allows the Magpie execution chain', async (t) => {
+  let nativeCalls = 0;
+  const upstream = http.createServer((req, res) => {
+    req.resume();
+    nativeCalls++;
+    res.writeHead(429, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 429, message: 'quota' } }));
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  const model = 'gemini-flash-worker-agy';
+  const cfg = normalizeMagpieConfig({ enabled: true, baseUrl: 'http://127.0.0.1:3425', executorModel: SAMPLE_MODELS[0].id });
+  let enabled = false;
+  const { server, getHealth } = createFlowProxyServer({
+    getConfig: () => ({ upstream: `http://127.0.0.1:${upstream.address().port}`, defaultMode: 'engineering', modelPattern: 'gemini' }),
+    getMagpieConfig: () => enabled ? cfg : null,
+    getMagpieApiKey: () => 'k',
+    getMagpieBridge: () => ({
+      getCachedModels: () => SAMPLE_MODELS,
+      getCatalogIndex: () => buildMagpieCatalogIndex(SAMPLE_MODELS, cfg),
+      getEffectiveBaseUrl: () => cfg.baseUrl,
+      getCooldownMap: () => new Map()
+    }),
+    magpieFetchImpl: async () => new Response('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"via-magpie"}]},"finishReason":"STOP"}]}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+    sessionStore: createFlowSessionStore({ storePath: '', getDefaultMode: () => 'engineering' })
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const send = async () => (await fetch(`http://127.0.0.1:${server.address().port}/v1internal:streamGenerateContent?alt=sse`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, request: { contents: [{ role: 'user', parts: [{ text: 'go' }] }] } })
+  })).text();
+  await send();
+  assert.ok(getHealth().quotaCooldownByModel[model] > 0);
+  await send();
+  assert.equal(nativeCalls, 1);
+  enabled = true;
+  assert.match(await send(), /via-magpie/);
+  assert.equal(nativeCalls, 1);
 });

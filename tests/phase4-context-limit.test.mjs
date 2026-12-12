@@ -20,8 +20,8 @@ import { fileURLToPath } from 'node:url';
 
 import { DatabaseSync } from 'node:sqlite';
 
-import { clampMagpieTokenBudget, lookupMagpieModelContextWindow } from '../core/flow/magpie-client.mjs';
-import { sanitizeConfigPatch } from '../core/daemon/paths.mjs';
+import { clampMagpieTokenBudget, lookupMagpieModelContextWindow, magpieBaseKeyForModel } from '../core/flow/magpie-client.mjs';
+import { loadMagpieModelBudgetsForBoot, sanitizeConfigPatch } from '../core/daemon/paths.mjs';
 import { createMetricsReader, resolveContextLimitWithSource } from '../core/daemon/sqlite-metrics.mjs';
 import { buildTurnSummaries, buildMetricsTooltipHtml, shortModelDisplaySafe } from '../core/daemon/telemetry-renderer.mjs';
 import { createFlowSessionStore } from '../core/flow/sessions.mjs';
@@ -173,6 +173,73 @@ test('context limit module: a limit is clamped to the model budget only when the
   // 窗口与输出打成同一个数时无法反推输入预算，宁可不动也不要猜。
   assert.equal(api.clampLimitToModelBudget(500000, { maxTokens: 500000, maxOutputTokens: 500000 }, null), 500000);
   assert.equal(api.clampLimitToModelBudget(0, {}, null), 0);
+});
+
+const largeBudget = { maxTokens: 1000000, maxOutputTokens: 200000 };
+const smallBudget = { maxTokens: 200000, maxOutputTokens: 56000 };
+
+test('orchestrator: boot maps both placeholder names and numeric host enums', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-budget-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const models = [
+    { id: 'large', contextWindow: 1000000, maxOutputTokens: 200000 },
+    { id: 'small', contextWindow: 200000, maxOutputTokens: 56000 }
+  ];
+  const slotMap = { [`${magpieBaseKeyForModel('large')}-max`]: 1018, [magpieBaseKeyForModel('small')]: 1024 };
+  fs.writeFileSync(path.join(dir, 'magpie-catalog-cache.json'), JSON.stringify({ models, slotMap }));
+  const budgets = loadMagpieModelBudgetsForBoot(dir, {});
+  assert.deepEqual(budgets[2018], largeBudget);
+  assert.deepEqual(budgets[2024], smallBudget);
+  assert.deepEqual(budgets.MODEL_PLACEHOLDER_M1018, largeBudget);
+});
+
+test('orchestrator: numeric planner and placeholder aliases clamp the single-model window', () => {
+  for (const [planModel, key] of [[2018, 'MODEL_PLACEHOLDER_M1018'], ['2018', 'MODEL_PLACEHOLDER_M1018'],
+    ['MODEL_PLACEHOLDER_M1018', '2018'], ['Large (Max)', 'Large'], ['Large:high', 'Large'],
+    ['MODEL_PLACEHOLDER_M537', '1537'], ['Large:persistent', 'Large'], ['Large (Persistent)', 'Large']]) {
+    const { api } = loadContextLimitModule({ boot: { magpieModelBudgets: { [key]: largeBudget } } });
+    const cfg = { plannerConfig: { planModel } };
+    const patched = api.patchResolveConfig(cfg, {});
+    assert.equal(patched.checkpointConfig?.maxTokenLimit, 800000, String(planModel));
+    assert.equal(patched.checkpointConfig.tokenThreshold, 800000);
+  }
+});
+
+test('orchestrator: zero execution enum is single-model and native numbers never expand to placeholders', () => {
+  const { api } = loadContextLimitModule({ boot: { magpieModelBudgets: { 2018: largeBudget, MODEL_PLACEHOLDER_M537: smallBudget } } });
+  const cfg = { plannerConfig: { planModel: 2018, planExecuteConfig: { executionModel: '0' } } };
+  assert.equal(api.patchResolveConfig(cfg, {}).checkpointConfig?.maxTokenLimit, 800000);
+  api.setGlobalLimit(500000, { silent: true });
+  assert.equal(api.patchResolveConfig({ plannerConfig: { planModel: 1537 } }, {}).checkpointConfig.maxTokenLimit, 500000);
+});
+
+test('orchestrator: mixed native and catalogue models leave auto alone but constrain manual limits', () => {
+  const { api } = loadContextLimitModule({ boot: { magpieModelBudgets: { 2024: smallBudget, 2018: largeBudget } } });
+  const cfg = { plannerConfig: { planModel: 1535, planExecuteConfig: { executionModel: 2024 } } };
+  assert.equal(api.patchResolveConfig(cfg, {}), cfg);
+  const mixed = { ...largeBudget, plannerConfig: { planModel: 1535, planExecuteConfig: { executionModel: 2018 } } };
+  assert.equal(api.patchResolveConfig(mixed, {}), mixed);
+  api.setGlobalLimit(500000, { silent: true });
+  assert.equal(api.patchResolveConfig(cfg, {}).checkpointConfig.maxTokenLimit, 144000);
+});
+
+test('orchestrator: both catalogue hits use the smallest safe input across models and direct fields', () => {
+  const { api } = loadContextLimitModule({ boot: { magpieModelBudgets: {
+    2018: largeBudget, 2024: smallBudget, 2025: { maxTokens: 900000, maxOutputTokens: 50000 },
+    2026: { maxTokens: 300000, maxOutputTokens: 44000 }, 2027: { maxTokens: 500000, maxOutputTokens: 500000 }
+  } } });
+  const config = (executionModel) => ({ plannerConfig: { requestedModel: { model: '2018' }, planExecuteConfig: { executionModel } } });
+  for (const id of [2026, 2027]) {
+    const cfg = config(id);
+    assert.equal(api.patchResolveConfig(cfg, {}), cfg);
+  }
+  const small = config(2024);
+  assert.equal(api.patchResolveConfig(small, {}), small);
+  assert.equal(api.patchResolveConfig(config(2025), {}).checkpointConfig?.maxTokenLimit, 800000);
+  assert.equal(api.patchResolveConfig({ ...config(2025), ...smallBudget }, {}).checkpointConfig, undefined);
+  api.setGlobalLimit(1000000, { silent: true });
+  assert.equal(api.patchResolveConfig(small, {}).checkpointConfig.maxTokenLimit, 144000);
+  assert.equal(api.patchResolveConfig({ ...config(2025), ...smallBudget }, {}).checkpointConfig.maxTokenLimit, 144000);
 });
 
 test('context limit module: patching keeps the jspb prototype and is idempotent', () => {

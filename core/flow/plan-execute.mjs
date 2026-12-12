@@ -57,7 +57,7 @@ export function extractNativeOrchestratorMeta(availData) {
       } catch {}
     }
 
-    const isOrchestrator = Boolean(execPlaceholder) || /^gemini-pro-orchestrator(?:-|$)/i.test(id);
+    const isOrchestrator = Boolean(execPlaceholder) || /^gemini-pro-(?:orchestrator(?:-|$)|coordinator$)/i.test(id);
     const entry = {
       id,
       placeholder,
@@ -247,7 +247,7 @@ export function detectPlanExecuteTurnRole({
   const m = String(modelName || '').trim();
   const isNativeOrchPrimary = Boolean(
     nativeMeta?.orchestratorPrimarySet?.has(m) ||
-      /^gemini-pro-orchestrator(?:-|$)/i.test(m) ||
+      /^gemini-pro-(?:orchestrator(?:-|$)|coordinator$)/i.test(m) ||
       /^MODEL_PLACEHOLDER_M(?:537|667|681)$/i.test(m)
   );
 

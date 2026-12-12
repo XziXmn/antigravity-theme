@@ -218,6 +218,20 @@ function readUsageIdentity(chatBytes) {
   return identity;
 }
 
+export function parseExecutorMetadataRow(row) {
+  if (!(row?.data instanceof Uint8Array)) return null;
+  const top = parseProto(row.data);
+  const lastStepIdx = top.has(3) ? top.get(3) : -1;
+  if (!Number.isSafeInteger(lastStepIdx) || lastStepIdx < 0) return null;
+  const nested = (bytes) => bytes instanceof Uint8Array ? parseProto(bytes) : new Map();
+  const planner = nested(nested(top.get(10)).get(1));
+  const runModelEnum = planner.get(1) || 0;
+  const executionModelEnum = nested(planner.get(60)).get(1) || 0;
+  if (![runModelEnum, executionModelEnum].every(Number.isSafeInteger)) return null;
+  const role = executionModelEnum && runModelEnum ? (executionModelEnum === runModelEnum ? 'execution' : 'planner') : '';
+  return { idx: Number(row.idx ?? -1), lastStepIdx, runModelEnum, executionModelEnum, role };
+}
+
 export function parseGenMetadataRow(r, { includeUsageIdentity = false } = {}) {
   const top = parseProto(r.data);
   const chatBytes = top.get(1);

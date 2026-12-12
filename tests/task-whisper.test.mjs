@@ -306,3 +306,32 @@ test('task pill header renders no expansion chevron and keeps the frameless rest
   // The i18n engine must not translate filenames inside the pill.
   assert.match(headSrc, /\.ag-task-whisper/);
 });
+
+test('executor metadata preserves step zero and identifies the running model', async () => {
+  const { parseExecutorMetadataRow } = await import('../core/daemon/protobuf.mjs');
+  const config = Buffer.concat([pbVarint(1, 2018), pbBytes(60, pbVarint(1, 2018))]);
+  const data = Buffer.concat([pbVarint(3, 0), pbBytes(10, pbBytes(1, config))]);
+  assert.deepEqual(parseExecutorMetadataRow({ idx: 4, data }), {
+    idx: 4, lastStepIdx: 0, runModelEnum: 2018, executionModelEnum: 2018, role: 'execution'
+  });
+  assert.equal(parseExecutorMetadataRow({ data: pbVarint(1, 4) }), null);
+  assert.equal(parseExecutorMetadataRow({ data: 'invalid' }), null);
+});
+
+test('role recovery respects single-model history, active turns and immutable cached rows', async () => {
+  const { enrichRolesFromExecutorMetadata, buildModelContexts } = await import('../core/daemon/sqlite-metrics.mjs');
+  const row = (maxStepIdx, modelEnum, modelName, extra = {}) => Object.freeze({
+    maxStepIdx, modelEnum, modelName, ctx: 100, role: '', ...extra
+  });
+  const rows = [row(0, 1, 'Solo'), row(1, 2, 'Worker'), row(2, 3, 'Plan'), row(4, 2, 'Worker'),
+    row(5, 4, 'Next'), row(6, 3, 'Plan', { executionModelEnum: 4, role: 'planner' })];
+  const ranges = Object.freeze([{ lastStepIdx: 4, executionModelEnum: 2 }, null, { lastStepIdx: 1, executionModelEnum: 0 }]);
+  assert.deepEqual(enrichRolesFromExecutorMetadata(rows, ranges).map(g => g.role),
+    ['', '', 'planner', 'execution', 'execution', 'planner']);
+  const result = buildModelContexts(rows, 0, null, ranges);
+  assert.deepEqual(result.models.map(m => m.role), ['', 'execution', 'planner', 'execution']);
+  assert.equal(result.models.find(m => m.isCurrent).fullName, 'Plan');
+  const dual = buildModelContexts([rows[2], row(3, 3, 'Plan', { role: 'execution' })], 0, null, ranges);
+  assert.deepEqual(dual.models.map(m => m.role), ['planner', 'execution']);
+  assert.equal(buildModelContexts([rows[0]], 0).hasOrchestrator, false);
+});

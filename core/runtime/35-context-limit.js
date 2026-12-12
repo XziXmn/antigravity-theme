@@ -98,7 +98,7 @@
   }
 
   /** Pulls `<window, output>` out of the various shapes the host uses across versions. */
-  function readModelBudget(payloadOrConfig, modelBudgets) {
+  function readDirectBudget(payloadOrConfig) {
     const out = { maxTokens: 0, maxOutputTokens: 0 };
     const seen = [];
     const push = (obj) => {
@@ -137,45 +137,59 @@
       push(payloadOrConfig.config);
     }
 
-    if (!out.maxTokens && modelBudgets && typeof modelBudgets === 'object') {
-      const candidates = [];
-      const addCand = (v) => {
-        const s = String(v || '').trim();
-        if (!s) return;
-        candidates.push(s);
-        const noColon = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)$/i, '').trim();
-        if (noColon && noColon !== s) candidates.push(noColon);
-        const noParen = s.replace(/\s*\((?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)\)\s*$/i, '').trim();
-        if (noParen && noParen !== s) candidates.push(noParen);
-      };
-      if (payloadOrConfig && typeof payloadOrConfig === 'object') {
-        addCand(payloadOrConfig.modelName);
-        addCand(payloadOrConfig.model);
-        addCand(payloadOrConfig.modelId);
-        addCand(payloadOrConfig.modelPlaceholder);
-        if (payloadOrConfig.cascadeConfig && typeof payloadOrConfig.cascadeConfig === 'object') {
-          addCand(payloadOrConfig.cascadeConfig.model);
-          addCand(payloadOrConfig.cascadeConfig.modelName);
-        }
-        if (payloadOrConfig.plannerConfig && typeof payloadOrConfig.plannerConfig === 'object') {
-          addCand(payloadOrConfig.plannerConfig.requestedModel?.model);
-          addCand(payloadOrConfig.plannerConfig.model);
-        }
+    return out;
+  }
+
+  function lookupBudget(modelBudgets, ids) {
+    if (!modelBudgets) return null;
+    for (const id of ids) {
+      const name = String(id || '').trim();
+      if (!name) continue;
+      const candidates = [name];
+      const slot = /^MODEL_PLACEHOLDER_M(\d+)$/i.exec(name);
+      const code = slot ? 1000 + Number(slot[1]) : Number(name);
+      if (slot) candidates.push(String(code));
+      else if (Number.isInteger(code) && code >= 2000 && code <= 2649) {
+        candidates.push(`MODEL_PLACEHOLDER_M${code - 1000}`);
       }
-      for (let i = 0; i < candidates.length; i++) {
-        const hit = modelBudgets[candidates[i]];
-        if (hit && typeof hit === 'object') {
-          push(hit);
-          break;
-        }
-        if (typeof hit === 'number' && hit > 0) {
-          out.maxTokens = Math.round(Number(hit)) || 0;
-          break;
-        }
+      const base = name.replace(/\s*·.*$/, '').trim()
+        .replace(/(?:\s*\(|:)(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent)\)?$/i, '').trim();
+      if (base && base !== name) candidates.push(base);
+      for (const key of candidates) {
+        const hit = modelBudgets[key];
+        if (!hit) continue;
+        const budget = readDirectBudget(typeof hit === 'number' ? { maxTokens: hit } : hit);
+        if (budget.maxTokens > 0) return budget;
       }
     }
+    return null;
+  }
 
-    return out;
+  function safeInput(budget) {
+    return budget ? budget.maxTokens - budget.maxOutputTokens : 0;
+  }
+
+  function readOrchestratorBudgets(config, modelBudgets) {
+    const planner = config?.plannerConfig || config?.cascadeConfig?.plannerConfig;
+    const executionModel = String(planner?.planExecuteConfig?.executionModel || '').trim();
+    const dual = executionModel !== '' && executionModel !== '0';
+    const planning = lookupBudget(modelBudgets, [
+      planner?.planModel, planner?.requestedModel?.model, planner?.model,
+      config?.modelName, config?.model, config?.modelId, config?.modelPlaceholder,
+      config?.cascadeConfig?.model, config?.cascadeConfig?.modelName
+    ]);
+    const execution = dual ? lookupBudget(modelBudgets, [executionModel]) : null;
+    const direct = readDirectBudget(config);
+    return { direct, planning, execution, dual };
+  }
+
+  function readModelBudget({ direct, planning, execution }) {
+    let smallest = null;
+    for (const budget of [direct, planning, execution]) {
+      const input = safeInput(budget);
+      if (input >= MIN_SANE_BUDGET && (!smallest || input < safeInput(smallest))) smallest = budget;
+    }
+    return smallest || direct;
   }
 
   /**
@@ -188,7 +202,7 @@
   function clampLimitToModelBudget(limit, payloadOrConfig, modelBudgets) {
     const want = Number(limit);
     if (!Number.isFinite(want) || want <= 0) return 0;
-    const budget = readModelBudget(payloadOrConfig, modelBudgets);
+    const budget = readModelBudget(readOrchestratorBudgets(payloadOrConfig, modelBudgets));
     if (!isFinitePositive(budget.maxTokens)) return Math.round(want);
     const reserved = isFinitePositive(budget.maxOutputTokens) ? budget.maxOutputTokens : 0;
     const allowed = Math.round(budget.maxTokens) - Math.round(reserved);
@@ -403,7 +417,12 @@
     // 「自动」档统一语义：当当前模型在 Magpie 目录中声明了大于 256k 的窗口时，
     // 自动按模型窗口申请并经预算夹取（maxTokens - maxOutputTokens），防止遥测显示 1M 而宿主仍在 256k 早压缩。
     if (desired <= 0 && bootModelBudgets) {
-      const autoBudget = readModelBudget(config, bootModelBudgets);
+      const budgets = readOrchestratorBudgets(config, bootModelBudgets);
+      const autoBudget = readModelBudget(budgets);
+      // 双模型共用阈值，任一方目录未知时保留宿主默认值。
+      if (budgets.dual && Math.min(safeInput(budgets.planning), safeInput(budgets.execution), safeInput(autoBudget)) <= 256000) {
+        return config;
+      }
       if (isFinitePositive(autoBudget.maxTokens) && autoBudget.maxTokens > 256000) {
         desired = autoBudget.maxTokens;
       }

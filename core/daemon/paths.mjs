@@ -52,7 +52,7 @@ if (fs.existsSync(path.join(__dirname, '..', 'flow', 'magpie-client.mjs'))) {
   } catch {}
 }
 
-function loadMagpieModelBudgetsForBoot(userDir, magpieCfg) {
+export function loadMagpieModelBudgetsForBoot(userDir, magpieCfg) {
   const out = {};
   try {
     const cachePath = path.join(userDir, 'magpie-catalog-cache.json');
@@ -82,6 +82,7 @@ function loadMagpieModelBudgetsForBoot(userDir, magpieCfg) {
             out[vid] = entry;
             if (Number.isInteger(Number(slotNum))) {
               out[`MODEL_PLACEHOLDER_M${slotNum}`] = entry;
+              out[1000 + Number(slotNum)] = entry;
             }
           }
         }
@@ -278,7 +279,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.6.2';
+  return '1.6.3';
 }
 
 export const BASE_VERSION = readBaseVersion();

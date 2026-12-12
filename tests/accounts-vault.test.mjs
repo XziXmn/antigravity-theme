@@ -1967,6 +1967,19 @@ test('mergeMissingQuotaGroups only backfills absent pools and keeps existing win
   assert.ok(statusParsed.groups[0].weekly.resetInSec > 6 * 3600);
 });
 
+test('requests table includes MM/DD HH:MM for today and earlier dates', (t) => {
+  const src = fs.readFileSync(new URL('../core/runtime/79-accounts-dashboard.js', import.meta.url), 'utf8');
+  const start = src.indexOf('const fmtTime =', src.indexOf('function renderRequestsTabBody('));
+  const end = src.indexOf('const fmtFullTime =', start);
+  assert.ok(start >= 0 && end > start);
+  const today = new Date(2026, 11, 12, 17, 29, 35);
+  t.mock.timers.enable({ apis: ['Date'], now: today.getTime() });
+  const fmtTime = vm.runInNewContext(`${src.slice(start, end)}\nfmtTime`, { Date, now: today });
+  assert.equal(fmtTime(today.getTime()), '12/12 17:29');
+  assert.equal(fmtTime(new Date(2026, 2, 4, 8, 5).getTime()), '03/04 08:05');
+  assert.equal(fmtTime(null), '—');
+});
+
 test('requests table truncates long model names with ellipsis and keeps full name in title', () => {
   const jsSrc = fs.readFileSync(path.join(process.cwd(), 'core/runtime/79-accounts-dashboard.js'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(process.cwd(), 'core/styles/49-accounts-dashboard.css'), 'utf8');

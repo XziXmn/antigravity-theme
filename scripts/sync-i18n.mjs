@@ -37,6 +37,8 @@ export const KEEP_UNTRANSLATED_KEYS = new Set([
   'Extra High',
   'XHigh',
   'Max',
+  'Ultra',
+  'Persistent',
   'Orchestrator',
   'Orchestrator (Carbon)',
   'Orchestrator (Argon)',
@@ -106,6 +108,7 @@ export const UPSTREAM_SPECS = Object.freeze({
 // Clean Antigravity 2.35.1+ supplements missing from upstream packs
 // Connector and dialog copy from theme upstream 86ea1d4, followed by Antigravity 2.38 UI copy.
 const HOST_UI_SUPPLEMENTS = [
+  ["Default (Gemini Pro)", "默认 (Gemini Pro)", "預設 (Gemini Pro)"],
   ["Sign In", "登录", "登入"],
   ["No connectors available in this project", "此项目中没有可用的连接器", "此專案沒有可用的連接器"],
   ["Loading connectors…", "正在加载连接器…", "正在載入連接器…"],
