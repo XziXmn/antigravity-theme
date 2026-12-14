@@ -28,6 +28,7 @@ import {
   normalizeFlowConfig
 } from './contract.mjs';
 import {
+  DELIVERABLE_RATIO_EXEMPT,
   ESCALATION_LADDER,
   analyzeDeliverable,
   analyzeRefusal,
@@ -76,6 +77,7 @@ import {
   resolveMagpieRouteForRequest
 } from './magpie-client.mjs';
 import {
+  SSE_KEEPALIVE_MS,
   callMagpieCountTokens,
   invokeMagpieWithQueue,
   mergeSchemaStats
@@ -86,6 +88,48 @@ import {
   resolveNativeExecutionModel
 } from './plan-execute.mjs';
 
+
+export const MAGPIE_PREFIX_GATE_MIN_CHARS = 320;
+export const MAGPIE_PREFIX_GATE_MAX_CHARS = 800;
+export const MAGPIE_PREFIX_GATE_MAX_BUFFER_BYTES = 256 * 1024;
+
+export function evaluateMagpiePrefixGate(state, {
+  scene = 'engineering', minChars = MAGPIE_PREFIX_GATE_MIN_CHARS,
+  maxChars = MAGPIE_PREFIX_GATE_MAX_CHARS, maxBufferBytes = MAGPIE_PREFIX_GATE_MAX_BUFFER_BYTES
+} = {}) {
+  if (!state || typeof state !== 'object' || state.blockReason) return 'buffer';
+  const finish = String(state.finishReason || '').trim().toUpperCase();
+  if (!state.hasFunctionCall && finish && finish !== 'FINISH_REASON_UNSPECIFIED') return 'buffer';
+  const text = String(state.text || '').trim();
+  const releaseEarly = state.hasFunctionCall || state.bufferedBytes >= maxBufferBytes;
+  if (!releaseEarly && text.length < minChars) return 'buffer';
+  if (!text) return releaseEarly ? 'stream' : 'buffer';
+  if (isPolicyBlockText(text)) return 'buffer';
+  const score = scoreResponse({ text }, { scene });
+  if (score.isRefusal || score.hardRefusal) return 'buffer';
+  return releaseEarly || text.length >= maxChars || score.deliverable?.hasDeliverable ||
+    score.deliverableRatio >= DELIVERABLE_RATIO_EXEMPT ? 'stream' : 'buffer';
+}
+
+function stripContinuationOverlap(stitched, next) {
+  const tail = stitched.slice(-120);
+  if (next.startsWith(tail)) return next.slice(tail.length);
+  for (let len = Math.min(tail.length, next.length); len >= 8; len--) {
+    if (tail.endsWith(next.slice(0, len))) return next.slice(len);
+  }
+  return next;
+}
+
+function buildDeferredContentOnlyFrames(parsedList) {
+  const frames = [];
+  for (const { usageMetadata, candidates = [], ...rest } of parsedList) {
+    const content = candidates.filter(c => c?.content?.parts?.some(p =>
+      (typeof p?.text === 'string' && p.text.length) || p?.functionCall || p?.function_call || p?.inlineData || p?.fileData
+    )).map(({ finishReason, finishMessage, ...candidate }) => candidate);
+    if (content.length) frames.push(`data: ${JSON.stringify({ response: { ...rest, candidates: content } })}\n\n`);
+  }
+  return frames;
+}
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 
@@ -236,6 +280,37 @@ function isTransientConnError(err) {
     code === 'ERR_SOCKET_CLOSED' ||
     message.includes('socket hang up')
   );
+}
+
+/** Largest 404 body we are willing to hold back to judge whether it is the transient ESF one. */
+const MAX_NOT_FOUND_PEEK_BYTES = 8192;
+
+function decodeResponseBuffer(buf, contentEncoding = '') {
+  const enc = String(contentEncoding || '').trim().toLowerCase();
+  try {
+    if (enc.includes('gzip')) return zlib.gunzipSync(buf);
+    if (enc.includes('deflate')) return zlib.inflateSync(buf);
+    if (enc.includes('br') && typeof zlib.brotliDecompressSync === 'function') return zlib.brotliDecompressSync(buf);
+  } catch {
+    // Not actually compressed; fall through with the raw bytes.
+  }
+  return buf;
+}
+
+function decodeSmallResponseBody(buf, contentEncoding = '') {
+  return decodeResponseBuffer(buf, contentEncoding).toString('utf8');
+}
+
+/**
+ * Google's ESF occasionally answers a perfectly valid native request with a one-shot
+ * `404 Requested entity was not found / NOT_FOUND` and serves the same request normally on the
+ * next attempt. Only that exact shape is transient; any other 404 is a real client error.
+ */
+export function isTransientNotFoundBody(status, bodyText) {
+  if (Number(status) !== 404) return false;
+  const text = String(bodyText || '');
+  if (!text) return false;
+  return /Requested entity was not found/i.test(text) || /"status"\s*:\s*"NOT_FOUND"/i.test(text);
 }
 
 function isInternalUtilityRequest(payload) {
@@ -400,6 +475,7 @@ export function createFlowProxyServer({
   onMainTurn = null,
   hookStatePath = '',
   getContextLimitSnapshot = () => null,
+  retryNotFoundDelayMs = 250,
   log = () => {}
 } = {}) {
   if (!sessionStore) {
@@ -705,18 +781,41 @@ export function createFlowProxyServer({
     });
   }
 
-  async function sendUpstream({ upstream, reqPath, headers, payloadObj, useHttp2 = true, timeoutMs = 120000 }) {
+  async function sendUpstream({
+    upstream,
+    reqPath,
+    headers,
+    payloadObj,
+    useHttp2 = true,
+    timeoutMs = 120000,
+    retryTransientNotFound = true
+  }) {
     const u = new URL(upstream);
     const bodyBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
     const canH2 = useHttp2 && u.protocol === 'https:' && h2ConsecutiveFails < 3;
-    if (canH2) {
+    const attempt = async () => {
+      if (canH2) {
+        try {
+          return await relayHttp2({ origin: u.origin, reqPath, headers, bodyBuf, timeoutMs });
+        } catch (err) {
+          log(`[Flow] h2 fallback to h1: ${err.message}`);
+        }
+      }
+      return await relayHttp1({ upstreamUrl: u, method: 'POST', reqPath, headers, bodyBuf, timeoutMs });
+    };
+    const firstRes = await attempt();
+    if (retryTransientNotFound && isTransientNotFoundBody(firstRes?.status, firstRes?.body)) {
+      log(`[Flow] Upstream transient 404 NOT_FOUND on ${reqPath.slice(0, 64)}, retrying once`);
+      const delayMs = Math.max(0, Number(retryNotFoundDelayMs) || 0);
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       try {
-        return await relayHttp2({ origin: u.origin, reqPath, headers, bodyBuf, timeoutMs });
+        return await relayHttp1({ upstreamUrl: u, method: 'POST', reqPath, headers, bodyBuf, timeoutMs });
       } catch (err) {
-        log(`[Flow] h2 fallback to h1: ${err.message}`);
+        log(`[Flow] Transient 404 retry failed: ${err?.message || err}`);
+        return firstRes;
       }
     }
-    return await relayHttp1({ upstreamUrl: u, method: 'POST', reqPath, headers, bodyBuf, timeoutMs });
+    return firstRes;
   }
 
   /**
@@ -808,7 +907,7 @@ export function createFlowProxyServer({
     bodyBuf,
     upstream,
     reqPath,
-    { stripContentEncoding = false } = {}
+    { stripContentEncoding = false, retryTransientNotFound = false } = {}
   ) {
     const u = new URL(upstream);
     const mod = u.protocol === 'http:' ? http : https;
@@ -821,10 +920,17 @@ export function createFlowProxyServer({
       if (res.headersSent) fwdHeaders['accept-encoding'] = 'identity';
       let clientClosed = false;
       let idleTimer = null;
+      let retryTimer = null;
       const clearIdle = () => {
         if (idleTimer) {
           clearTimeout(idleTimer);
           idleTimer = null;
+        }
+      };
+      const clearRetry = () => {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
         }
       };
 
@@ -856,6 +962,87 @@ export function createFlowProxyServer({
           refreshIdle();
           pres.on('data', refreshIdle);
           pres.on('end', clearIdle);
+
+          // A one-shot ESF 404 is only visible after its (small) body arrives. Hold back at most
+          // 8 KiB, then either retry once or replay the exact response to the client.
+          const captureNotFound =
+            attemptNo === 0 && code === 404 && retryTransientNotFound && !res.headersSent && !res.destroyed;
+          if (captureNotFound) {
+            const chunks = [];
+            let bufferedBytes = 0;
+            let committed = false;
+            const commitNow = () => {
+              if (committed) return;
+              committed = true;
+              if (res.destroyed || res.writableEnded) return;
+              if (!res.headersSent) res.writeHead(code, pres.headers);
+              const head = Buffer.concat(chunks);
+              chunks.length = 0;
+              if (head.length) res.write(head);
+            };
+            pres.on('data', (c) => {
+              const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
+              if (committed) {
+                if (!res.writableEnded && !res.destroyed) res.write(b);
+                return;
+              }
+              bufferedBytes += b.length;
+              if (bufferedBytes <= MAX_NOT_FOUND_PEEK_BYTES) {
+                chunks.push(b);
+                return;
+              }
+              commitNow();
+              if (!res.writableEnded && !res.destroyed) res.write(b);
+            });
+            pres.on('error', (err) => {
+              clearIdle();
+              log(`[Flow] Upstream 404 stream error: ${err.message}`);
+              if (committed) {
+                if (!res.writableEnded && !res.destroyed) {
+                  try {
+                    res.end();
+                  } catch {}
+                }
+                return;
+              }
+              if (!res.headersSent && !res.destroyed) {
+                res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+              }
+              if (!res.writableEnded && !res.destroyed) {
+                res.end(JSON.stringify({ error: { code: 502, message: err.message } }));
+              }
+            });
+            pres.on('end', () => {
+              clearIdle();
+              if (committed) {
+                if (!res.writableEnded && !res.destroyed) {
+                  try {
+                    res.end();
+                  } catch {}
+                }
+                return;
+              }
+              const raw = Buffer.concat(chunks);
+              const decoded = decodeSmallResponseBody(raw, pres.headers?.['content-encoding']);
+              if (!clientClosed && !res.destroyed && !res.writableEnded && isTransientNotFoundBody(code, decoded)) {
+                log(`[Flow] Passthrough transient 404 NOT_FOUND on ${reqPath.slice(0, 64)}, retrying once`);
+                committed = true;
+                res.off('close', onResClose);
+                retryTimer = setTimeout(() => {
+                  retryTimer = null;
+                  if (clientClosed || res.destroyed || res.writableEnded) return;
+                  attemptForward(1);
+                }, Math.max(0, Number(retryNotFoundDelayMs) || 0));
+                if (typeof retryTimer.unref === 'function') retryTimer.unref();
+                return;
+              }
+              committed = true;
+              if (!res.headersSent) res.writeHead(code, pres.headers);
+              if (!res.writableEnded && !res.destroyed) res.end(raw);
+            });
+            return;
+          }
+
           pres.on('error', (err) => {
             clearIdle();
             log(`[Flow] Upstream stream error: ${err.message}`);
@@ -878,6 +1065,7 @@ export function createFlowProxyServer({
 
       const onResClose = () => {
         clearIdle();
+        clearRetry();
         if (!res.writableEnded) {
           clientClosed = true;
           try {
@@ -1453,7 +1641,7 @@ export function createFlowProxyServer({
       res.once('finish', () => {
         if (res.statusCode < 400) markCompactionDone();
       });
-      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath, { retryTransientNotFound: true });
       return;
     }
 
@@ -1566,7 +1754,7 @@ export function createFlowProxyServer({
         model: rawIncomingModel,
         bypass: 'internal-utility'
       });
-      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+      pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath, { retryTransientNotFound: true });
       return;
     }
 
@@ -1922,7 +2110,7 @@ export function createFlowProxyServer({
     /**
      * Magpie 外部模型统一恢复闭环：
      * - `mode === 'default'` / 子代理 / Plan 轮或未命中 modelPattern 时走零延迟直出；
-     * - 否则走 bufferOnly → v4 scoreResponse 判定 → 工具调用直接放行 / 截断自动续写 /
+     * - 否则先判定前缀，正常长流实时转发并暂存结束帧，短响应走 v4 scoreResponse 判定 → 工具调用直接放行 / 截断自动续写 /
      *   拒答与软拒按 maxRetriesPerStep 升档柔化重试 / 削拒答尾，并同步更新 sessionStore 记账。
      */
     const invokeMagpieCandidateWithRecovery = async ({
@@ -1952,6 +2140,7 @@ export function createFlowProxyServer({
         });
       }
 
+      const mpScene = mode === 'writing' ? 'writing' : mode === 'redteam' ? 'redteam' : mode === 'full' ? 'full' : 'engineering';
       const first = await invokeMagpieWithQueue({
         candidates: [candidate],
         baseUrl: mpBaseUrl,
@@ -1960,6 +2149,8 @@ export function createFlowProxyServer({
         res,
         isStream: isStreamReq,
         bufferOnly: true,
+        prefixGate: isStreamReq ? state => evaluateMagpiePrefixGate(state, { scene: mpScene }) : null,
+        deferStreamEnd: Boolean(isStreamReq && flowCfg.maxContinuations > 0),
         signal,
         fetchImpl: magpieFetchImpl,
         cooldownMap: null,
@@ -1967,11 +2158,89 @@ export function createFlowProxyServer({
       });
       if (!first.ok) return first;
 
-      const mpScene = mode === 'writing' ? 'writing' : mode === 'redteam' ? 'redteam' : mode === 'full' ? 'full' : 'engineering';
+      const observe = (verdict, detail) => {
+        if (origTraj) sessionStore.observeOutcome(origTraj, { verdict, model: targetModelId, ms: Date.now() - t0, detail });
+      };
+      const requestContinuation = async stitched => {
+        const payload = structuredClone(mpPrep.payload);
+        const request = payload.request || payload;
+        if (!Array.isArray(request.contents)) request.contents = [];
+        request.contents.push({ role: 'model', parts: [{ text: stitched }] });
+        request.contents.push({ role: 'user', parts: [{ text: flowCfg.continuationText }] });
+        return invokeMagpieWithQueue({
+          candidates: [candidate], baseUrl: mpBaseUrl, apiKey: mpApiKey, payload,
+          res: null, isStream: isStreamReq, bufferOnly: true, signal,
+          fetchImpl: magpieFetchImpl, cooldownMap: null, onSchemaStats: collectSchemaStats
+        });
+      };
+
+      // 已发送的前缀不能重放。只在续写有新内容时替换结束标记。
+      if (first.streamedThrough) {
+        const detail = first.hasFunctionCall ? 'tool' : 'stream-prefix-pass';
+        if (!first.streamOpen) {
+          observe('pass', detail);
+          return { ...first, verdict: 'ok' };
+        }
+        const writable = () => !signal?.aborted && !res.destroyed && !res.writableEnded;
+        const writeFrames = frames => {
+          for (const frame of frames) if (writable()) res.write(frame);
+        };
+        const writeDelta = (text, finishReason) => {
+          const response = {
+            candidates: [{ index: 0, content: { role: 'model', parts: [{ text }] }, finishReason }],
+            modelVersion: targetModelId || modelName
+          };
+          if (writable()) res.write(`data: ${JSON.stringify({ response })}\n\n`);
+        };
+        let contKeepalive;
+        try {
+          let stitched = first.text;
+          let finalFinish = first.finishReason || 'STOP';
+          const cls = classifyFinishReason(first.finishReason, first.blockReason);
+          const shouldContinue = !first.hasFunctionCall && !first.textOverflow && stitched.trim() &&
+            !first.blockReason && cls !== Outcome.FILTER_TRIGGERED && flowCfg.maxContinuations > 0 &&
+            (cls === Outcome.TRUNCATED || looksAbnormalStop(stitched, first.finishReason));
+          if (!shouldContinue) {
+            writeFrames(first.deferredTailFrames);
+            observe('pass', detail);
+            return { ...first, streamOpen: false, verdict: 'ok' };
+          }
+          contKeepalive = setInterval(() => {
+            if (writable() && !res.writableNeedDrain) res.write(': ag-keepalive\n\n');
+          }, SSE_KEEPALIVE_MS).unref();
+          let continued = false;
+          let totalAttempts = first.attempts?.length || 1;
+          for (let attempt = 1; writable() && attempt <= flowCfg.maxContinuations; attempt++) {
+            emit('recovery-stage', { cascadeId: origTraj, mode, stage: 'continue', attempt, maxAttempts: flowCfg.maxContinuations });
+            const result = await requestContinuation(stitched);
+            totalAttempts += result.attempts?.length || 1;
+            if (!result.ok || !writable()) break;
+            const next = extractMagpieCandidate(result);
+            if (!next.text.trim() || next.hasFunctionCall || next.blockReason) break;
+            const addition = stripContinuationOverlap(stitched, next.text);
+            finalFinish = next.finish || 'STOP';
+            if (addition) {
+              if (!continued) writeFrames(buildDeferredContentOnlyFrames(first.deferredTailParsed));
+              writeDelta(addition);
+              stitched += addition;
+              continued = true;
+            }
+            if (classifyFinishReason(finalFinish, next.blockReason) !== Outcome.TRUNCATED && !looksAbnormalStop(stitched, finalFinish)) break;
+          }
+          if (continued) writeDelta('', finalFinish);
+          else writeFrames(first.deferredTailFrames);
+          observe(continued ? 'continued' : 'pass', continued ? 'stream-prefix-continued' : detail);
+          return { ...first, streamOpen: false, verdict: continued ? 'continued' : 'ok', attempts: new Array(totalAttempts).fill(null) };
+        } finally {
+          clearInterval(contKeepalive);
+          if (!res.destroyed && !res.writableEnded) res.end();
+        }
+      }
+
       const firstCand = extractMagpieCandidate(first);
       if (firstCand.hasFunctionCall) {
         flushMagpieBuffered(first, null, firstCand.finish, targetModelId);
-        if (origTraj) sessionStore.observeOutcome(origTraj, Outcome.OK);
+        observe('pass', 'tool');
         return { ...first, committed: true, verdict: 'ok' };
       }
 
@@ -2011,35 +2280,12 @@ export function createFlowProxyServer({
         let contFinish = bestCand.finish || 'STOP';
         for (let cStep = 1; cStep <= flowCfg.maxContinuations; cStep += 1) {
           if (signal?.aborted) break;
-          const contPayload = structuredClone(mpPrep.payload);
-          const contReq = contPayload.request || contPayload;
-          if (!Array.isArray(contReq.contents)) contReq.contents = [];
-          contReq.contents.push({ role: 'model', parts: [{ text: stitched }] });
-          contReq.contents.push({ role: 'user', parts: [{ text: flowCfg.continuationText }] });
-          const cRes = await invokeMagpieWithQueue({
-            candidates: [candidate],
-            baseUrl: mpBaseUrl,
-            apiKey: mpApiKey,
-            payload: contPayload,
-            res,
-            isStream: isStreamReq,
-            bufferOnly: true,
-            signal,
-            fetchImpl: magpieFetchImpl,
-            cooldownMap: null,
-            onSchemaStats: collectSchemaStats
-          });
+          const cRes = await requestContinuation(stitched);
           totalAttempts += cRes.attempts?.length || 1;
           if (!cRes.ok) break;
           const cCand = extractMagpieCandidate(cRes);
           if (!cCand.text.trim()) break;
-          // 去重叠拼接
-          const tailWindow = stitched.slice(-Math.min(120, stitched.length));
-          let addition = cCand.text;
-          if (tailWindow && addition.startsWith(tailWindow)) {
-            addition = addition.slice(tailWindow.length);
-          }
-          stitched += addition;
+          stitched += stripContinuationOverlap(stitched, cCand.text);
           contFinish = cCand.finish || 'STOP';
           bestRes = cRes;
           bestCand = { ...cCand, text: stitched, finish: contFinish };
@@ -2108,7 +2354,7 @@ export function createFlowProxyServer({
             baseUrl: mpBaseUrl,
             apiKey: mpApiKey,
             payload: retryPayload,
-            res,
+            res: null,
             isStream: isStreamReq,
             bufferOnly: true,
             signal,
@@ -2162,7 +2408,7 @@ export function createFlowProxyServer({
             : bestEval.outcome === Outcome.OK
               ? 'pass'
               : bestEval.outcome;
-        sessionStore.observeOutcome(origTraj, obs);
+        observe(obs, finalVerdict);
       }
       return {
         ...bestRes,
@@ -2665,6 +2911,7 @@ export function createFlowProxyServer({
         const nextBuf = Buffer.from(JSON.stringify(seatOnlyPayload), 'utf8');
         pipePassThrough(req, res, nextBuf, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
+          retryTransientNotFound: !isMagpieModelId(modelName)
         });
         return;
       }
@@ -2689,9 +2936,12 @@ export function createFlowProxyServer({
         const nextBuf = Buffer.from(JSON.stringify(workingPayload), 'utf8');
         pipePassThrough(req, res, nextBuf, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
+          retryTransientNotFound: !isMagpieModelId(modelName)
         });
       } else {
-        pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath);
+        pipePassThrough(req, res, bodyBuf, flowCfg.upstream, reqPath, {
+          retryTransientNotFound: !isMagpieModelId(modelName)
+        });
       }
       return;
     }
@@ -3851,6 +4101,7 @@ export function createFlowProxyController({
   onMainTurn = null,
   hookStatePath = '',
   getContextLimitSnapshot = () => null,
+  retryNotFoundDelayMs = 250,
   log = () => {}
 } = {}) {
   let activeServer = null;

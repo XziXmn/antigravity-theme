@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
-import { createFlowProxyController, createFlowProxyServer, detectSubagentRequest } from '../core/flow/proxy.mjs';
+import { createFlowProxyController, createFlowProxyServer, detectSubagentRequest, isTransientNotFoundBody } from '../core/flow/proxy.mjs';
 import { buildMagpieCatalogIndex, createMagpieBridge } from '../core/flow/magpie-client.mjs';
 import { createLanguageServerClient } from '../core/daemon/ls-client.mjs';
 import { createFlowSessionStore } from '../core/flow/sessions.mjs';
@@ -1119,5 +1119,183 @@ test('refusalRewrite disabled keeps the original refusal passthrough for diagnos
   } finally {
     await closeServer(proxyApi.server);
     await closeServer(mockUpstream);
+  }
+});
+
+test('transient 404 detector only accepts the specific ESF NOT_FOUND shape', () => {
+  assert.equal(
+    isTransientNotFoundBody(404, JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND' } })),
+    true
+  );
+  assert.equal(isTransientNotFoundBody(404, '{"error":{"code":404,"message":"Not Found"}}'), false);
+  assert.equal(isTransientNotFoundBody(403, '{"error":{"message":"Requested entity was not found."}}'), false);
+  assert.equal(isTransientNotFoundBody(404, ''), false);
+  assert.equal(isTransientNotFoundBody(500, '"status":"NOT_FOUND"'), false);
+  assert.equal(isTransientNotFoundBody(404, '{"error":{"status":"NOT_FOUND"}}'), true);
+});
+
+function createMockNotFoundUpstream({ transientAttempts = 1, totalRequests = { count: 0 }, gzip = true } = {}) {
+  const rawBody = Buffer.from(
+    JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND' } }),
+    'utf8'
+  );
+  const gzBody = zlib.gzipSync(rawBody);
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      totalRequests.count += 1;
+      if (totalRequests.count <= transientAttempts) {
+        const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+        if (gzip) headers['Content-Encoding'] = 'gzip';
+        res.writeHead(404, headers);
+        res.end(gzip ? gzBody : rawBody);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(buildGeminiSse('404 重试后正文。', { finishReason: 'STOP' }));
+    });
+  });
+  return server;
+}
+
+test('flow proxy silently retries one transient upstream 404 (gzip) and serves the next attempt', async () => {
+  const counter = { count: 0 };
+  const up = createMockNotFoundUpstream({ transientAttempts: 1, totalRequests: counter });
+  const upPort = await listenServer(up);
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const { server: proxyServer } = createFlowProxyServer({
+    getConfig: () => ({ upstream: `http://127.0.0.1:${upPort}`, defaultMode: 'default', modelPattern: 'gemini' }),
+    sessionStore: store,
+    retryNotFoundDelayMs: 10
+  });
+  const proxyPort = await listenServer(proxyServer);
+  try {
+    const res = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
+      model: 'gemini-4-neon-high',
+      request: {
+        labels: { trajectory_id: '33333333-3333-4333-8333-333333333333', last_step_index: '0' },
+        contents: [{ role: 'user', parts: [{ text: '请开始' }] }]
+      }
+    });
+    assert.equal(res.status, 200);
+    assert.match(extractSseText(res.body).text, /404 重试后正文/);
+    assert.equal(counter.count, 2, 'one transient 404 must be retried exactly once');
+  } finally {
+    await closeServer(proxyServer);
+    await closeServer(up);
+  }
+});
+
+test('flow proxy passes non-transient 404 through untouched and never retries it', async () => {
+  const counter = { count: 0 };
+  const up = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      counter.count += 1;
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: { code: 404, message: 'Model not found' } }));
+    });
+  });
+  const upPort = await listenServer(up);
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const { server: proxyServer } = createFlowProxyServer({
+    getConfig: () => ({ upstream: `http://127.0.0.1:${upPort}`, defaultMode: 'default', modelPattern: 'gemini' }),
+    sessionStore: store,
+    retryNotFoundDelayMs: 10
+  });
+  const proxyPort = await listenServer(proxyServer);
+  try {
+    const res = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
+      model: 'gemini-4-neon-high',
+      request: {
+        labels: { trajectory_id: '44444444-4444-4444-8444-444444444444', last_step_index: '0' },
+        contents: [{ role: 'user', parts: [{ text: '请开始' }] }]
+      }
+    });
+    assert.equal(res.status, 404);
+    assert.match(res.body, /Model not found/);
+    assert.equal(counter.count, 1, 'genuine 404 must not be retried');
+  } finally {
+    await closeServer(proxyServer);
+    await closeServer(up);
+  }
+});
+
+test('flow proxy retries a transient upstream 404 only once and then gives up', async () => {
+  const counter = { count: 0 };
+  const up = createMockNotFoundUpstream({ transientAttempts: 2, totalRequests: counter, gzip: false });
+  const upPort = await listenServer(up);
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const { server: proxyServer } = createFlowProxyServer({
+    getConfig: () => ({ upstream: `http://127.0.0.1:${upPort}`, defaultMode: 'default', modelPattern: 'gemini' }),
+    sessionStore: store,
+    retryNotFoundDelayMs: 10
+  });
+  const proxyPort = await listenServer(proxyServer);
+  try {
+    const res = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
+      model: 'gemini-4-neon-high',
+      request: {
+        labels: { trajectory_id: '55555555-5555-4555-8555-555555555555', last_step_index: '0' },
+        contents: [{ role: 'user', parts: [{ text: '请开始' }] }]
+      }
+    });
+    assert.equal(res.status, 404);
+    assert.match(res.body, /Requested entity was not found/);
+    assert.equal(counter.count, 2, 'at most one retry');
+  } finally {
+    await closeServer(proxyServer);
+    await closeServer(up);
+  }
+});
+
+test('managed recovery retries one transient 404 from its native upstream call', async () => {
+  let count = 0;
+  const up = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      count += 1;
+      if (count === 1) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(buildGeminiSse('受管重试正文。', { finishReason: 'STOP' }));
+    });
+  });
+  const upPort = await listenServer(up);
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const traj = '66666666-6666-4666-8666-666666666666';
+  store.setSessionMode({ cascadeId: traj, mode: 'engineering' });
+  const { server: proxyServer } = createFlowProxyServer({
+    getConfig: () => ({
+      upstream: `http://127.0.0.1:${upPort}`,
+      defaultMode: 'default',
+      modelPattern: 'gemini',
+      maxContinuations: 0,
+      refusalRewrite: false,
+      softenEnabled: false,
+      remapEnabled: false
+    }),
+    sessionStore: store,
+    retryNotFoundDelayMs: 10
+  });
+  const proxyPort = await listenServer(proxyServer);
+  try {
+    const res = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
+      model: 'gemini-4-neon-high',
+      request: {
+        labels: { trajectory_id: traj, last_step_index: '1' },
+        contents: [{ role: 'user', parts: [{ text: '给出解析脚本' }] }]
+      }
+    });
+    assert.equal(res.status, 200);
+    assert.match(extractSseText(res.body).text, /受管重试正文/);
+    assert.equal(count, 2);
+  } finally {
+    await closeServer(proxyServer);
+    await closeServer(up);
   }
 });

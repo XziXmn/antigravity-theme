@@ -15,7 +15,8 @@ const USER_AGENT_HEADER = 'antigravity-theme/1.4.5';
 const MIN_COOLDOWN_MS = 15_000;
 const MAX_COOLDOWN_MS = 1_800_000;
 const TRANSPORT_IDLE_MS = 600_000;
-const SSE_KEEPALIVE_MS = 15_000;
+export const SSE_KEEPALIVE_MS = 15_000;
+const MAX_ACCUMULATED_TEXT_CHARS = 2 * 1024 * 1024;
 
 const FAILOVER_BODY_RE =
   /quota|rate[_ -]?limit|resource[_ -]?exhausted|insufficient[_ -]?quota|credit|balance|billing|usage[_ -]?limit|limit[_ -]?exceeded|capacity|overloaded|no available|all accounts|cooldown|temporarily unavailable/i;
@@ -369,6 +370,9 @@ export async function invokeMagpieModel({
   res,
   isStream = true,
   bufferOnly = false,
+  prefixGate = null,
+  bufferKeepaliveDelayMs = SSE_KEEPALIVE_MS,
+  deferStreamEnd = false,
   signal,
   fetchImpl = globalThis.fetch,
   onUsage = null,
@@ -486,31 +490,67 @@ export async function invokeMagpieModel({
     return { ok: true, status: 200, committed: true };
   }
 
-  // Streaming SSE path: defer res.writeHead(200) until first valid non-error chunk arrives
-  let committed = false;
+  // A valid upstream event may still be buffered. A heartbeat locks the HTTP status only.
+  let sawValidChunk = false;
+  let streamingThrough = !bufferOnly;
+  let clientCommitted = false;
   let usageReported = false;
   let dataLines = [];
   let keepalive = null;
+  let bufferKeepaliveTimer = null;
   let streamFailure = null;
-  const bufferedChunks = bufferOnly ? [] : null;
+  const bufferedChunks = [];
   let bufferedHasFunctionCall = false;
   let bufferedPromptTokens = 0;
-
-  const ensureSseHead = () => {
-    if (committed) return;
-    committed = true;
-    if (bufferOnly) return;
-    if (res && !res.headersSent && !res.destroyed && !res.writableEnded) {
+  let bufferedText = '';
+  let bufferedThought = '';
+  let textOverflow = false;
+  let bufferedFinishReason = '';
+  let bufferedBlockReason = '';
+  let bufferedBytes = 0;
+  const deferredTailFrames = [];
+  const deferredTailParsed = [];
+  const startedAt = Date.now();
+  const writable = () => res && !res.destroyed && !res.writableEnded;
+  const committed = () => clientCommitted || Boolean(res?.headersSent);
+  const heartbeat = () => {
+    if (!signal?.aborted && writable() && !res.writableNeedDrain) res.write(': ag-keepalive\n\n');
+  };
+  const startSseHeadAndKeepalive = () => {
+    if (!writable()) return;
+    if (!res.headersSent) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive'
       });
-      keepalive = setInterval(() => {
-        if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write(': ag-keepalive\n\n');
-      }, SSE_KEEPALIVE_MS);
-      keepalive.unref();
     }
+    if (!keepalive) keepalive = setInterval(heartbeat, SSE_KEEPALIVE_MS).unref();
+  };
+  const scheduleBufferKeepalive = () => {
+    if (keepalive || bufferKeepaliveTimer || !writable() || !(bufferKeepaliveDelayMs > 0)) return;
+    bufferKeepaliveTimer = setTimeout(() => {
+      bufferKeepaliveTimer = null;
+      if (signal?.aborted || streamingThrough || !writable()) return;
+      startSseHeadAndKeepalive();
+      heartbeat();
+    }, bufferKeepaliveDelayMs).unref();
+  };
+  const deferTail = (frame, parsed) => {
+    deferredTailFrames.push(frame);
+    deferredTailParsed.push(parsed);
+  };
+  const releaseBufferToStream = (terminal, parsed) => {
+    if (streamingThrough) return;
+    clearTimeout(bufferKeepaliveTimer);
+    streamingThrough = true;
+    clientCommitted = true;
+    startSseHeadAndKeepalive();
+    if (terminal && deferStreamEnd) deferTail(bufferedChunks.pop(), parsed);
+    for (const frame of bufferedChunks) if (writable()) res.write(frame);
+    bufferedChunks.length = 0;
+    bufferedThought = '';
+    if (!deferStreamEnd) bufferedText = '';
   };
 
   const handleEventPayload = async (rawData) => {
@@ -525,7 +565,7 @@ export async function invokeMagpieModel({
     }
     const inlineErr = extractInlineError(parsed);
     if (inlineErr) {
-      if (!committed || bufferOnly) {
+      if (!committed()) {
         return {
           done: true,
           preCommitError: {
@@ -545,7 +585,7 @@ export async function invokeMagpieModel({
       }
       return { done: true };
     }
-    ensureSseHead();
+    sawValidChunk = true;
     patchFunctionCallSignaturesInChunk(parsed);
     if (bufferOnly && !bufferedHasFunctionCall && chunkHasFunctionCall(parsed)) {
       bufferedHasFunctionCall = true;
@@ -559,10 +599,43 @@ export async function invokeMagpieModel({
       } catch {}
     }
     const frame = `data: ${JSON.stringify({ response: parsed })}\n\n`;
-    if (bufferOnly) {
+    const cand = parsed?.candidates?.[0];
+    const finish = String(cand?.finishReason || '').trim();
+    const terminal = finish && finish.toUpperCase() !== 'FINISH_REASON_UNSPECIFIED';
+    if (terminal) bufferedFinishReason = finish;
+    bufferedBlockReason ||= parsed?.promptFeedback?.blockReason || parsed?.promptFeedback?.blockReasonMessage || '';
+    if (bufferOnly && (deferStreamEnd || (!streamingThrough && typeof prefixGate === 'function'))) {
+      const parts = cand?.content?.parts;
+      for (const part of Array.isArray(parts) ? parts : []) {
+        if (typeof part?.text !== 'string') continue;
+        if (part.thought) {
+          if (!streamingThrough) bufferedThought += part.text.slice(0, 65536 - bufferedThought.length);
+        } else if (!textOverflow) {
+          const remaining = MAX_ACCUMULATED_TEXT_CHARS - bufferedText.length;
+          bufferedText += part.text.slice(0, remaining);
+          textOverflow = part.text.length > remaining;
+        }
+      }
+    }
+    if (streamingThrough) {
+      if (!clientCommitted) {
+        clientCommitted = true;
+        startSseHeadAndKeepalive();
+      }
+      if (bufferOnly && deferStreamEnd && (terminal || deferredTailFrames.length)) deferTail(frame, parsed);
+      else if (writable()) res.write(frame);
+    } else {
       bufferedChunks.push(frame);
-    } else if (res && !res.destroyed && !res.writableEnded) {
-      res.write(frame);
+      if (typeof prefixGate === 'function') {
+        bufferedBytes += Buffer.byteLength(frame);
+        const decision = prefixGate({
+          text: bufferedText, thought: bufferedThought, hasFunctionCall: bufferedHasFunctionCall,
+          finishReason: bufferedFinishReason, blockReason: bufferedBlockReason,
+          chunkCount: bufferedChunks.length, bufferedBytes, elapsedMs: Date.now() - startedAt
+        });
+        if (decision === 'stream') releaseBufferToStream(terminal, parsed);
+        else scheduleBufferKeepalive();
+      }
     }
     return { done: false };
   };
@@ -606,49 +679,41 @@ export async function invokeMagpieModel({
       }
     }
   } catch (err) {
-    if (!committed) {
-      return {
-        ok: false,
-        retryable: !signal?.aborted,
-        transientRetryable: !signal?.aborted,
-        status: 0,
-        reason: err?.message || 'stream read error',
-        committed: false
-      };
+    if (!committed() && !signal?.aborted) {
+      return { ok: false, retryable: true, transientRetryable: true, status: 0,
+        reason: err?.message || 'stream read error', committed: false };
     }
     streamFailure = { ok: false, committed: true, status: 502, reason: err?.message || 'stream interrupted' };
-    if (!signal?.aborted && res && !res.destroyed && !res.writableEnded) {
+    if (!signal?.aborted && writable()) {
       res.write(`data: ${JSON.stringify({ error: { code: 502, message: 'Magpie stream interrupted' } })}\n\n`);
     }
   } finally {
-    if (keepalive) clearInterval(keepalive);
+    clearTimeout(bufferKeepaliveTimer);
+    clearInterval(keepalive);
   }
 
-  if (signal?.aborted) return { ok: false, status: 0, reason: 'client cancelled', committed: bufferOnly ? false : committed };
-  if (!committed) {
-    return {
-      ok: false,
-      retryable: true,
-      status: 502,
-      reason: 'empty SSE stream from Magpie',
-      committed: false
-    };
+  const anyCommitted = committed();
+  if (signal?.aborted || streamFailure) {
+    if (anyCommitted && writable()) res.end();
+    return signal?.aborted ? { ok: false, status: 0, reason: 'client cancelled', committed: anyCommitted } : streamFailure;
   }
-  if (bufferOnly) {
-    return {
-      ok: true,
-      status: 200,
-      committed: false,
-      buffered: true,
-      sseText: bufferedChunks.join(''),
-      hasFunctionCall: bufferedHasFunctionCall,
-      promptTokens: bufferedPromptTokens
-    };
+  if (!sawValidChunk) {
+    const reason = 'empty SSE stream from Magpie';
+    if (anyCommitted && writable()) res.end(`data: ${JSON.stringify({ error: { code: 502, message: reason } })}\n\n`);
+    return { ok: false, retryable: !anyCommitted, status: 502, reason, committed: anyCommitted };
   }
-  if (res && !res.destroyed && !res.writableEnded) {
-    res.end();
+  const success = { ok: true, status: 200, hasFunctionCall: bufferedHasFunctionCall, promptTokens: bufferedPromptTokens };
+  if (!streamingThrough) {
+    return { ...success, committed: false, buffered: true, streamedThrough: false, streamOpen: false,
+      sseText: bufferedChunks.join('') };
   }
-  return streamFailure || { ok: true, status: 200, committed: true };
+  if (bufferOnly && deferStreamEnd) {
+    return { ...success, committed: true, streamedThrough: true, streamOpen: true,
+      text: bufferedText, textOverflow, finishReason: bufferedFinishReason, blockReason: bufferedBlockReason,
+      deferredTailFrames, deferredTailParsed };
+  }
+  if (writable()) res.end();
+  return { ...success, committed: true, streamedThrough: bufferOnly, streamOpen: false };
 }
 
 export async function invokeMagpieWithQueue({
@@ -659,6 +724,9 @@ export async function invokeMagpieWithQueue({
   res,
   isStream = true,
   bufferOnly = false,
+  prefixGate = null,
+  bufferKeepaliveDelayMs = SSE_KEEPALIVE_MS,
+  deferStreamEnd = false,
   signal,
   fetchImpl = globalThis.fetch,
   cooldownMap = null,
@@ -720,6 +788,9 @@ export async function invokeMagpieWithQueue({
         res,
         isStream,
         bufferOnly,
+        prefixGate,
+        bufferKeepaliveDelayMs,
+        deferStreamEnd,
         signal,
         fetchImpl,
         onUsage,
@@ -742,6 +813,14 @@ export async function invokeMagpieWithQueue({
           status: 200,
           committed: Boolean(result.committed),
           buffered: Boolean(result.buffered),
+          streamedThrough: Boolean(result.streamedThrough),
+          streamOpen: Boolean(result.streamOpen),
+          text: result.text || '',
+          textOverflow: Boolean(result.textOverflow),
+          finishReason: result.finishReason || '',
+          blockReason: result.blockReason || '',
+          deferredTailFrames: result.deferredTailFrames || [],
+          deferredTailParsed: result.deferredTailParsed || [],
           sseText: result.sseText || '',
           parsedJson: result.parsedJson || null,
           hasFunctionCall: Boolean(result.hasFunctionCall),

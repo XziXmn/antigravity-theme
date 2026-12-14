@@ -211,8 +211,11 @@
         fpUnboundShort: 'Auto-isolate on switch',
         fpAppliedTag: 'Applied',
         fpPendingTag: 'On switch',
+        fpRestartTag: 'Restart to apply',
         fpMismatchTag: 'Mismatch · Restart',
         fpMismatchHint: 'Active account fingerprint differs from host storage.json. Click Device -> Apply Now and restart Antigravity to load it.',
+        fpMismatchHintV2: 'Active account fingerprint differs from the Antigravity 2.x host files (installation_id / antigravity_state.pbtxt / .updaterId). Click Device -> Apply Now and restart Antigravity to load it.',
+        fpRestartHint: 'New fingerprint written to disk. Restart Antigravity to load it.',
         fpEmptyTag: 'Not initialized',
         fpUnboundTag: 'Unbound',
         fpOpsTitle: 'Fingerprint Actions',
@@ -223,6 +226,8 @@
         fpOpenDirBtn: 'Open Folder',
         fpCurrentTitle: 'Current Storage (storage.json)',
         fpCurrentDesc: 'Telemetry device IDs currently written to the local client storage.',
+        fpCurrentTitleV2: 'Current Host Identity (Antigravity 2.x)',
+        fpCurrentDescV2: 'Active installation_id, installation_uuid, and .updaterId read by Antigravity 2.x.',
         fpBoundTitle: 'Account Bound Fingerprint',
         fpBoundDesc: 'Isolated device profile automatically applied when switching to this account.',
         fpHistoryTitle: 'Fingerprint History',
@@ -242,6 +247,7 @@
         fpMsgGenerated: 'Generated and bound new isolated fingerprint.',
         fpMsgCaptured: 'Captured current storage fingerprint and bound to account.',
         fpMsgApplied: 'Applied bound fingerprint to client storage.',
+        fpMsgAppliedRestart: 'Written to host files. Restart Antigravity to load the new fingerprint.',
         fpMsgRestored: 'Restored selected fingerprint version.',
         fpMsgDeleted: 'Deleted historical fingerprint version.',
         fpMsgFolderOpened: 'Opened storage folder.',
@@ -348,8 +354,11 @@
         fpUnboundShort: '切號時自動產生獨立指紋',
         fpAppliedTag: '已生效',
         fpPendingTag: '切號生效',
+        fpRestartTag: '待重啟生效',
         fpMismatchTag: '指紋錯位 · 需套用重啟',
         fpMismatchHint: '目前活躍帳號與本機 storage.json 指紋不一致，請點「指紋 → 立即套用」並重啟 Antigravity 才會真正載入。',
+        fpMismatchHintV2: '目前活躍帳號與 Antigravity 2.x 本機標識檔不一致，請點「指紋 → 立即套用」並重啟 Antigravity 才會真正載入。',
+        fpRestartHint: '新指紋已寫入磁碟，請重啟 Antigravity 以載入生效。',
         fpEmptyTag: '未初始化',
         fpUnboundTag: '未綁定',
         fpOpsTitle: '指紋操作',
@@ -360,6 +369,8 @@
         fpOpenDirBtn: '開啟目錄',
         fpCurrentTitle: '目前生效指紋 (storage.json)',
         fpCurrentDesc: '本機客戶端目前正在使用的遙測設備識別碼。',
+        fpCurrentTitleV2: '目前本機設備標識 (Antigravity 2.x)',
+        fpCurrentDescV2: 'Antigravity 2.x 實際讀取的 installation_id、installation_uuid 與 .updaterId。',
         fpBoundTitle: '帳號綁定指紋',
         fpBoundDesc: '切換至此帳號時會自動寫入並同步這組獨立設備指紋。',
         fpHistoryTitle: '歷史指紋版本',
@@ -379,6 +390,7 @@
         fpMsgGenerated: '已產生並綁定新的獨立設備指紋。',
         fpMsgCaptured: '已擷取目前儲存指紋並綁定至帳號。',
         fpMsgApplied: '已立即套用綁定指紋至客戶端儲存。',
+        fpMsgAppliedRestart: '已寫入本機識別檔，請重啟 Antigravity 以載入新指紋。',
         fpMsgRestored: '已恢復選定的指紋版本。',
         fpMsgDeleted: '已刪除歷史指紋版本。',
         fpMsgFolderOpened: '已開啟指紋儲存目錄。',
@@ -484,8 +496,11 @@
       fpUnboundShort: '切号时自动生成独立指纹',
       fpAppliedTag: '已生效',
       fpPendingTag: '切号生效',
+      fpRestartTag: '待重启生效',
       fpMismatchTag: '指纹错位 · 需应用重启',
       fpMismatchHint: '当前活跃账号与本机 storage.json 指纹不一致，请点「指纹 → 立即应用」并重启 Antigravity 才会真正载入。',
+      fpMismatchHintV2: '当前活跃账号与 Antigravity 2.x 本机标识文件不一致，请点「指纹 → 立即应用」并重启 Antigravity 才会真正载入。',
+      fpRestartHint: '新指纹已写入磁盘，请重启 Antigravity 以载入生效。',
       fpEmptyTag: '未初始化',
       fpUnboundTag: '未绑定',
       fpOpsTitle: '指纹操作',
@@ -496,6 +511,8 @@
       fpOpenDirBtn: '打开目录',
       fpCurrentTitle: '当前生效指纹 (storage.json)',
       fpCurrentDesc: '本地客户端当前正在使用的遥测设备标识。',
+      fpCurrentTitleV2: '当前本机设备标识 (Antigravity 2.x)',
+      fpCurrentDescV2: 'Antigravity 2.x 实际读取的 installation_id、installation_uuid 与 .updaterId。',
       fpBoundTitle: '账号绑定指纹',
       fpBoundDesc: '切换至此账号时会自动写入并同步这组独立设备指纹。',
       fpHistoryTitle: '历史指纹版本',
@@ -515,6 +532,7 @@
       fpMsgGenerated: '已生成并绑定新的独立设备指纹。',
       fpMsgCaptured: '已采集当前存储指纹并绑定至账号。',
       fpMsgApplied: '已立即应用绑定指纹至客户端存储。',
+      fpMsgAppliedRestart: '已写入本机标识文件，请重启 Antigravity 以载入新指纹。',
       fpMsgRestored: '已恢复选定的指纹版本。',
       fpMsgDeleted: '已删除历史指纹版本。',
       fpMsgFolderOpened: '已打开指纹存储目录。',
@@ -1808,18 +1826,31 @@
               : '<span class="ag-acc-slot-active">' + esc(s.activeBadge) + '</span>';
             const displayEmail = maskEmail(a.email, masked);
             const fp = a.deviceProfile || null;
-            // An active account whose bound fingerprint never made it onto disk keeps running on the
-            // old identity until the app restarts. Pending-on-switch wording hides that trap, so promote
-            // it to a red mismatch badge and spell the fix out in the tooltip.
+            const cardHostMode = ov?.deviceHostMode || 'v1';
+            // Disk match is not liveness on 2.x: a written profile still needs the host restarted.
+            // Only the active account can be "restart pending"; idle accounts just switch on next use.
+            const isFpRestart = Boolean(a.isActive && fp && a.deviceProfileApplied && a.deviceProfileRestartRequired);
+            const isFpApplied = Boolean(fp && a.deviceProfileApplied && !isFpRestart);
             const isFpMismatch = Boolean(a.isActive && fp && !a.deviceProfileApplied);
             const fpTip = fp
-              ? `machineId: ${fp.machineId}\nmacMachineId: ${fp.macMachineId}\ndevDeviceId: ${fp.devDeviceId}\nsqmId: ${fp.sqmId}`
+              ? cardHostMode === 'v2'
+                ? `installation_id: ${fp.devDeviceId}\ninstallation_uuid: ${fp.macMachineId}\n.updaterId: ${String(fp.sqmId || '').replace(/^\{|\}$/g, '').toLowerCase()}`
+                : `machineId: ${fp.machineId}\nmacMachineId: ${fp.macMachineId}\ndevDeviceId: ${fp.devDeviceId}\nsqmId: ${fp.sqmId}`
               : s.fpUnboundShort;
             const fpShortId = fp?.devDeviceId ? String(fp.devDeviceId).slice(0, 8) : '';
-            const fpBadgeClass = 'ag-acc-fp-badge' + (a.deviceProfileApplied ? ' is-applied' : isFpMismatch ? ' is-mismatch' : '');
-            const fpBadgeText = a.deviceProfileApplied ? s.fpAppliedTag : isFpMismatch ? s.fpMismatchTag : s.fpPendingTag;
+            const fpBadgeClass =
+              'ag-acc-fp-badge' +
+              (isFpApplied ? ' is-applied' : isFpRestart ? ' is-restart' : isFpMismatch ? ' is-mismatch' : ' is-pending');
+            const fpBadgeText = isFpApplied
+              ? s.fpAppliedTag
+              : isFpRestart
+              ? s.fpRestartTag
+              : isFpMismatch
+              ? s.fpMismatchTag
+              : s.fpPendingTag;
+            const fpHint = isFpRestart ? s.fpRestartHint : isFpMismatch ? (cardHostMode === 'v2' ? s.fpMismatchHintV2 : s.fpMismatchHint) : '';
             const fpMetaHtml = fp
-              ? '<div class="ag-acc-fp-meta' + (isFpMismatch ? ' is-mismatch' : '') + '" title="' + esc(isFpMismatch ? s.fpMismatchHint + '\n\n' + fpTip : fpTip) + '">' +
+              ? '<div class="ag-acc-fp-meta' + (isFpMismatch ? ' is-mismatch' : '') + '" title="' + esc(fpHint ? fpHint + '\n\n' + fpTip : fpTip) + '">' +
                 '<span class="ag-acc-fp-label">' + esc(s.fpBoundShort) + ' · <code>' + esc(fpShortId) + '</code></span>' +
                 '<span class="' + fpBadgeClass + '">' + esc(fpBadgeText) + '</span></div>'
               : '<div class="ag-acc-fp-meta is-unbound" title="' + esc(fpTip) + '">' +
@@ -1904,6 +1935,7 @@
       ov?.activeId || '',
       ov?.pendingNativeLogin || false,
       ov?.privacyMask || false,
+      ov?.deviceHostMode || '',
       JSON.stringify(ov?.autoSwitch || {}),
       (ov?.accounts || [])
         .map((a) => {
@@ -1926,6 +1958,7 @@
             a.appealUrl,
             a.deviceProfile?.devDeviceId || '',
             Boolean(a.deviceProfileApplied),
+            Boolean(a.deviceProfileRestartRequired),
             qSig
           ];
         })
@@ -1960,9 +1993,22 @@
   // ---------------------------------------------------------------------------
   let boundDeviceModal = null;
 
-  function renderProfileFieldsHtml(profile, emptyText) {
+  function renderProfileFieldsHtml(profile, emptyText, hostMode = 'v1') {
     if (!profile) {
       return '<div class="ag-fp-empty">' + esc(emptyText) + '</div>';
+    }
+    if (hostMode === 'v2' || hostMode === 'hybrid') {
+      const updaterId = String(profile.sqmId || '').replace(/^\{|\}$/g, '').toLowerCase();
+      return (
+        '<div class="ag-fp-kv-list">' +
+        '<div class="ag-fp-kv"><span>installation_id</span><code>' + esc(profile.devDeviceId || '') + '</code></div>' +
+        '<div class="ag-fp-kv"><span>installation_uuid</span><code>' + esc(profile.macMachineId || '') + '</code></div>' +
+        '<div class="ag-fp-kv"><span>.updaterId</span><code>' + esc(updaterId) + '</code></div>' +
+        (hostMode === 'hybrid'
+          ? '<div class="ag-fp-kv"><span>machineId</span><code>' + esc(profile.machineId || '') + '</code></div>'
+          : '') +
+        '</div>'
+      );
     }
     return (
       '<div class="ag-fp-kv-list">' +
@@ -2076,7 +2122,7 @@
           ui.deviceConfirm = null;
           if (res?.ok) {
             if (res.overview) ui.overview = res.overview;
-            ui.deviceMessage = { error: false, text: s.fpMsgGenerated };
+            ui.deviceMessage = { error: false, text: res.restartRequired ? s.fpMsgAppliedRestart : s.fpMsgGenerated };
             renderPane();
             await refreshDeviceModalData(ui.deviceAccountId);
           } else {
@@ -2096,7 +2142,7 @@
           ui.deviceBusy = '';
           if (res?.ok) {
             if (res.overview) ui.overview = res.overview;
-            ui.deviceMessage = { error: false, text: s.fpMsgCaptured };
+            ui.deviceMessage = { error: false, text: res.restartRequired ? s.fpMsgAppliedRestart : s.fpMsgCaptured };
             renderPane();
             await refreshDeviceModalData(ui.deviceAccountId);
           } else {
@@ -2113,7 +2159,7 @@
           ui.deviceBusy = '';
           if (res?.ok) {
             if (res.overview) ui.overview = res.overview;
-            ui.deviceMessage = { error: false, text: s.fpMsgApplied };
+            ui.deviceMessage = { error: false, text: res.restartRequired ? s.fpMsgAppliedRestart : s.fpMsgApplied };
             renderPane();
             await refreshDeviceModalData(ui.deviceAccountId);
           } else {
@@ -2145,7 +2191,7 @@
           ui.deviceConfirm = null;
           if (res?.ok) {
             if (res.overview) ui.overview = res.overview;
-            ui.deviceMessage = { error: false, text: s.fpMsgRestored };
+            ui.deviceMessage = { error: false, text: res.restartRequired ? s.fpMsgAppliedRestart : s.fpMsgRestored };
             renderPane();
             await refreshDeviceModalData(ui.deviceAccountId);
           } else {
@@ -2165,7 +2211,7 @@
           ui.deviceBusy = '';
           if (res?.ok) {
             if (res.overview) ui.overview = res.overview;
-            ui.deviceMessage = { error: false, text: s.fpMsgRestored };
+            ui.deviceMessage = { error: false, text: res.restartRequired ? s.fpMsgAppliedRestart : s.fpMsgRestored };
             renderPane();
             await refreshDeviceModalData(ui.deviceAccountId);
           } else {
@@ -2218,6 +2264,7 @@
     const data = ui.deviceData || null;
     const busy = Boolean(ui.deviceBusy);
     const loading = Boolean(ui.deviceLoading);
+    const modalHostMode = data?.hostMode || ui.overview?.deviceHostMode || 'v1';
     const emailDisp = maskEmail(ui.deviceAccountEmail || data?.email || '', masked);
     const history = Array.isArray(data?.history) ? data.history.slice().reverse() : [];
 
@@ -2236,7 +2283,7 @@
               (v.isCurrent ? '<span class="ag-acc-fp-badge is-applied">' + esc(s.fpCurrentBadge) + '</span>' : '') +
               (tsStr ? '<span class="ag-fp-hist-ts">' + esc(tsStr) + '</span>' : '') +
               '</div>' +
-              renderProfileFieldsHtml(v.profile, s.fpEmptyVal) +
+              renderProfileFieldsHtml(v.profile, s.fpEmptyVal, modalHostMode) +
               '</div>' +
               '<div class="ag-fp-hist-acts">' +
               '<button type="button" class="ag-s-hdr-link" data-fp-act="restore_ver" data-fp-ver="' + esc(v.id) + '"' + (busy || v.isCurrent ? ' disabled' : '') + '>' + esc(s.fpRestoreBtn) + '</button>' +
@@ -2261,7 +2308,7 @@
         esc(ui.deviceConfirm.type === 'generate' ? s.fpConfirmGenDesc : s.fpConfirmOrigDesc) +
         '</div>' +
         '<div class="ag-fp-confirm-preview">' +
-        renderProfileFieldsHtml(ui.deviceConfirm.profile, s.fpEmptyVal) +
+        renderProfileFieldsHtml(ui.deviceConfirm.profile, s.fpEmptyVal, modalHostMode) +
         '</div>' +
         '<div class="ag-fp-confirm-acts">' +
         '<button type="button" class="ag-s-hdr-link" data-fp-act="cancel_confirm"' + (busy ? ' disabled' : '') + '>' + esc(s.fpCancel) + '</button>' +
@@ -2279,8 +2326,9 @@
     const canApply = Boolean(data?.boundProfile && !data?.isApplied);
     // Mirror the card badge inside the dialog so the warning survives the click that opens it.
     const modalAcct = (ui.overview?.accounts || []).find((x) => x.id === ui.deviceAccountId) || null;
+    const isModalRestart = Boolean(data?.boundProfile && data?.isApplied && data?.restartRequired);
+    const isModalApplied = Boolean(data?.boundProfile && data?.isApplied && !isModalRestart);
     const isModalMismatch = Boolean(modalAcct?.isActive && data?.boundProfile && !data?.isApplied);
-
     modal.innerHTML =
       '<div class="ag-fp-dialog" role="dialog" aria-modal="true">' +
       '<div class="ag-fp-hdr">' +
@@ -2304,21 +2352,21 @@
       '<div class="ag-fp-grid">' +
       '<div class="ag-fp-card">' +
       '<div class="ag-fp-card-hdr">' +
-      '<span class="ag-fp-card-title">' + esc(s.fpCurrentTitle) + '</span>' +
-      '<span class="ag-acc-fp-badge' + (data?.currentStorage ? ' is-applied' : '') + '">' + esc(data?.currentStorage ? s.fpAppliedTag : s.fpEmptyTag) + '</span>' +
+      '<span class="ag-fp-card-title">' + esc(modalHostMode === 'v2' ? s.fpCurrentTitleV2 : s.fpCurrentTitle) + '</span>' +
+      '<span class="ag-acc-fp-badge' + (data?.currentStorage ? ' is-applied' : ' is-pending') + '">' + esc(data?.currentStorage ? s.fpAppliedTag : s.fpEmptyTag) + '</span>' +
       '</div>' +
-      '<div class="ag-fp-card-desc">' + esc(s.fpCurrentDesc) + '</div>' +
-      (loading ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>' : renderProfileFieldsHtml(data?.currentStorage, s.fpEmptyVal)) +
+      '<div class="ag-fp-card-desc">' + esc(modalHostMode === 'v2' ? s.fpCurrentDescV2 : s.fpCurrentDesc) + '</div>' +
+      (loading ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>' : renderProfileFieldsHtml(data?.currentStorage, s.fpEmptyVal, modalHostMode)) +
       '</div>' +
       '<div class="ag-fp-card">' +
       '<div class="ag-fp-card-hdr">' +
       '<span class="ag-fp-card-title">' + esc(s.fpBoundTitle) + '</span>' +
-      '<span class="ag-acc-fp-badge' + (data?.isApplied ? ' is-applied' : isModalMismatch ? ' is-mismatch' : '') + '">' +
-      esc(!data?.boundProfile ? s.fpUnboundTag : data.isApplied ? s.fpAppliedTag : isModalMismatch ? s.fpMismatchTag : s.fpPendingTag) +
+      '<span class="ag-acc-fp-badge' + (isModalApplied ? ' is-applied' : isModalRestart ? ' is-restart' : isModalMismatch ? ' is-mismatch' : ' is-pending') + '">' +
+      esc(!data?.boundProfile ? s.fpUnboundTag : isModalApplied ? s.fpAppliedTag : isModalRestart ? s.fpRestartTag : isModalMismatch ? s.fpMismatchTag : s.fpPendingTag) +
       '</span>' +
       '</div>' +
       '<div class="ag-fp-card-desc">' + esc(s.fpBoundDesc) + '</div>' +
-      (loading ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>' : renderProfileFieldsHtml(data?.boundProfile, s.fpEmptyVal)) +
+      (loading ? '<div class="ag-fp-empty">' + esc(s.fpLoading) + '</div>' : renderProfileFieldsHtml(data?.boundProfile, s.fpEmptyVal, modalHostMode)) +
       '</div>' +
       '</div>' +
       '<div class="ag-fp-card">' +

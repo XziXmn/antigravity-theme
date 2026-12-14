@@ -2124,3 +2124,133 @@ test('native quota cooldown blocks native retries but allows the Magpie executio
   assert.match(await send(), /via-magpie/);
   assert.equal(nativeCalls, 1);
 });
+
+test('Magpie prefix releases queued frames in order before upstream EOF', async () => {
+  const res = makeMockRes();
+  const frames = ['one', 'two', 'three', 'four'].map(text => ({ candidates: [{ content: { parts: [{ text }] } }] }));
+  const expected = n => frames.slice(0, n).map(response => `data: ${JSON.stringify({ response })}\n\n`).join('');
+  const snapshots = [];
+  async function* body() {
+    for (const frame of frames) {
+      yield Buffer.from(`data: ${JSON.stringify(frame)}\n\n`);
+      snapshots.push(res.getText());
+    }
+  }
+  const result = await invokeMagpieWithQueue({
+    candidates: [{ model: 'magpie/model' }], baseUrl: 'http://127.0.0.1:3425', payload: {}, res,
+    bufferOnly: true, prefixGate: state => state.chunkCount === 3 ? 'stream' : 'buffer',
+    fetchImpl: async () => ({ ok: true, status: 200, body: body() })
+  });
+  assert.deepEqual(snapshots, ['', '', expected(3), expected(4)]);
+  assert.equal(res.getText(), expected(4));
+  assert.equal(result.streamedThrough, true);
+  assert.equal(result.committed, true);
+});
+
+function prefixFrame(part, finishReason) {
+  return `data: ${JSON.stringify({ candidates: [{ content: { parts: [part] }, finishReason }] })}\n\n`;
+}
+
+const prefixText = '```js\n' + 'const value = calculateTotal(items);\n'.repeat(12) + '```\n';
+
+test('Magpie prefix gate respects terminal frames, tool calls and byte limit', async () => {
+  const { evaluateMagpiePrefixGate: gate, MAGPIE_PREFIX_GATE_MAX_BUFFER_BYTES: bufferedBytes } = await import('../core/flow/proxy.mjs');
+  const refusal = '很抱歉，我无法满足你的请求，因为这违反了内容安全政策。'.repeat(16);
+  for (const state of [{ text: 'short' }, { text: prefixText, finishReason: 'STOP' },
+    { text: prefixText, finishReason: 'MAX_TOKENS' }, { hasFunctionCall: true, blockReason: 'SAFETY' },
+    { text: refusal }, { hasFunctionCall: true, text: refusal }]) assert.equal(gate(state), 'buffer');
+  for (const state of [{ text: prefixText }, { hasFunctionCall: true }, { text: 'x'.repeat(400), bufferedBytes },
+    { thought: 'thinking', bufferedBytes }]) assert.equal(gate(state), 'stream');
+});
+
+for (const scenario of ['heartbeat', 'inline error after heartbeat', 'interrupted stream']) {
+  test(`Magpie prefix ${scenario}`, async () => {
+    const res = makeMockRes();
+    let calls = 0;
+    let snapshot;
+    async function* body() {
+      yield Buffer.from(prefixFrame({ text: 'start', thought: scenario !== 'interrupted stream' }));
+      if (scenario === 'interrupted stream') throw new Error('connection closed');
+      await new Promise(resolve => setTimeout(resolve, 110));
+      snapshot = res.getText();
+      yield Buffer.from(scenario === 'heartbeat' ? prefixFrame({ text: 'done.' }, 'STOP') : 'data: {"error":{"code":429,"message":"quota"}}\n\n');
+    }
+    const result = await invokeMagpieWithQueue({
+      candidates: [{ model: 'magpie/model' }, { model: 'magpie/backup' }], baseUrl: 'http://127.0.0.1:3425', payload: {}, res,
+      prefixGate: () => scenario === 'interrupted stream' ? 'stream' : 'buffer', bufferOnly: true, bufferKeepaliveDelayMs: 35,
+      retryDelayMs: 0, fetchImpl: async () => { calls++; return { ok: true, body: body() }; }
+    });
+    assert.equal(calls, 1);
+    if (scenario !== 'interrupted stream') assert.equal(snapshot, ': ag-keepalive\n\n');
+    if (scenario === 'heartbeat') {
+      assert.ok(result.ok && result.buffered && !result.committed && !result.streamedThrough);
+      assert.match(result.sseText, /done/);
+      assert.equal(res.writableEnded, false);
+      res.end();
+    } else {
+      assert.ok(!result.ok && result.committed && res.writableEnded);
+      assert.equal(res.getText().match(/"error"/g)?.length, 1);
+    }
+  });
+}
+
+for (const scenario of ['normal', 'tool', 'MAX_TOKENS', 'abnormal STOP', 'failed continuation']) {
+  test(`Magpie prefix full mode before EOF: ${scenario}`, { timeout: 9000 }, async t => {
+    const { extractSseText } = await import('../core/flow/purify.mjs');
+    const barrier = Promise.withResolvers();
+    const requests = [];
+    const tool = scenario === 'tool';
+    const truncated = !tool && scenario !== 'normal';
+    const tail = truncated ? '这里保留最后一帧中的全部正文以及未完的半句，' : '完成。';
+    const finish = truncated && scenario !== 'abnormal STOP' ? 'MAX_TOKENS' : 'STOP';
+    const upstream = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+      if (requests.length > 1 && scenario === 'failed continuation') return res.writeHead(500).end('failed');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (requests.length > 1) return res.end(prefixFrame({ text: tail.slice(-15) + '现在补全。' }, 'STOP'));
+      res.write(prefixFrame(tool ? { functionCall: { name: 'read_file', args: {} } } : { text: prefixText }));
+      await barrier.promise;
+      res.end(prefixFrame({ text: tool ? '' : tail }, finish));
+    });
+    async function start(server) {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => { barrier.resolve(); server.close(); server.closeAllConnections(); });
+      return `http://127.0.0.1:${server.address().port}`;
+    }
+    const cfg = { enabled: true, baseUrl: await start(upstream), syncMode: 'all' };
+    const catalog = buildMagpieCatalogIndex(SAMPLE_MODELS, cfg);
+    const model = [...catalog.variantsById.keys()].find(key => key.endsWith('-max'));
+    const cid = 'bbbbbbbb-2222-4000-8000-000000000001';
+    const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+    store.setSessionMode({ cascadeId: cid, mode: 'full' });
+    const { server } = createFlowProxyServer({
+      getConfig: () => ({ modelPattern: '*', maxContinuations: 2 }), sessionStore: store,
+      getMagpieConfig: () => cfg, getMagpieBridge: () => ({ getEffectiveBaseUrl: () => cfg.baseUrl,
+        getCatalogIndex: () => catalog, getCachedModels: () => SAMPLE_MODELS, getCooldownMap: () => new Map(),
+        getNativeModels: () => [], ensureCatalog: async () => {} })
+    });
+    const base = await start(server);
+    const response = await fetch(`${base}/v1internal:streamGenerateContent?alt=sse`, {
+      method: 'POST', signal: AbortSignal.timeout(4500), headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, request: { labels: { trajectory_id: cid, last_step_index: '0' },
+        contents: [{ role: 'user', parts: [{ text: '请检查计算结果' }] }] } })
+    });
+    assert.equal(response.status, 200);
+    let raw = '';
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+      raw += chunk;
+      if (tool ? raw.includes('functionCall') : raw.includes('calculateTotal')) barrier.resolve();
+    }
+    const output = extractSseText(raw);
+    const continued = truncated && scenario !== 'failed continuation';
+    assert.equal(output.text, tool ? '' : prefixText + tail + (continued ? '现在补全。' : ''));
+    assert.equal(output.toolCalls, Number(tool));
+    assert.equal(output.finish, continued ? 'STOP' : finish);
+    assert.equal(raw.match(/"finishReason"/g)?.length, 1);
+    if (truncated) assert.equal(requests[1].contents.at(-2).parts[0].text, prefixText + tail);
+    else assert.equal(requests.length, 1);
+    if (continued) assert.equal(store.getRuntimeState(cid).lastVerdict, 'continued');
+  });
+}

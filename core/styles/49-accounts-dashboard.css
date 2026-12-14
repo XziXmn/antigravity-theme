@@ -1883,9 +1883,17 @@
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
+  color: var(--ag-s-fg-3, #6b7280);
+  background: var(--ag-s-surface, rgba(127, 127, 127, 0.1));
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+/* Written but not yet live: the running host still holds the previous identity until restart. */
+.ag-acc-fp-badge.is-restart {
   color: var(--ag-s-warn, #d97706);
   background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.26);
+  border-color: rgba(245, 158, 11, 0.26);
 }
 
 .ag-acc-fp-badge.is-applied {

@@ -17,8 +17,8 @@ import {
   generateDeviceProfile,
   normalizeDeviceProfile,
   profilesEqual,
-  resolveStoragePath,
-  readDeviceProfile,
+  profilesMatchHost,
+  readHostDeviceSnapshot,
   applyDeviceProfileToHost,
   loadGlobalOriginalProfile,
   saveGlobalOriginalProfile,
@@ -192,6 +192,8 @@ export function createAccountsManager({
   let lastAutoSwitchNotice = null;
   let lastRefreshAllAtMs = 0;
   let lastRefreshActiveAtMs = 0;
+  /** Last `hubKey` the live language server reported; a new value means the host has restarted. */
+  let lastObservedHubKey = '';
 
   if (vault && typeof vault.repairLegacyCredentials === 'function' && vault.getCapability?.().supported) {
     try {
@@ -220,19 +222,89 @@ export function createAccountsManager({
 
   function readHostDeviceState() {
     const opts = getDeviceStorageOpts();
-    const storagePath = resolveStoragePath(opts);
-    const currentStorage = storagePath ? readDeviceProfile(storagePath) : null;
-    return { storagePath, currentStorage, opts };
+    const snapshot = readHostDeviceSnapshot(opts);
+    return {
+      storagePath: snapshot.storagePath,
+      currentStorage: snapshot.currentStorage,
+      opts,
+      snapshot,
+      hostMode: snapshot.hostMode,
+      folderPath: snapshot.folderPath,
+      targetFiles: snapshot.targetFiles
+    };
   }
 
-  function ensureGlobalDeviceBaseline(fallbackProfile = null) {
-    const existing = loadGlobalOriginalProfile(userDir);
+  function deviceProfileKey(profile) {
+    const norm = normalizeDeviceProfile(profile);
+    if (!norm) return '';
+    return crypto
+      .createHash('sha1')
+      .update(`${norm.machineId}|${norm.macMachineId}|${norm.devDeviceId}|${norm.sqmId}`)
+      .digest('hex')
+      .slice(0, 16);
+  }
+
+  function sanitizeDeviceRestartPending(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const profileKey = String(raw.profileKey || '').trim();
+    if (!profileKey) return null;
+    return {
+      profileKey,
+      writtenHubKey: String(raw.writtenHubKey || ''),
+      atMs: Number(raw.atMs) || 0
+    };
+  }
+
+  /**
+   * A disk write is not a live switch: the running host keeps the old identifiers until it restarts.
+   * Remember which profile was written and under which hub so `observeLiveStatus` can confirm the
+   * restart by seeing a different `hubKey`. Without a concrete hub we cannot prove the restart, so
+   * we record nothing rather than leaving a "restart pending" badge that never clears.
+   */
+  function markDeviceWritePendingRestart(profile, { hadDiskMismatch = false, writtenHubKey = '', store: targetStore = null } = {}) {
+    const profileKey = deviceProfileKey(profile);
+    const hubKey = String(writtenHubKey || lastObservedHubKey || '');
+    const store = targetStore || loadStore();
+    const persist = () => {
+      if (!targetStore) saveStore(store);
+    };
+    if (!hadDiskMismatch || !profileKey || !hubKey) {
+      if (store.deviceRestartPending) {
+        store.deviceRestartPending = null;
+        persist();
+      }
+      return null;
+    }
+    store.deviceRestartPending = { profileKey, writtenHubKey: hubKey, atMs: nowFn() };
+    persist();
+    return store.deviceRestartPending;
+  }
+
+  async function resolveLiveHubKey() {
+    if (lastObservedHubKey) return lastObservedHubKey;
+    try {
+      const identity = await lsClient?.getUserIdentity?.({ force: false });
+      const hubKey = String(identity?.hubKey || identity?.hubPid || '');
+      if (hubKey) lastObservedHubKey = hubKey;
+      return hubKey;
+    } catch {
+      return '';
+    }
+  }
+
+  function ensureGlobalDeviceBaseline(fallbackProfile = null, { hostState = null } = {}) {
+    const state = hostState || readHostDeviceState();
+    const mode = state.hostMode === 'hybrid' ? 'v2' : state.hostMode;
+    const existing = loadGlobalOriginalProfile(userDir, { mode });
     if (existing) return existing;
-    const { currentStorage } = readHostDeviceState();
-    const candidate = currentStorage || normalizeDeviceProfile(fallbackProfile);
+    // 2.x has real identifiers on disk; never seed its baseline with a random value.
+    const candidate =
+      mode === 'v1'
+        ? state.currentStorage || normalizeDeviceProfile(fallbackProfile)
+        : state.snapshot?.v2?.profile || state.currentStorage;
     if (candidate) {
-      saveGlobalOriginalProfile(userDir, candidate);
-      return loadGlobalOriginalProfile(userDir) || candidate;
+      saveGlobalOriginalProfile(userDir, candidate, { mode });
+      return loadGlobalOriginalProfile(userDir, { mode }) || candidate;
     }
     return null;
   }
@@ -321,6 +393,7 @@ export function createAccountsManager({
       privacyMask: Boolean(raw.privacyMask),
       pendingNativeLogin: Boolean(raw.pendingNativeLogin),
       pendingSwitch: sanitizePendingSwitch(raw.pendingSwitch, nowFn()),
+      deviceRestartPending: sanitizeDeviceRestartPending(raw.deviceRestartPending),
       lastSwitchMismatch: raw.lastSwitchMismatch && typeof raw.lastSwitchMismatch === 'object' ? raw.lastSwitchMismatch : null,
       lastAutoSwitchAtMs: Number(raw.lastAutoSwitchAtMs) || 0,
       autoSwitch: normalizeAutoSwitch(raw.autoSwitch),
@@ -509,10 +582,18 @@ export function createAccountsManager({
   async function reconcileWithLiveIdentity({ force = false } = {}) {
     if (!lsClient || typeof lsClient.getUserIdentity !== 'function') return '';
     const identity = await lsClient.getUserIdentity({ force }).catch(() => null);
+    const liveHubKey = String(identity?.hubKey || identity?.hubPid || '');
+    if (liveHubKey) lastObservedHubKey = liveHubKey;
     const liveEmail = normalizeCredEmail(identity?.email || '');
     if (!liveEmail) return '';
 
     const store = loadStore();
+    let devicePendingCleared = false;
+    if (store.deviceRestartPending && liveHubKey && store.deviceRestartPending.writtenHubKey !== liveHubKey) {
+      // The language server that wrote the old identifiers is gone: the new fingerprint is live.
+      store.deviceRestartPending = null;
+      devicePendingCleared = true;
+    }
     const now = nowFn();
     const pending = sanitizePendingSwitch(store.pendingSwitch, now);
 
@@ -521,7 +602,10 @@ export function createAccountsManager({
       const result = evaluatePendingSwitch(store, {
         liveEmail, liveLsKey: String(identity?.hubKey || identity?.hubPid || ''), now, activeInfo
       });
-      if (result === 'waiting') return '';
+      if (result === 'waiting') {
+        if (devicePendingCleared) saveStore(store);
+        return '';
+      }
       const acct = store.accounts.find((a) => a.id === store.activeId);
       if (result === 'confirmed' && acct && !acct.quarantined) {
         try {
@@ -556,6 +640,8 @@ export function createAccountsManager({
     if (acct && store.activeId !== acct.id) {
       store.activeId = acct.id;
       saveStore(store);
+    } else if (devicePendingCleared) {
+      saveStore(store);
     }
     return liveEmail;
   }
@@ -566,8 +652,17 @@ export function createAccountsManager({
     const cap = vault ? vault.getCapability() : { supported: false, backend: 'none', reason: 'vault unavailable' };
     const activeCred = cap.supported ? vault.readActiveInfo() : { exists: false, email: '', hash: '' };
     const pendingSwitch = sanitizePendingSwitch(store.pendingSwitch, now);
-    const { storagePath: deviceStoragePath, currentStorage: currentDeviceProfile } = readHostDeviceState();
-    const deviceBaseline = loadGlobalOriginalProfile(userDir);
+    const hostState = readHostDeviceState();
+    const deviceStoragePath = hostState.storagePath;
+    const currentDeviceProfile = hostState.currentStorage;
+    if (hostState.hostMode !== 'v1' && currentDeviceProfile) {
+      try {
+        ensureGlobalDeviceBaseline(null, { hostState });
+      } catch {}
+    }
+    const baselineMode = hostState.hostMode === 'hybrid' ? 'v2' : hostState.hostMode;
+    const deviceBaseline = loadGlobalOriginalProfile(userDir, { mode: baselineMode });
+    const restartPending = sanitizeDeviceRestartPending(store.deviceRestartPending);
     const normLive = normalizeCredEmail(liveEmail);
     const activeByLive = normLive
       ? store.accounts.find((a) => normalizeCredEmail(a.email) === normLive)
@@ -591,11 +686,20 @@ export function createAccountsManager({
       }
       const boundProfile = normalizeDeviceProfile(a.deviceProfile);
       const historyCount = Array.isArray(a.deviceHistory) ? a.deviceHistory.length : 0;
+      const diskMatched = Boolean(boundProfile && profilesMatchHost(boundProfile, hostState.snapshot));
+      const restartRequired = Boolean(
+        a.id === effectiveActiveId &&
+          diskMatched &&
+          restartPending &&
+          restartPending.profileKey === deviceProfileKey(boundProfile) &&
+          (!lastObservedHubKey || lastObservedHubKey === restartPending.writtenHubKey)
+      );
       return {
         ...a,
         deviceProfile: boundProfile,
         hasDeviceProfile: Boolean(boundProfile),
-        deviceProfileApplied: Boolean(boundProfile && currentDeviceProfile && profilesEqual(boundProfile, currentDeviceProfile)),
+        deviceProfileApplied: diskMatched,
+        deviceProfileRestartRequired: restartRequired,
         deviceHistoryCount: historyCount,
         lastQuota: rec ? rec.quota : null,
         accountStatus: deriveAccountStatus(a, now),
@@ -628,6 +732,9 @@ export function createAccountsManager({
       lastAutoSwitchNotice,
       currentDeviceProfile,
       deviceStoragePath: deviceStoragePath || '',
+      deviceHostMode: hostState.hostMode,
+      deviceTargetFiles: hostState.targetFiles,
+      deviceFolderPath: hostState.folderPath,
       hasDeviceBaseline: Boolean(deviceBaseline),
       accounts
     };
@@ -924,7 +1031,17 @@ export function createAccountsManager({
     if (ensuredDevice.created) {
       log(`[Device] Auto-generated isolated fingerprint for ${target.email}`);
     }
+    const preSwitchDevice = readHostDeviceState();
+    const switchDiskMismatch = !profilesMatchHost(ensuredDevice.profile, preSwitchDevice.snapshot);
     const deviceWriteRes = writeProfileToHostSafe(ensuredDevice.profile);
+    const switchHubKey = fromLsKey || (await resolveLiveHubKey());
+    const switchPending = deviceWriteRes?.ok
+      ? markDeviceWritePendingRestart(ensuredDevice.profile, {
+          hadDiskMismatch: switchDiskMismatch,
+          writtenHubKey: switchHubKey,
+          store
+        })
+      : null;
     store.activeId = target.id;
     store.pendingSwitch = {
       targetId: target.id,
@@ -1004,6 +1121,7 @@ export function createAccountsManager({
       relaunchError,
       syncRes,
       deviceProfileApplied: Boolean(deviceWriteRes?.ok),
+      restartRequired: Boolean(switchPending),
       overview: getOverview()
     };
   }
@@ -1105,11 +1223,21 @@ export function createAccountsManager({
   async function observeLiveStatus({ identity = null, quota = null } = {}) {
     const store = loadStore();
     const now = nowFn();
+    let changed = false;
+    const liveHubKey = String(identity?.hubKey || identity?.hubPid || '');
+    if (liveHubKey) {
+      lastObservedHubKey = liveHubKey;
+      if (store.deviceRestartPending && store.deviceRestartPending.writtenHubKey !== liveHubKey) {
+        // A different language-server hub means the host restarted and now reads the new files.
+        store.deviceRestartPending = null;
+        saveStore(store);
+        changed = true;
+      }
+    }
     const activeInfo = vault && vault.getCapability().supported ? vault.readActiveInfo() : { email: '', hash: '' };
     const email = normalizeCredEmail(identity?.email || activeInfo.email);
-    if (!email) return { ok: true, skipped: true };
+    if (!email) return { ok: true, skipped: true, changed };
 
-    let changed = false;
     const pending = sanitizePendingSwitch(store.pendingSwitch, now);
     if (pending) {
       if (!normalizeCredEmail(identity?.email)) {
@@ -1321,19 +1449,34 @@ export function createAccountsManager({
         const store = loadStore();
         const acct = store.accounts.find((a) => a.id === payload.accountId);
         if (!acct) throw new Error('Account not found');
-        const { storagePath, currentStorage } = readHostDeviceState();
-        const baseline = loadGlobalOriginalProfile(userDir);
+        const hostState = readHostDeviceState();
+        const { storagePath, currentStorage } = hostState;
+        const baselineMode = hostState.hostMode === 'hybrid' ? 'v2' : hostState.hostMode;
+        const baseline = loadGlobalOriginalProfile(userDir, { mode: baselineMode });
         const boundProfile = normalizeDeviceProfile(acct.deviceProfile);
+        const pending = sanitizeDeviceRestartPending(store.deviceRestartPending);
+        const isApplied = Boolean(boundProfile && profilesMatchHost(boundProfile, hostState.snapshot));
+        const restartRequired = Boolean(
+          acct.id === store.activeId &&
+            isApplied &&
+            pending &&
+            pending.profileKey === deviceProfileKey(boundProfile) &&
+            (!lastObservedHubKey || lastObservedHubKey === pending.writtenHubKey)
+        );
         return {
           ok: true,
           accountId: acct.id,
           email: acct.email,
           storagePath: storagePath || '',
+          folderPath: hostState.folderPath || '',
+          hostMode: hostState.hostMode,
+          targetFiles: hostState.targetFiles,
           currentStorage,
           boundProfile,
           history: sanitizeDeviceHistory(acct.deviceHistory),
           baseline,
-          isApplied: Boolean(boundProfile && currentStorage && profilesEqual(boundProfile, currentStorage))
+          isApplied,
+          restartRequired
         };
       }
       case 'preview_device_profile':
@@ -1362,15 +1505,24 @@ export function createAccountsManager({
         }
         ensureGlobalDeviceBaseline(nextProfile);
         const bound = applyDeviceProfileRecord(acct, nextProfile, { label, addToHistory: true });
+        const shouldApply = Boolean(payload.applyNow) || acct.id === store.activeId;
+        const preBindDevice = shouldApply ? readHostDeviceState() : null;
+        const bindDiskMismatch = shouldApply ? !profilesMatchHost(bound, preBindDevice.snapshot) : false;
         saveStore(store);
 
         let applied = false;
         let applyError = '';
-        const shouldApply = Boolean(payload.applyNow) || acct.id === store.activeId;
+        let bindPending = null;
         if (shouldApply) {
           const wr = writeProfileToHostSafe(bound, { backup: true });
           applied = Boolean(wr.ok);
           if (!wr.ok) applyError = wr.error || 'Failed to write storage.json';
+          else {
+            bindPending = markDeviceWritePendingRestart(bound, {
+              hadDiskMismatch: bindDiskMismatch,
+              writtenHubKey: await resolveLiveHubKey()
+            });
+          }
         }
         return {
           ok: true,
@@ -1378,6 +1530,7 @@ export function createAccountsManager({
           profile: bound,
           applied,
           applyError,
+          restartRequired: Boolean(bindPending),
           overview: getOverview()
         };
       }
@@ -1388,8 +1541,15 @@ export function createAccountsManager({
         const bound = normalizeDeviceProfile(acct.deviceProfile);
         if (!bound) throw new Error('Account has no bound device profile');
         ensureGlobalDeviceBaseline(bound);
+        const preApplyDevice = readHostDeviceState();
+        const applyDiskMismatch = !profilesMatchHost(bound, preApplyDevice.snapshot);
         const wr = writeProfileToHostSafe(bound, { backup: true });
         if (!wr.ok) throw new Error(wr.error || 'Failed to apply device profile');
+        const applyPending = markDeviceWritePendingRestart(bound, {
+          hadDiskMismatch: applyDiskMismatch,
+          writtenHubKey: await resolveLiveHubKey(),
+          store
+        });
         acct.updatedAt = nowFn();
         saveStore(store);
         return {
@@ -1397,6 +1557,7 @@ export function createAccountsManager({
           accountId: acct.id,
           profile: bound,
           storagePath: wr.primaryPath || '',
+          restartRequired: Boolean(applyPending),
           overview: getOverview()
         };
       }
@@ -1408,7 +1569,9 @@ export function createAccountsManager({
         if (!versionId) throw new Error('versionId is required');
         let targetProfile = null;
         if (versionId === 'baseline') {
-          targetProfile = loadGlobalOriginalProfile(userDir);
+          const hostState = readHostDeviceState();
+          const baselineMode = hostState.hostMode === 'hybrid' ? 'v2' : hostState.hostMode;
+          targetProfile = loadGlobalOriginalProfile(userDir, { mode: baselineMode });
           if (!targetProfile) throw new Error('Global original device baseline not found');
         } else {
           const hit = sanitizeDeviceHistory(acct.deviceHistory).find((h) => h.id === versionId);
@@ -1425,10 +1588,19 @@ export function createAccountsManager({
 
         let applied = false;
         let applyError = '';
+        let restorePending = null;
         if (Boolean(payload.applyNow) || acct.id === store.activeId) {
+          const preRestoreDevice = readHostDeviceState();
+          const restoreDiskMismatch = !profilesMatchHost(targetProfile, preRestoreDevice.snapshot);
           const wr = writeProfileToHostSafe(targetProfile, { backup: true });
           applied = Boolean(wr.ok);
           if (!wr.ok) applyError = wr.error || 'Failed to write storage.json';
+          else {
+            restorePending = markDeviceWritePendingRestart(targetProfile, {
+              hadDiskMismatch: restoreDiskMismatch,
+              writtenHubKey: await resolveLiveHubKey()
+            });
+          }
         }
         return {
           ok: true,
@@ -1436,6 +1608,7 @@ export function createAccountsManager({
           profile: targetProfile,
           applied,
           applyError,
+          restartRequired: Boolean(restorePending),
           overview: getOverview()
         };
       }
@@ -1457,9 +1630,9 @@ export function createAccountsManager({
         return { ok: true, accountId: acct.id, deletedId: versionId, overview: getOverview() };
       }
       case 'open_device_folder': {
-        const { storagePath } = readHostDeviceState();
-        if (!storagePath) return { ok: false, error: 'storage_json_not_found' };
-        const dirPath = path.dirname(storagePath);
+        const { folderPath, storagePath } = readHostDeviceState();
+        const dirPath = folderPath || (storagePath ? path.dirname(storagePath) : '');
+        if (!dirPath) return { ok: false, error: 'storage_json_not_found' };
         try {
           fs.mkdirSync(dirPath, { recursive: true });
         } catch {}

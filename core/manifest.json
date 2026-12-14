@@ -1,6 +1,6 @@
 {
   "name": "antigravity-codex-theme",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
@@ -13,8 +13,8 @@
       "bytes": 33158
     },
     "daemon/accounts.mjs": {
-      "sha256": "76f8cdb60e5e5668971e36f9db33da1f611abed521f7536754cfd345df7439e2",
-      "bytes": 62456
+      "sha256": "45d8c2d5be49d81d8d83b4cd1555529a08dcc1fc14ba47daac407f19169fabd2",
+      "bytes": 69894
     },
     "daemon/cdp-bridge.mjs": {
       "sha256": "d5c0533b45668365b56bd2e07d3394c6fa5e6b7286434f1fb850e3d10547d703",
@@ -29,8 +29,8 @@
       "bytes": 32247
     },
     "daemon/device-profile.mjs": {
-      "sha256": "82d79290d1bd1ecd5f592a75e09d883029d0e3bedefaef2a9db61dc628feff0c",
-      "bytes": 15996
+      "sha256": "ba752c5d676295a1f87c711db5c2b4bb3d55e2285df9e087b77ff12d86252bf7",
+      "bytes": 29813
     },
     "daemon/flow-watchdog.mjs": {
       "sha256": "64b47e7139867d2d4151e35850c7cc380af14efb68b35e8ac74b88262c4ff5c2",
@@ -53,7 +53,7 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "a8668bbdc8594766423460a5d6d9111b71f3ed7a50ce68a95e21080bac9f5508",
+      "sha256": "b0f6e973eaf6af1c3c145fa20d9eee41c20471a22f18bc42507758efd5da4e31",
       "bytes": 43619
     },
     "daemon/prompt-suggest.mjs": {
@@ -113,8 +113,8 @@
       "bytes": 7360
     },
     "flow/magpie-bridge.mjs": {
-      "sha256": "0ec419eafd29e3d2d7ecffb69ebce0947edd5a4ac3f76d8125559cf44f436741",
-      "bytes": 28971
+      "sha256": "bb7d8aae3c8c006a9d7d2fdc0106ab4f6fddefe0d8f7cc4b29b354b09979bea1",
+      "bytes": 33348
     },
     "flow/magpie-client.mjs": {
       "sha256": "40588e13adab9d0355939905e54d0edf4fb66e549a7105f851555bad84c0a069",
@@ -473,8 +473,8 @@
       "bytes": 6390
     },
     "flow/proxy.mjs": {
-      "sha256": "e5c3e8f01594783a0f203b560cdef54259094ae22e029109156170c877fc91b2",
-      "bytes": 160831
+      "sha256": "9126c733e6b425b9b77bb412a1ca1d3ba5c43621ad63465c224dacd70e395456",
+      "bytes": 172582
     },
     "flow/purify.mjs": {
       "sha256": "1113bfec5a9f9176bb21ac2265f2a038f34b0867e055d55aa1fa79e163e831a9",
@@ -521,7 +521,7 @@
       "bytes": 268002
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "93afd61ec87ac89d7cc61c5c0a37474dd369a31e65f8ad486882ec91447db625",
+      "sha256": "a335405a3987209c98d534e0365c12ec7a1cd80092bbe2f9335c23e80f550cb5",
       "bytes": 33249
     },
     "installer/env.mjs": {
@@ -545,7 +545,7 @@
       "bytes": 25609
     },
     "runtime/00-head.js": {
-      "sha256": "6c0c4912413133e50c2b236ef7abb4d8e02024d99a6161b5242e76ec8031213d",
+      "sha256": "a1fd7635bc21698fa87f7fe9826cb99bd9228e119b243081b92435514bf46369",
       "bytes": 14226
     },
     "runtime/10-guards.js": {
@@ -589,8 +589,8 @@
       "bytes": 94775
     },
     "runtime/79-accounts-dashboard.js": {
-      "sha256": "41eab7b62707e8af7e9d438844d25fd3fab76b60572e1dd72c98438aab7e2082",
-      "bytes": 150058
+      "sha256": "3f7561473f802481d5251025bba34724d7cbd7c2915e94e57b14eb1b403c4a7f",
+      "bytes": 154149
     },
     "runtime/90-tail.js": {
       "sha256": "55515d618a87f256641634d22414c52b10fd9d3e4465db4a24432bcc8b174ae4",
@@ -629,8 +629,8 @@
       "bytes": 27498
     },
     "styles/49-accounts-dashboard.css": {
-      "sha256": "f1bce28ab701e5498df1fdec82a31911dfe7bd4666a64409c263032afad9c6ed",
-      "bytes": 51111
+      "sha256": "991bf4622f2ad88aa78079f9a9cef92cab530d3cdbaff29a5064d2770f2f7526",
+      "bytes": 51391
     },
     "upstreams.json": {
       "sha256": "106bcc18e387fa2a3c80a753c555e62f989d2226f4fc48ba0392a5099dc1c0a3",
