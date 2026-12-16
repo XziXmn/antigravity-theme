@@ -409,6 +409,22 @@ test('lookupMagpieModelContextWindow resolves DeepSeek 1M across display label, 
     lookupMagpieModelContextWindow(variantMax, { catalogIndex, cachedModels: models }),
     1000000
   );
+  assert.equal(
+    lookupMagpieModelContextWindow('DeepSeek V4.1 Flash (latest) · Command Code Plan (Ultra)', { catalogIndex, cachedModels: models }),
+    1000000
+  );
+  assert.equal(
+    lookupMagpieModelContextWindow('DeepSeek V4.1 Flash (latest) · Command Code Plan (Persistent)', { catalogIndex, cachedModels: models }),
+    1000000
+  );
+  assert.equal(
+    lookupMagpieModelContextWindow('commandcode-plan/deepseek/deepseek-v4.1-flash:ultra', { catalogIndex, cachedModels: models }),
+    1000000
+  );
+  assert.equal(
+    lookupMagpieModelContextWindow('commandcode-plan/deepseek/deepseek-v4.1-flash:persistent', { catalogIndex, cachedModels: models }),
+    1000000
+  );
 });
 
 test('35-context-limit clamps 1M to 800k via boot magpieModelBudgets, elevates auto, and clears local sessions on global change', () => {

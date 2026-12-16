@@ -102,29 +102,61 @@
     return false;
   }
 
-  function extractBoxFiberCascadeId(box) {
+  function findElementFiber(el) {
+    if (!el || typeof el !== 'object') return null;
+    const fk = Object.keys(el).find(
+      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+    );
+    return fk ? el[fk] : null;
+  }
+
+  function extractBoxFiberCascadeId(box, boundaryEl = null) {
     try {
       if (!box) return '';
-      const fk = Object.keys(box).find(
-        (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
-      );
-      let cur = fk ? box[fk] : null;
-      for (let i = 0; i < 40 && cur; i++, cur = cur.return) {
-        const val = cur.memoizedProps && cur.memoizedProps.value;
-        const asp =
-          val &&
-          ((val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
-            val.agentStateProvider);
-        if (asp && typeof asp.getState === 'function') {
-          const st = asp.getState();
-          const cid = st && st.conversationId ? String(st.conversationId).trim() : '';
-          if (AG_UUID_RE.test(cid)) return cid;
+      let cur = findElementFiber(box);
+      const stop = boundaryEl ? findElementFiber(boundaryEl) : null;
+      const maxSteps = boundaryEl ? 60 : 40;
+      let candidate = '';
+      for (let i = 0; i < maxSteps && cur; i++, cur = cur.return) {
+        if (boundaryEl && (cur === stop || (stop && stop.alternate && cur === stop.alternate) || cur.stateNode === boundaryEl)) {
+          return candidate;
         }
-        const directCid = cur.memoizedProps && cur.memoizedProps.cascadeId;
-        if (typeof directCid === 'string' && AG_UUID_RE.test(directCid.trim())) {
-          return directCid.trim();
+        if (!candidate) {
+          const props = cur.memoizedProps;
+          const val = props && props.value;
+          const asp =
+            val &&
+            ((val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
+              val.agentStateProvider);
+          let found = '';
+          if (asp && typeof asp.getState === 'function') {
+            const st = asp.getState();
+            const cid = st && st.conversationId ? String(st.conversationId).trim() : '';
+            if (AG_UUID_RE.test(cid)) found = cid;
+          }
+          if (!found && props) {
+            const cands = [
+              props.cascadeId,
+              props.conversationId,
+              props.effectiveCascadeId,
+              val && val.cascadeId,
+              val && val.cascadeContext && val.cascadeContext.cascadeId
+            ];
+            for (let j = 0; j < cands.length; j++) {
+              const s = typeof cands[j] === 'string' ? cands[j].trim() : '';
+              if (AG_UUID_RE.test(s)) {
+                found = s;
+                break;
+              }
+            }
+          }
+          if (found) {
+            if (!boundaryEl) return found;
+            candidate = found;
+          }
         }
       }
+      return boundaryEl ? '' : candidate;
     } catch (e) {}
     return '';
   }
@@ -164,8 +196,12 @@
         if (AG_UUID_RE.test(attrCid)) return attrCid;
       }
       const holder = box && box.closest ? box.closest('[data-cascade-id]') : null;
-      const holderCid = holder ? String(holder.getAttribute('data-cascade-id') || '').trim() : '';
-      if (AG_UUID_RE.test(holderCid)) return holderCid;
+      if (holder && (!sideContent || sideContent === holder || (sideContent.contains && sideContent.contains(holder)))) {
+        const holderCid = String(holder.getAttribute('data-cascade-id') || '').trim();
+        if (AG_UUID_RE.test(holderCid)) return holderCid;
+      }
+      const fiberCid = extractBoxFiberCascadeId(box, sideContent || null);
+      if (AG_UUID_RE.test(fiberCid)) return fiberCid;
     } catch (e) {}
     return '';
   }
@@ -184,6 +220,8 @@
         const holderCid = String(holder.getAttribute('data-cascade-id') || '').trim();
         if (AG_UUID_RE.test(holderCid)) return holderCid;
       }
+      const fiberCid = extractBoxFiberCascadeId(box, subpane || null);
+      if (AG_UUID_RE.test(fiberCid)) return fiberCid;
     } catch (e) {}
     return '';
   }
@@ -2222,18 +2260,24 @@
 
   function extractToolbarStepMeta(tb) {
     try {
+      const sideTab = tb.closest
+        ? tb.closest('[data-testid="side-question-tab-conversation"], [data-testid="subagent-tab-conversation"]')
+        : null;
       const domCidEl = tb.closest ? tb.closest('[data-cascade-id]') : null;
-      const domCid = domCidEl ? String(domCidEl.getAttribute('data-cascade-id') || '').trim() : '';
+      const domCidAllowed =
+        domCidEl && (!sideTab || sideTab === domCidEl || (sideTab.contains && sideTab.contains(domCidEl)));
+      const domCid = domCidAllowed ? String(domCidEl.getAttribute('data-cascade-id') || '').trim() : '';
 
-      const fk = Object.keys(tb).find(
-        (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
-      );
-      if (!fk) return null;
-      let f = tb[fk];
+      let f = findElementFiber(tb);
+      if (!f) return null;
+      const sideStop = sideTab ? findElementFiber(sideTab) : null;
       let nrcProps = null;
       let iEcProps = null;
       let sliceProps = null;
       for (let i = 0; i < 20 && f; i++) {
+        if (sideTab && (f === sideStop || (sideStop && sideStop.alternate && f === sideStop.alternate) || f.stateNode === sideTab)) {
+          break;
+        }
         const p = f.memoizedProps;
         if (p) {
           if (!nrcProps && Array.isArray(p.steps) && 'showThumbsUpDown' in p) nrcProps = p;

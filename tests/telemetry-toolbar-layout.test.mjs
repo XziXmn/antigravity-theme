@@ -591,3 +591,102 @@ test('Detailed mode always mounts in dedicated centered bottom row while compact
   compactEnv.triggerResize();
   assert.equal(compactPill.getAttribute('data-ag-row-mode'), 'middle', 'hysteresis must hold middle mode without flip-flopping');
 });
+
+test('side and subagent fiber cascadeId extraction never crosses container boundaries', () => {
+  const telemetrySrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
+  const slice = telemetrySrc.slice(
+    telemetrySrc.indexOf('  function findElementFiber('),
+    telemetrySrc.indexOf('  function discoverConversationPanes(')
+  );
+  const tbStart = telemetrySrc.indexOf('  function extractToolbarStepMeta(');
+  const tbEnd = telemetrySrc.indexOf('  function matchTurnForToolbar(');
+  const tbSlice = telemetrySrc.slice(tbStart, tbEnd);
+
+  const ctx = vm.createContext({
+    AG_UUID_RE: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    extractCascadeId: () => '99999999-9999-4999-8999-999999999999'
+  });
+  vm.runInContext(
+    slice +
+      '\n' +
+      tbSlice +
+      '\nthis.extractBoxFiberCascadeId = extractBoxFiberCascadeId; this.extractSideCascadeId = extractSideCascadeId; this.extractSubagentCascadeId = extractSubagentCascadeId; this.extractToolbarStepMeta = extractToolbarStepMeta;',
+    ctx
+  );
+
+  const mainCid = '11111111-1111-4111-8111-111111111111';
+  const sideCid = '22222222-2222-4222-8222-222222222222';
+  const subCid = '33333333-3333-4333-8333-333333333333';
+
+  // Case 1: sideContent has no data-cascade-id, inner fiber owns sideCid, outer fiber owns mainCid
+  const outerFiber = { memoizedProps: { cascadeId: mainCid }, return: null };
+  const sideContent = {
+    querySelector: () => null,
+    contains: (el) => el === boxInside,
+    __reactFiber$test: { memoizedProps: {}, return: outerFiber }
+  };
+  const innerFiber = {
+    memoizedProps: { value: { agentStateProvider: { getState: () => ({ conversationId: sideCid }) } } },
+    return: sideContent.__reactFiber$test
+  };
+  const boxInside = {
+    closest: () => null,
+    __reactFiber$test: { memoizedProps: {}, return: innerFiber }
+  };
+  assert.equal(ctx.extractSideCascadeId(sideContent, boxInside), sideCid);
+
+  // Case 2: inner fiber has no cascadeId; outer main fiber must NOT leak across sideContent boundary
+  const blankSideContent = {
+    querySelector: () => null,
+    contains: () => false,
+    __reactFiber$test: { memoizedProps: {}, return: outerFiber }
+  };
+  const blankBox = {
+    closest: () => ({ getAttribute: () => mainCid }), // outside sideContent
+    __reactFiber$test: { memoizedProps: {}, return: blankSideContent.__reactFiber$test }
+  };
+  assert.equal(ctx.extractSideCascadeId(blankSideContent, blankBox), '');
+
+  // Case 3: subagent boundary resolves subCid inside boundary, never leaks outer mainCid
+  const subpane = {
+    querySelector: () => null,
+    getAttribute: () => '',
+    contains: () => false,
+    __reactFiber$test: { memoizedProps: {}, return: outerFiber }
+  };
+  const subInner = {
+    memoizedProps: { conversationId: subCid },
+    return: subpane.__reactFiber$test
+  };
+  const subBox = {
+    closest: () => null,
+    __reactFiber$test: { memoizedProps: {}, return: subInner }
+  };
+  assert.equal(ctx.extractSubagentCascadeId(subpane, subBox), subCid);
+  const subMissingBox = {
+    closest: () => null,
+    __reactFiber$test: { memoizedProps: {}, return: subpane.__reactFiber$test }
+  };
+  assert.equal(ctx.extractSubagentCascadeId(subpane, subMissingBox), '');
+
+  // Case 4: toolbar inside sideTab stops at sideTab fiber and never steals outer mainCid
+  const mainIEcFiber = {
+    memoizedProps: { cascadeId: mainCid, trajectorySteps: [{}], trajectoryLength: 1 },
+    return: null
+  };
+  const sideTabEl = {
+    getAttribute: () => '',
+    contains: () => false,
+    __reactFiber$test: { memoizedProps: {}, return: mainIEcFiber }
+  };
+  const tbEl = {
+    closest: (sel) => (sel.includes('side-question-tab-conversation') ? sideTabEl : null),
+    __reactFiber$test: {
+      memoizedProps: { steps: [{ metadata: { sourceTrajectoryStepInfo: { stepIndex: 1 } } }], showThumbsUpDown: true },
+      return: sideTabEl.__reactFiber$test
+    }
+  };
+  const meta = ctx.extractToolbarStepMeta(tbEl);
+  assert.equal(meta?.cascadeId, '');
+  assert.equal(meta?.maxStep, 1);
+});

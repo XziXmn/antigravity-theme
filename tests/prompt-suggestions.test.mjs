@@ -5,12 +5,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
+  PROMPT_SUGGEST_SYSTEM_INSTRUCTION,
+  cleanOrphanedPromptSuggestDbs,
   cleanPromptSuggestionText,
   createPromptSuggestionEngine
 } from '../core/daemon/prompt-suggest.mjs';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function createMockChild(bin, args) {
   const child = new EventEmitter();
@@ -893,10 +899,10 @@ function createPromptSuggestionsHarness() {
   vm.runInContext(PROMPT_SUGGESTIONS_SOURCE, context, { filename: '70-prompt-suggestions.js' });
   vm.runInContext('mountPromptSuggestions();', context, { filename: 'mount-prompt-suggestions.js' });
 
-  function makePane({ cascadeId, userText = '', assistantText = '' }) {
+  function makePane({ cascadeId, isSide = false, userText = '', assistantText = '' }) {
     const view = doc.createElement('div');
-    view.setAttribute('data-testid', 'conversation-view');
-    view.setAttribute('data-cascade-id', cascadeId || 'conv-test');
+    view.setAttribute('data-testid', isSide ? 'side-question-tab-content' : 'conversation-view');
+    if (!isSide) view.setAttribute('data-cascade-id', cascadeId || 'conv-test');
 
     const userEl = doc.createElement('div');
     userEl.setAttribute('data-testid', 'user-message-content');
@@ -912,9 +918,22 @@ function createPromptSuggestionsHarness() {
     editor.appendChild(doc.createElement('p'));
     host.appendChild(editor);
 
-    view.appendChild(userEl);
-    view.appendChild(assistantEl);
-    view.appendChild(host);
+    if (isSide) {
+      const convContainer = doc.createElement('div');
+      convContainer.setAttribute('data-testid', 'side-question-tab-conversation');
+      convContainer.setAttribute('data-cascade-id', cascadeId || 'side-test');
+      const composerContainer = doc.createElement('div');
+      composerContainer.setAttribute('data-testid', 'side-question-tab-composer');
+      convContainer.appendChild(userEl);
+      convContainer.appendChild(assistantEl);
+      composerContainer.appendChild(host);
+      view.appendChild(convContainer);
+      view.appendChild(composerContainer);
+    } else {
+      view.appendChild(userEl);
+      view.appendChild(assistantEl);
+      view.appendChild(host);
+    }
 
     return {
       view,
@@ -972,6 +991,7 @@ function createPromptSuggestionsHarness() {
     window: win,
     body: doc.body,
     observers,
+    rafs,
     requests,
     makePane,
     triggerObserver,
@@ -983,12 +1003,13 @@ function createPromptSuggestionsHarness() {
       const textEl = overlay.querySelector('.ag-prompt-ghost-text');
       return textEl ? textEl.textContent : '';
     },
-    finishGeneration(pane) {
-      pane.setGenerating(true);
-      triggerObserver(pane.view);
+    finishGeneration(...panes) {
+      const list = panes.filter(Boolean);
+      for (const pane of list) pane.setGenerating(true);
+      for (const pane of list) triggerObserver(pane.view);
       flushTimers({ maxDelay: 1000 });
-      pane.setGenerating(false);
-      triggerObserver(pane.view);
+      for (const pane of list) pane.setGenerating(false);
+      for (const pane of list) triggerObserver(pane.view);
       flushTimers({ maxDelay: 1000 });
     }
   };
@@ -1130,4 +1151,429 @@ test('backend suggestion cache is keyed by model so switching promptSuggestionMo
 
   engine.stop({ terminateAll: true });
   spawned[1].finishExit(0, 'SIGTERM');
+});
+
+// ---------------------------------------------------------------------------
+// Prompt suggestions: IME isolation, ghost overlay CSS, startup orphan cleanup
+// ---------------------------------------------------------------------------
+const UUID_A = '12d18da9-1e97-4b6a-b2d0-ee99996f225d';
+const UUID_B = '7b026256-a585-4f15-96f9-ef0550431ed4';
+const UUID_C = 'b5771a1b-4c2e-4f88-9a01-112233445566';
+
+function showImeTestSuggestions(h, ...panes) {
+  for (const pane of panes) h.body.appendChild(pane.view);
+  h.finishGeneration(...panes);
+  for (const request of h.requests) {
+    h.window.__ag_on_prompt_suggestion(request.reqId, { ok: true, suggestion: `Review ${request.conversationId}` });
+  }
+}
+
+test('IME keyCode 229 hides the active editor suggestion until the next frame or composition end', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'ime-active', userText: 'Update the component', assistantText: 'The component update is complete.'
+  });
+  showImeTestSuggestions(h, pane);
+  pane.editor.focus();
+  const visibleText = () => h.getVisibleOverlayText(pane.host);
+  const key229 = () => h.document.dispatchEvent('keydown', { key: 'Enter', keyCode: 229 });
+  assert.equal(visibleText(), 'Review ime-active');
+
+  assert.equal(key229().defaultPrevented, false);
+  assert.equal(visibleText(), '');
+  key229();
+  assert.equal(h.rafs.size, 1);
+  h.flushRafs();
+  assert.equal(visibleText(), 'Review ime-active');
+
+  key229();
+  h.document.dispatchEvent('compositionstart');
+  h.flushRafs();
+  assert.equal(visibleText(), '');
+  assert.equal(h.document.dispatchEvent('keydown', { key: 'Tab' }).defaultPrevented, false);
+  h.document.dispatchEvent('compositionend');
+  assert.equal(visibleText(), '');
+  h.flushRafs();
+  assert.equal(visibleText(), 'Review ime-active');
+
+  h.document.activeElement = h.body;
+  key229();
+  assert.equal(visibleText(), '');
+  h.document.dispatchEvent('compositionstart');
+  assert.equal(visibleText(), '');
+  h.document.dispatchEvent('compositionend');
+  h.flushRafs();
+  assert.equal(visibleText(), 'Review ime-active');
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('IME events in the main pane leave the split-screen side pane suggestion visible', () => {
+  const h = createPromptSuggestionsHarness();
+  const main = h.makePane({
+    cascadeId: 'ime-main', userText: 'Update the main pane', assistantText: 'The main pane update is complete.'
+  });
+  const side = h.makePane({
+    cascadeId: 'ime-side', isSide: true, userText: 'Update the side pane', assistantText: 'The side pane update is complete.'
+  });
+  showImeTestSuggestions(h, main, side);
+  const assertOverlays = (mainText) => {
+    assert.equal(h.getVisibleOverlayText(main.host), mainText);
+    assert.equal(h.getVisibleOverlayText(side.host), 'Review ime-side');
+  };
+  assertOverlays('Review ime-main');
+
+  // The composition target can be inside the main editor even after focus moves to the side pane.
+  side.editor.focus();
+  const target = { parentElement: main.editor };
+  h.document.dispatchEvent('keydown', { keyCode: 229, target });
+  assertOverlays('');
+  h.flushRafs();
+  assertOverlays('Review ime-main');
+
+  h.document.dispatchEvent('compositionstart', { target });
+  assertOverlays('');
+  h.document.dispatchEvent('compositionend', { target });
+  assertOverlays('');
+  h.flushRafs();
+  assertOverlays('Review ime-main');
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('IME events in an unrelated input leave the chat suggestion visible', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'ime-chat', userText: 'Update the chat', assistantText: 'The chat update is complete.'
+  });
+  showImeTestSuggestions(h, pane);
+  const search = h.document.createElement('input');
+  h.body.appendChild(search);
+  const visibleText = () => h.getVisibleOverlayText(pane.host);
+
+  for (const activeElement of [search, h.body]) {
+    h.document.activeElement = activeElement;
+    h.document.dispatchEvent('keydown', { keyCode: 229, target: search });
+    assert.equal(visibleText(), 'Review ime-chat');
+    h.document.dispatchEvent('compositionstart', { target: search });
+    assert.equal(visibleText(), 'Review ime-chat');
+    h.document.dispatchEvent('compositionend', { target: search });
+    assert.equal(h.rafs.size, 0);
+  }
+  search.focus();
+  h.document.dispatchEvent('keydown', { keyCode: 229 });
+  assert.equal(visibleText(), 'Review ime-chat');
+  h.document.dispatchEvent('compositionstart');
+  assert.equal(visibleText(), 'Review ime-chat');
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('all three composer toolbar rules exclude the prompt ghost overlay and its descendants', () => {
+  const css = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '00-base.css'), 'utf8');
+  const rules = [...css.matchAll(/^([^\n]*antigravity[^\n]+) \{\n  (?:color: var\(--ag-composer-(?:top|ctrl)-fg,|font-weight: 500 !important;)/gm)];
+  assert.equal(rules.length, 3);
+  for (const [, selector] of rules) {
+    assert.ok(selector.endsWith(':not(.ag-prompt-ghost-overlay):not(.ag-prompt-ghost-overlay *)'), selector);
+  }
+});
+
+async function flushAsyncWork() {
+  for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
+}
+
+async function orphanDbFixture(t) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const conversationsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-orphan-db-'));
+  t.after(() => fs.rmSync(conversationsDir, { recursive: true, force: true }));
+  const now = Date.now();
+  const age = (file, ms = 120_000) => fs.utimesSync(file, new Date(now - ms), new Date(now - ms));
+  const header = PROMPT_SUGGEST_SYSTEM_INSTRUCTION.split('\n')[0];
+  // Fixture strings fit a two-byte protobuf length varint.
+  const field = (tag, bytes) => Buffer.concat([
+    Buffer.from([...tag, ...(bytes.length < 128 ? [bytes.length] : [(bytes.length & 127) | 128, bytes.length >>> 7])]),
+    bytes
+  ]);
+  const userPrompt = (text) => field([0x9a, 0x01], field([0x12], Buffer.from(text)));
+  function writeDb(cid, steps = [[14, userPrompt(header)]], { wal = false, walCheckpointed = false } = {}) {
+    const file = path.join(conversationsDir, `${cid}.db`);
+    const source = wal && !walCheckpointed ? `${file}.fixture` : file;
+    const db = new DatabaseSync(source);
+    try {
+      if (wal) db.exec('PRAGMA journal_mode=WAL');
+      db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)');
+      const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?)');
+      steps.forEach(([type, payload], idx) => insert.run(idx, type, payload));
+      if (wal && !walCheckpointed) {
+        // Snapshot before close so SQLite leaves uncheckpointed commits in the WAL.
+        for (const suffix of ['', '-wal', '-shm']) {
+          fs.copyFileSync(`${source}${suffix}`, `${file}${suffix}`);
+          age(`${file}${suffix}`);
+        }
+      }
+    } finally {
+      db.close();
+    }
+    age(file);
+    return file;
+  }
+  return { DatabaseSync, conversationsDir, now: () => now, age, header, userPrompt, writeDb };
+}
+
+test('startup cleanup recognizes current and historical worker headers in the first user step', async (t) => {
+  const { DatabaseSync, conversationsDir, now, header, userPrompt, writeDb } = await orphanDbFixture(t);
+  const current = writeDb(UUID_A);
+  const historical = writeDb(UUID_B.toUpperCase(), [[14, userPrompt('你是一个聊天输入框的「下一句提示词预测器」')]], { wal: true });
+  const fallback = writeDb('11111111-1111-1111-1111-111111111111', [[14, Buffer.from(`\u0000 ${header}`)]]);
+  const ordinary = writeDb(UUID_C, [
+    [15, userPrompt(header)],
+    [14, userPrompt(`Explain what this means: ${header}`)],
+    [14, userPrompt(header)]
+  ]);
+  const oversizedFirst = writeDb('22222222-2222-2222-2222-222222222222', [
+    [14, Buffer.alloc(65537)], [14, userPrompt(header)]
+  ]);
+  const removed = [current, historical, fallback, `${historical}-wal`, `${historical}-shm`];
+  const bytesReclaimed = removed.reduce((total, file) => total + fs.statSync(file).size, 0);
+
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs({ conversationsDir, getDatabaseSync: () => DatabaseSync, now }), {
+    scanned: 5, cleaned: 3, bytesReclaimed, skipped: 2
+  });
+  for (const file of removed) assert.equal(fs.existsSync(file), false, file);
+  for (const file of [ordinary, oversizedFirst]) assert.equal(fs.existsSync(file), true, file);
+});
+
+test('startup cleanup skips excluded, recent, and unreadable DBs and caps the scan', async (t) => {
+  const { DatabaseSync, conversationsDir, now, age, writeDb } = await orphanDbFixture(t);
+  const excluded = writeDb(UUID_A.toUpperCase());
+  const recent = writeDb(UUID_B);
+  age(recent, 1000);
+  const recentWal = writeDb(UUID_C);
+  fs.writeFileSync(`${recentWal}-wal`, '');
+  age(`${recentWal}-wal`, 1000);
+  const corrupt = path.join(conversationsDir, '11111111-1111-1111-1111-111111111111.db');
+  fs.writeFileSync(corrupt, 'invalid SQLite file');
+  age(corrupt);
+  const opts = { conversationsDir, getDatabaseSync: () => DatabaseSync, excludeIds: new Set([UUID_A]), now };
+  const empty = { scanned: 0, cleaned: 0, bytesReclaimed: 0, skipped: 0 };
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs({ ...opts, maxScan: 1 }), { ...empty, scanned: 1, skipped: 1 });
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs(opts), { ...empty, scanned: 4, skipped: 4 });
+  for (const file of [excluded, recent, recentWal, `${recentWal}-wal`, corrupt]) assert.equal(fs.existsSync(file), true, file);
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs({ ...opts, getDatabaseSync: () => null }), empty);
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs({ ...opts, conversationsDir: path.join(conversationsDir, 'missing') }), empty);
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs({ ...opts, conversationsDir: '' }), empty);
+});
+
+test('startup cleanup closes SQLite before unlink and skips a DB Windows refuses to remove', async (t) => {
+  const { DatabaseSync, conversationsDir, now, writeDb } = await orphanDbFixture(t);
+  const blocked = writeDb(UUID_A);
+  const other = writeDb(UUID_B);
+  const size = fs.statSync(other).size;
+  let open = false;
+  class ObservedDb {
+    constructor(...args) {
+      this.db = new DatabaseSync(...args);
+      open = true;
+    }
+    prepare(sql) { return this.db.prepare(sql); }
+    close() {
+      this.db.close();
+      open = false;
+    }
+  }
+  const attempts = [];
+  const fsImpl = { ...fs, rmSync(file, options) {
+    attempts.push([file, open]);
+    if (file === blocked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    fs.rmSync(file, options);
+  } };
+  assert.deepEqual(await cleanOrphanedPromptSuggestDbs({ conversationsDir, getDatabaseSync: () => ObservedDb, fsImpl, now }), {
+    scanned: 2, cleaned: 1, bytesReclaimed: size, skipped: 1
+  });
+  assert.deepEqual(attempts.sort(), [[blocked, false], [other, false]].sort());
+  assert.equal(fs.existsSync(blocked), true);
+  assert.equal(fs.existsSync(other), false);
+});
+
+test('startup cleanup prefers batched agy conversations clean --yes before rmSync fallback and respects Windows .cmd shell', async (t) => {
+  const { DatabaseSync, conversationsDir, now, writeDb } = await orphanDbFixture(t);
+  const f1 = writeDb(UUID_A);
+  const f2 = writeDb(UUID_B);
+  const f3 = writeDb(UUID_C);
+  const totalBytes = [f1, f2, f3].reduce((acc, f) => acc + fs.statSync(f).size, 0);
+  let dbOpen = false;
+  class ObservedDb {
+    constructor(...args) {
+      this.db = new DatabaseSync(...args);
+      dbOpen = true;
+    }
+    prepare(sql) { return this.db.prepare(sql); }
+    close() {
+      this.db.close();
+      dbOpen = false;
+    }
+  }
+
+  const cliCalls = [];
+  const res = await cleanOrphanedPromptSuggestDbs({
+    conversationsDir,
+    getDatabaseSync: () => ObservedDb,
+    agyBin: 'C:\\Users\\demo\\agy.cmd',
+    platform: 'win32',
+    chunkSize: 2,
+    now,
+    execFileImpl: async (bin, args, opts) => {
+      assert.equal(dbOpen, false, 'SQLite handles must be closed before invoking agy CLI');
+      cliCalls.push({ bin, args, shell: opts.shell, windowsHide: opts.windowsHide });
+      // First chunk succeeds via CLI; second chunk throws to exercise rmSync fallback
+      if (cliCalls.length === 1) {
+        for (const cid of args.slice(3)) {
+          fs.rmSync(path.join(conversationsDir, `${cid}.db`), { force: true });
+        }
+        return { stdout: '', stderr: '' };
+      }
+      throw new Error('simulated cli failure');
+    }
+  });
+
+  assert.equal(cliCalls.length, 2, '3 orphans with chunkSize=2 must batch into 2 CLI calls');
+  assert.equal(cliCalls[0].bin, 'C:\\Users\\demo\\agy.cmd');
+  assert.deepEqual(cliCalls[0].args.slice(0, 3), ['conversations', 'clean', '--yes']);
+  assert.equal(cliCalls[0].args.length, 5);
+  assert.equal(cliCalls[0].shell, true);
+  assert.equal(cliCalls[0].windowsHide, true);
+  assert.equal(cliCalls[1].args.length, 4);
+  assert.deepEqual(res, { scanned: 3, cleaned: 3, bytesReclaimed: totalBytes, skipped: 0 });
+  for (const file of [f1, f2, f3]) assert.equal(fs.existsSync(file), false, file);
+});
+
+test('startup cleanup cleans cleanly-closed WAL-mode orphan DBs without creating -wal/-shm sidecars on ordinary WAL DBs', async (t) => {
+  const { DatabaseSync, conversationsDir, now, userPrompt, writeDb } = await orphanDbFixture(t);
+  const walOrphan = writeDb(UUID_A, undefined, { wal: true, walCheckpointed: true });
+  const walOrdinary = writeDb(UUID_B, [[14, userPrompt('Regular user conversation')]], { wal: true, walCheckpointed: true });
+  assert.equal(fs.existsSync(`${walOrphan}-wal`), false);
+  assert.equal(fs.existsSync(`${walOrdinary}-wal`), false);
+  const expectedBytes = fs.statSync(walOrphan).size;
+
+  const res = await cleanOrphanedPromptSuggestDbs({
+    conversationsDir,
+    getDatabaseSync: () => DatabaseSync,
+    now
+  });
+  assert.deepEqual(res, { scanned: 2, cleaned: 1, bytesReclaimed: expectedBytes, skipped: 1 });
+  assert.equal(fs.existsSync(walOrphan), false, 'cleanly-closed WAL orphan DB must not be self-skipped by readOnly -wal creation');
+  assert.equal(fs.existsSync(walOrdinary), true);
+  assert.equal(fs.existsSync(`${walOrdinary}-wal`), false, 'scanning ordinary WAL DB must not leave a 0-byte -wal sidecar');
+  assert.equal(fs.existsSync(`${walOrdinary}-shm`), false, 'scanning ordinary WAL DB must not leave a -shm sidecar');
+
+  // Simulate Node 22.13–22.14 where node:sqlite does not enable SQLITE_OPEN_URI (file://...?immutable=1 throws).
+  class NoUriDatabaseSync extends DatabaseSync {
+    constructor(location, options) {
+      if (String(location).startsWith('file:')) {
+        throw new Error('unable to open database file');
+      }
+      super(location, options);
+    }
+  }
+  const rollbackOrphan = writeDb(UUID_C);
+  const walOrphan2 = writeDb(UUID_A, undefined, { wal: true, walCheckpointed: true });
+  const expectedFallbackBytes = fs.statSync(rollbackOrphan).size + fs.statSync(walOrphan2).size;
+  const fallbackRes = await cleanOrphanedPromptSuggestDbs({
+    conversationsDir,
+    getDatabaseSync: () => NoUriDatabaseSync,
+    now
+  });
+  assert.deepEqual(fallbackRes, { scanned: 3, cleaned: 2, bytesReclaimed: expectedFallbackBytes, skipped: 1 });
+  assert.equal(fs.existsSync(rollbackOrphan), false);
+  assert.equal(fs.existsSync(walOrphan2), false);
+  assert.equal(fs.existsSync(walOrdinary), true);
+  assert.equal(fs.existsSync(`${walOrdinary}-wal`), false, 'Node 22.14 fallback must not leave a 0-byte -wal sidecar');
+  assert.equal(fs.existsSync(`${walOrdinary}-shm`), false, 'Node 22.14 fallback must not leave a -shm sidecar');
+});
+
+test('engine schedules startup cleanup once, uses agy CLI clean when available, and protects a live worker conversation', async (t) => {
+  const { DatabaseSync, conversationsDir, now, writeDb } = await orphanDbFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const active = writeDb(UUID_A);
+  const orphan = writeDb(UUID_B);
+  let dirReads = 0;
+  const cliCalls = [];
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    platform: 'darwin',
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const child = createMockChild(bin, args);
+      spawned.push(child);
+      return child;
+    },
+    execFileImpl: async (bin, args) => {
+      cliCalls.push({ bin, args });
+      for (const cid of args.slice(3)) {
+        fs.rmSync(path.join(conversationsDir, `${cid}.db`), { force: true });
+      }
+      return { stdout: '', stderr: '' };
+    },
+    getConversationsDirs: () => {
+      dirReads += 1;
+      return [conversationsDir, conversationsDir];
+    },
+    getDatabaseSync: () => DatabaseSync,
+    orphanCleanupDelayMs: 20,
+    now
+  });
+  t.after(() => {
+    engine.stop({ terminateAll: true });
+    for (const child of spawned) if (child.exitCode === null) child.finishExit(0, 'SIGTERM');
+  });
+  engine.syncState();
+  assert.equal(spawned.length, 1);
+  spawned[0].emitStdout({ event: 'init', conversation_id: UUID_A });
+  t.mock.timers.tick(19);
+  await flushAsyncWork();
+  assert.equal(fs.existsSync(orphan), true);
+  t.mock.timers.tick(1);
+  await flushAsyncWork();
+  assert.deepEqual(cliCalls, [{ bin: '/usr/local/bin/agy', args: ['conversations', 'clean', '--yes', UUID_B] }]);
+  assert.equal(fs.existsSync(orphan), false);
+  assert.equal(fs.existsSync(active), true);
+  const later = writeDb(UUID_C);
+  engine.syncState();
+  t.mock.timers.tick(20);
+  await flushAsyncWork();
+  assert.equal(dirReads, 1);
+  assert.equal(fs.existsSync(later), true);
+});
+
+test('engine cancels pending startup cleanup on disable and full stop', async (t) => {
+  const { DatabaseSync, conversationsDir, now, writeDb } = await orphanDbFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const orphan = writeDb(UUID_A);
+  const modules = { promptSuggestions: true };
+  const engine = createPromptSuggestionEngine({
+    platform: 'darwin',
+    getConfig: () => ({ enabled: true, modules }),
+    resolveBin: () => '',
+    getConversationsDirs: () => [conversationsDir],
+    getDatabaseSync: () => DatabaseSync,
+    orphanCleanupDelayMs: 20,
+    now
+  });
+  t.after(() => engine.stop({ terminateAll: true }));
+  engine.syncState();
+  modules.promptSuggestions = false;
+  engine.syncState();
+  modules.promptSuggestions = true;
+  t.mock.timers.tick(20);
+  await flushAsyncWork();
+  assert.equal(fs.existsSync(orphan), true);
+
+  engine.syncState();
+  engine.stop({ terminateAll: true });
+  t.mock.timers.tick(20);
+  await flushAsyncWork();
+  assert.equal(fs.existsSync(orphan), true);
+
+  engine.syncState();
+  t.mock.timers.tick(20);
+  await flushAsyncWork();
+  assert.equal(fs.existsSync(orphan), false);
 });

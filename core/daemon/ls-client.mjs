@@ -19,7 +19,9 @@ const LS_EFFORT_RANK = Object.freeze({
   medium: 3,
   high: 4,
   xhigh: 5,
-  max: 6
+  max: 6,
+  ultra: 7,
+  persistent: 8
 });
 
 const LS_EFFORT_DISPLAY = Object.freeze({
@@ -28,7 +30,9 @@ const LS_EFFORT_DISPLAY = Object.freeze({
   medium: 'Medium',
   high: 'High',
   xhigh: 'Extra High',
-  max: 'Max'
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Persistent'
 });
 
 function normalizeLsEffortKey(raw) {
@@ -39,6 +43,8 @@ function normalizeLsEffortKey(raw) {
   if (low === 'high') return 'high';
   if (low === 'xhigh' || low === 'extrahigh' || low === 'extra') return 'xhigh';
   if (low === 'max') return 'max';
+  if (low === 'ultra') return 'ultra';
+  if (low === 'persistent') return 'persistent';
   return '';
 }
 
@@ -86,8 +92,8 @@ export function parseLsAvailableModelFamilies(rawJson) {
     const displayName = String(item.label || id).trim();
     models.push({ id, label: displayName });
 
-    const effMatch = displayName.match(/^(.*?)\s*\((Minimal|Low|Medium|High|XHigh|Extra\s*High|Max)\)\s*$/i);
-    const idEffortMatch = id.match(/-(minimal|low|medium|high|xhigh|max)$/i);
+    const effMatch = displayName.match(/^(.*?)\s*\((Minimal|Low|Medium|High|XHigh|Extra\s*High|Max|Ultra|Persistent)\)\s*$/i);
+    const idEffortMatch = id.match(/-(minimal|low|medium|high|xhigh|max|ultra|persistent)$/i);
     const effKey = effMatch
       ? normalizeLsEffortKey(effMatch[2])
       : idEffortMatch

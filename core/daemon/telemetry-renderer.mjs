@@ -644,14 +644,14 @@ export function shortModelDisplaySafe(name) {
   // 3) 网关路径只留最后一段：provider/org/model
   if (s.includes('/')) s = s.slice(s.lastIndexOf('/') + 1);
   // 4) 冒号档位：:max / :xhigh / :thinking
-  s = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|latest|thinking)\s*$/i, '');
+  s = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent|latest|thinking)\s*$/i, '');
   s = s.replace(/\s+/g, ' ').trim();
 
   // 5) 日期戳与短横档位尾缀，允许二者叠加（claude-opus-4-6-20260115-high）
   for (let guard = 0; guard < 4; guard++) {
     const before = s;
     s = s.replace(/[-_](?:20\d{6}|20\d{2}[-_]\d{2}[-_]\d{2})\s*$/i, '');
-    s = s.replace(/[-_](?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|trial|latest|thinking|n)\s*$/i, '');
+    s = s.replace(/[-_](?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent|trial|latest|thinking|n)\s*$/i, '');
     if (s === before) break;
   }
   s = s.trim();

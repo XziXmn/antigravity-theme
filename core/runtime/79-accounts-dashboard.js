@@ -1827,10 +1827,10 @@
             const displayEmail = maskEmail(a.email, masked);
             const fp = a.deviceProfile || null;
             const cardHostMode = ov?.deviceHostMode || 'v1';
-            // Disk match is not liveness on 2.x: a written profile still needs the host restarted.
-            // Only the active account can be "restart pending"; idle accounts just switch on next use.
+            // Disk match is only liveness for the active account: a written profile still needs the host
+            // restarted, and every idle account simply picks its fingerprint up on the next switch.
             const isFpRestart = Boolean(a.isActive && fp && a.deviceProfileApplied && a.deviceProfileRestartRequired);
-            const isFpApplied = Boolean(fp && a.deviceProfileApplied && !isFpRestart);
+            const isFpApplied = Boolean(a.isActive && fp && a.deviceProfileApplied && !isFpRestart);
             const isFpMismatch = Boolean(a.isActive && fp && !a.deviceProfileApplied);
             const fpTip = fp
               ? cardHostMode === 'v2'

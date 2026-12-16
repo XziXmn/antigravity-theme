@@ -137,11 +137,82 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
-function atomicWriteJson(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+const TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const DEFAULT_RENAME_RETRY_DELAYS_MS = [15, 40, 100];
+
+function sleepSyncMs(ms) {
+  const delay = Math.max(0, Math.round(Number(ms) || 0));
+  if (delay <= 0) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+  } catch {}
+}
+
+export function atomicWriteJson(filePath, data, { retryDelaysMs = DEFAULT_RENAME_RETRY_DELAYS_MS, fsImpl = fs } = {}) {
+  const content = JSON.stringify(data, null, 2) + '\n';
+  try {
+    if (fsImpl.existsSync(filePath) && fsImpl.readFileSync(filePath, 'utf8') === content) {
+      return false;
+    }
+  } catch {}
+  fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, filePath);
+  fsImpl.writeFileSync(tmp, content, 'utf8');
+  const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : DEFAULT_RENAME_RETRY_DELAYS_MS;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fsImpl.renameSync(tmp, filePath);
+        return true;
+      } catch (err) {
+        const code = String(err?.code || '').toUpperCase();
+        if (!TRANSIENT_LOCK_CODES.has(code) || attempt >= delays.length) {
+          throw err;
+        }
+        sleepSyncMs(delays[attempt]);
+      }
+    }
+  } catch (err) {
+    try {
+      fsImpl.unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+}
+
+function stripQuotaWindowJitter(win) {
+  if (!win || typeof win !== 'object') return win;
+  const { resetInSec: _ignored, ...rest } = win;
+  return rest;
+}
+
+function storeMaterialFingerprint(store) {
+  if (!store || typeof store !== 'object') return '';
+  const accounts = Array.isArray(store.accounts)
+    ? store.accounts.map((a) => {
+        if (!a || typeof a !== 'object') return a;
+        const { updatedAt: _u, lastQuota, ...rest } = a;
+        if (!lastQuota || typeof lastQuota !== 'object') {
+          return { ...rest, lastQuota };
+        }
+        const groups = Array.isArray(lastQuota.groups)
+          ? lastQuota.groups.map((g) =>
+              g && typeof g === 'object'
+                ? {
+                    ...g,
+                    fiveHour: stripQuotaWindowJitter(g.fiveHour),
+                    weekly: stripQuotaWindowJitter(g.weekly)
+                  }
+                : g
+            )
+          : lastQuota.groups;
+        const buckets = Array.isArray(lastQuota.buckets)
+          ? lastQuota.buckets.map((b) => stripQuotaWindowJitter(b))
+          : lastQuota.buckets;
+        return { ...rest, lastQuota: { ...lastQuota, groups, buckets } };
+      })
+    : store.accounts;
+  return JSON.stringify({ ...store, accounts });
 }
 
 function normalizeAutoSwitch(raw = {}) {
@@ -205,6 +276,61 @@ export function createAccountsManager({
       }
     } catch {}
   }
+
+  /**
+   * Antigravity 2.40+ keeps two credential slots and picks one through a marker file. Before this
+   * daemon understood unified slots it wrote legacy-only during a switch, so the host restarted into
+   * the *previous* unified account and `evaluatePendingSwitch` quarantined an innocent target. This
+   * one-shot migration lifts only quarantines whose saved credential is a clean, non-unified, same-email
+   * token stored in its own vault slot and provably unrelated to the live unified credential.
+   */
+  function healUnifiedSlotFalseQuarantine() {
+    if (!vault || !vault.getCapability?.().supported) return;
+    if (typeof vault.readSlotInfo !== 'function' || typeof vault.hasUnifiedSessionFlag !== 'function') return;
+    if (typeof vault.readSavedInfo !== 'function') return;
+    const store = loadStore();
+    if (store.unifiedSlotQuarantineHealV1) return;
+    const quarantined = store.accounts.filter((a) => a.quarantined);
+    if (!quarantined.length) return;
+
+    const hasFlag = Boolean(vault.hasUnifiedSessionFlag());
+    const unifiedInfo = vault.readSlotInfo('unified');
+    if (!hasFlag && !unifiedInfo?.exists) return;
+    if (!unifiedInfo?.exists || !unifiedInfo.email || unifiedInfo.emailConflict) return;
+    const unifiedEmail = normalizeCredEmail(unifiedInfo.email);
+
+    const healed = [];
+    for (const account of quarantined) {
+      const saved = vault.readSavedInfo(account.id);
+      if (!saved?.exists) continue;
+      if (saved.emailConflict) continue;
+      if (saved.emailSource === 'unverified-jwt') continue;
+      const accountEmail = normalizeCredEmail(account.email);
+      if (!accountEmail || normalizeCredEmail(saved.email) !== accountEmail) continue;
+      // A unified-marked save proves the account's token was already slotted correctly.
+      if (saved.unified) continue;
+      if (unifiedEmail === accountEmail) continue;
+      if (hashesCollide(saved.hash, saved.refreshHash, unifiedInfo.hash, unifiedInfo.refreshHash)) continue;
+      unquarantineAccount(account);
+      account.hasCredential = true;
+      if (saved.hash) account.credHash = saved.hash;
+      if (saved.refreshHash) account.refreshHash = saved.refreshHash;
+      healed.push(accountEmail);
+    }
+    if (!healed.length) return;
+
+    const healedSet = new Set(healed);
+    if (store.lastSwitchMismatch && healedSet.has(normalizeCredEmail(store.lastSwitchMismatch.expectedEmail))) {
+      store.lastSwitchMismatch = null;
+    }
+    store.unifiedSlotQuarantineHealV1 = true;
+    saveStore(store);
+    log(`[Accounts] Lifted ${healed.length} false quarantine(s) caused by the 2.40 unified credential slot: ${healed.join(', ')}`);
+  }
+
+  try {
+    healUnifiedSlotFalseQuarantine();
+  } catch {}
 
   function getDeviceStorageOpts() {
     const raw = typeof deviceStorageOpts === 'function' ? deviceStorageOpts() : deviceStorageOpts;
@@ -395,6 +521,7 @@ export function createAccountsManager({
       pendingSwitch: sanitizePendingSwitch(raw.pendingSwitch, nowFn()),
       deviceRestartPending: sanitizeDeviceRestartPending(raw.deviceRestartPending),
       lastSwitchMismatch: raw.lastSwitchMismatch && typeof raw.lastSwitchMismatch === 'object' ? raw.lastSwitchMismatch : null,
+      unifiedSlotQuarantineHealV1: Boolean(raw.unifiedSlotQuarantineHealV1),
       lastAutoSwitchAtMs: Number(raw.lastAutoSwitchAtMs) || 0,
       autoSwitch: normalizeAutoSwitch(raw.autoSwitch),
       accounts
@@ -945,6 +1072,7 @@ export function createAccountsManager({
       ? activeAccount && !activeAccount.disabled ? [activeAccount] : []
       : store.accounts.filter((a) => a.id === accountId);
 
+    const beforeSig = storeMaterialFingerprint(store);
     const results = [];
     for (const account of targets) {
       results.push(await refreshOneAccountQuota(store, account, {
@@ -956,7 +1084,9 @@ export function createAccountsManager({
 
     if (isAll) lastRefreshAllAtMs = nowFn();
     if (isActiveOnly) lastRefreshActiveAtMs = nowFn();
-    saveStore(store);
+    if (!fs.existsSync(accountsPath) || storeMaterialFingerprint(store) !== beforeSig) {
+      saveStore(store);
+    }
     return { ok: true, results, overview: getOverview({ liveEmail }) };
   }
 

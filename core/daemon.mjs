@@ -193,6 +193,10 @@ const metricsReader = sqliteMetricsMod
 const promptSuggester = promptSuggestMod
   ? promptSuggestMod.createPromptSuggestionEngine({
       getConfig: () => bundleCtrl.getState().activeConfig,
+      getConversationsDirs: () => [...new Set(
+        bundleCtrl.getState().activeConfig.endpoints.map((ep) => ep.conversationsDir).filter(Boolean)
+      )],
+      getDatabaseSync: () => DatabaseSync,
       runOnce: cliOpts.runOnce,
       listLiveModels: async ({ force = false } = {}) => {
         if (lsClient && typeof lsClient.getAvailableModels === 'function') {

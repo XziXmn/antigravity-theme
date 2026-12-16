@@ -89,6 +89,16 @@ import {
 } from './plan-execute.mjs';
 
 
+export function extractModelFromV1Path(reqPath) {
+  const m = /^\/v1(?:beta)?\/models\/([^:?/]+)/i.exec(String(reqPath || '').trim());
+  if (!m || !m[1]) return '';
+  let decoded = m[1];
+  try {
+    decoded = decodeURIComponent(m[1]);
+  } catch {}
+  return decoded.replace(/^models\//i, '').trim();
+}
+
 export const MAGPIE_PREFIX_GATE_MIN_CHARS = 320;
 export const MAGPIE_PREFIX_GATE_MAX_CHARS = 800;
 export const MAGPIE_PREFIX_GATE_MAX_BUFFER_BYTES = 256 * 1024;
@@ -1618,8 +1628,8 @@ export function createFlowProxyServer({
   }
 
   async function handleNativeCompactionPassThrough(req, res, bodyBuf, reqPath, payload, flowCfg) {
-    const modelInPath = /^\/v1beta\/models\/([^:?/]+)/i.exec(reqPath)?.[1] || '';
-    const originalModel = String(payload?.model || payload?.request?.model || decodeURIComponent(modelInPath)).trim();
+    const pathModel = extractModelFromV1Path(reqPath);
+    const originalModel = String(payload?.model || payload?.request?.model || pathModel).trim();
     // 压缩一旦成功，下一轮必须重铺 seat：这里先算出会话键，两条分支都要用。
     const compactRawTraj = extractTrajectoryId(payload, req.headers);
     const compactResolved =
@@ -1842,7 +1852,9 @@ export function createFlowProxyServer({
       }
     }
 
-    const modelName = String(workingPayload?.model || workingPayload?.request?.model || '');
+    const modelName = String(
+      workingPayload?.model || workingPayload?.request?.model || extractModelFromV1Path(reqPath) || ''
+    ).trim();
     const modelRe = compileModelPattern(flowCfg.modelPattern);
     const modelMatchesRecovery = !modelRe || !modelName || modelRe.test(modelName);
     const customPrompt = resolveProxyCustomPrompt(flowCfg);
@@ -3905,7 +3917,7 @@ export function createFlowProxyServer({
     try {
       const dec = decodeRequestBody(bodyBuf, req.headers).buf;
       const parsed = JSON.parse(dec.toString('utf8'));
-      const model = String(parsed?.model || parsed?.request?.model || '').trim();
+      const model = String(parsed?.model || parsed?.request?.model || extractModelFromV1Path(reqPath) || '').trim();
       const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
       const idx = magpieBridge ? magpieBridge.getCatalogIndex() : null;
       const meta = idx?.variantsById?.get(model) || idx?.variantsByEnum?.get(model) || null;

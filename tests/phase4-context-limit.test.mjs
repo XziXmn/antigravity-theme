@@ -297,6 +297,237 @@ test('context limit module: the send wrapper stamps the resolved window', () => 
   assert.equal(calls[1][0].cascadeConfig.checkpointConfig.maxTokenLimit, undefined);
 });
 
+function makeMockProtoV2Host() {
+  const checkpointSchema = {
+    typeName: 'exa.cortex_pb.CheckpointConfig',
+    fields: [
+      { localName: 'tokenThreshold', defaultValue: 0 },
+      { localName: 'maxTokenLimit', defaultValue: 0 },
+      { localName: 'contextWindow', defaultValue: '' }
+    ]
+  };
+  const plannerSchema = {
+    typeName: 'exa.cortex_pb.CascadePlannerConfig',
+    fields: [{ localName: 'planModel', defaultValue: 0 }]
+  };
+  const cascadeSchema = {
+    typeName: 'exa.cortex_pb.CascadeConfig',
+    fields: [
+      { localName: 'plannerConfig', schema: plannerSchema },
+      { localName: 'checkpointConfig', schema: checkpointSchema }
+    ]
+  };
+  const requestSchema = {
+    typeName: 'exa.cortex_pb.SendUserCascadeMessageRequest',
+    fields: [
+      { localName: 'cascadeId', defaultValue: '' },
+      { localName: 'cascadeConfig', schema: cascadeSchema }
+    ]
+  };
+  // 与宿主 @bufbuild/protobuf v2 的 create() 一致：带合法 $typeName 的对象原样复用，否则递归初始化默认值。
+  const create = (schema, init) => {
+    if (init && typeof init === 'object' && typeof init.$typeName === 'string') return init;
+    const msg = { $typeName: schema.typeName };
+    for (const f of schema.fields) {
+      const v = init && init[f.localName];
+      if (v === undefined) msg[f.localName] = f.schema ? undefined : f.defaultValue;
+      else if (typeof v === 'object' && v !== null && f.schema) msg[f.localName] = create(f.schema, v);
+      else msg[f.localName] = v;
+    }
+    return msg;
+  };
+  const assertFieldOwner = (msg, expectedTypeName, fieldName) => {
+    if (!msg || msg.$typeName !== expectedTypeName) {
+      throw new Error(`Cannot use field ${expectedTypeName}.${fieldName} with message ${msg ? msg.$typeName : msg}`);
+    }
+  };
+  return { create, assertFieldOwner, requestSchema };
+}
+
+test('context limit module: protobuf-es v2 CascadeConfig without checkpointConfig defers child init to host create()', () => {
+  const { api } = loadContextLimitModule();
+  api.setSessionLimit('cid-v2', 500000, { silent: true });
+
+  const planner = { $typeName: 'exa.cortex_pb.CascadePlannerConfig', planModel: 2018 };
+  const config = {
+    $typeName: 'exa.cortex_pb.CascadeConfig',
+    cascadeId: 'cid-v2',
+    plannerConfig: planner
+  };
+
+  const patched = api.patchResolveConfig(config, { cascadeId: 'cid-v2' });
+  assert.notEqual(patched, config);
+  assert.equal(patched.$typeName, undefined, 'cloned v2 CascadeConfig drops $typeName when checkpointConfig is synthesised');
+  assert.equal(config.$typeName, 'exa.cortex_pb.CascadeConfig', 'original config keeps its $typeName');
+  assert.equal(config.checkpointConfig, undefined, 'original config is not mutated');
+  assert.equal(patched.plannerConfig, planner, 'already-valid child messages are reused by host create()');
+  assert.equal(patched.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(patched.checkpointConfig.tokenThreshold, 500000);
+  assert.equal(patched.checkpointConfig.$typeName, undefined, 'synthesised checkpointConfig is a plain init object');
+  assert.equal(api.patchResolveConfig(patched, { cascadeId: 'cid-v2' }), patched, 'second pass is idempotent');
+
+  // $typeName 挂在原型链上的 protobuf-es v2 对象也必须剥离干净。
+  const protoConfig = Object.assign(Object.create({ $typeName: 'exa.cortex_pb.CascadeConfig' }), { cascadeId: 'cid-v2' });
+  const patchedProto = api.patchResolveConfig(protoConfig, { cascadeId: 'cid-v2' });
+  assert.equal(patchedProto.$typeName, undefined);
+  assert.equal(patchedProto.checkpointConfig.maxTokenLimit, 500000);
+
+  const { create, assertFieldOwner } = makeMockProtoV2Host();
+  const message = create(
+    {
+      typeName: 'exa.cortex_pb.CascadeConfig',
+      fields: [
+        { localName: 'plannerConfig', schema: { typeName: 'exa.cortex_pb.CascadePlannerConfig', fields: [{ localName: 'planModel', defaultValue: 0 }] } },
+        {
+          localName: 'checkpointConfig',
+          schema: {
+            typeName: 'exa.cortex_pb.CheckpointConfig',
+            fields: [
+              { localName: 'tokenThreshold', defaultValue: 0 },
+              { localName: 'maxTokenLimit', defaultValue: 0 },
+              { localName: 'contextWindow', defaultValue: '' }
+            ]
+          }
+        }
+      ]
+    },
+    patched
+  );
+  assert.equal(message.plannerConfig, planner);
+  assert.equal(message.checkpointConfig.$typeName, 'exa.cortex_pb.CheckpointConfig');
+  assert.equal(message.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(message.checkpointConfig.tokenThreshold, 500000);
+  assert.equal(message.checkpointConfig.contextWindow, '');
+  assert.doesNotThrow(() =>
+    assertFieldOwner(message.checkpointConfig, 'exa.cortex_pb.CheckpointConfig', 'token_threshold')
+  );
+
+  // 修复前形态：保留外层 $typeName 且塞入裸对象，宿主 create() 跳过初始化并在读取字段时抛 ForeignFieldError。
+  const broken = Object.assign({}, config, {
+    $typeName: 'exa.cortex_pb.CascadeConfig',
+    checkpointConfig: { maxTokenLimit: 500000, tokenThreshold: 500000 }
+  });
+  const brokenMsg = create(
+    {
+      typeName: 'exa.cortex_pb.CascadeConfig',
+      fields: [
+        { localName: 'plannerConfig', schema: { typeName: 'exa.cortex_pb.CascadePlannerConfig', fields: [{ localName: 'planModel', defaultValue: 0 }] } },
+        {
+          localName: 'checkpointConfig',
+          schema: {
+            typeName: 'exa.cortex_pb.CheckpointConfig',
+            fields: [
+              { localName: 'tokenThreshold', defaultValue: 0 },
+              { localName: 'maxTokenLimit', defaultValue: 0 },
+              { localName: 'contextWindow', defaultValue: '' }
+            ]
+          }
+        }
+      ]
+    },
+    broken
+  );
+  assert.throws(
+    () => assertFieldOwner(brokenMsg.checkpointConfig, 'exa.cortex_pb.CheckpointConfig', 'token_threshold'),
+    /Cannot use field exa\.cortex_pb\.CheckpointConfig\.token_threshold with message undefined/
+  );
+});
+
+test('context limit module: protobuf-es v2 CascadeConfig with existing checkpointConfig preserves $typeName and prototype', () => {
+  const { api } = loadContextLimitModule();
+  api.setSessionLimit('cid-v2b', 500000, { silent: true });
+
+  const checkpointProto = {
+    $typeName: 'exa.cortex_pb.CheckpointConfig',
+    contextWindow: 'neon-1m',
+    maxTokenLimit: 0,
+    tokenThreshold: 0
+  };
+  const checkpoint = Object.assign(Object.create(checkpointProto), { contextWindow: 'neon-1m' });
+  const cascadeProto = { $typeName: 'exa.cortex_pb.CascadeConfig' };
+  const cascade = Object.assign(Object.create(cascadeProto), {
+    checkpointConfig: checkpoint,
+    plannerConfig: { $typeName: 'exa.cortex_pb.CascadePlannerConfig', planModel: 2018 }
+  });
+
+  const out = api.patchResolveConfig(cascade, { cascadeId: 'cid-v2b' });
+  assert.notEqual(out, cascade);
+  assert.equal(out.$typeName, 'exa.cortex_pb.CascadeConfig', 'existing v2 checkpoint must keep outer $typeName');
+  assert.equal(out.checkpointConfig.$typeName, 'exa.cortex_pb.CheckpointConfig');
+  assert.equal(Object.getPrototypeOf(out.checkpointConfig), checkpointProto);
+  assert.equal(out.checkpointConfig.contextWindow, 'neon-1m');
+  assert.equal(out.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(out.checkpointConfig.tokenThreshold, 500000);
+  assert.equal(cascade.checkpointConfig.maxTokenLimit, 0, 'original checkpointConfig is not mutated');
+  assert.equal(api.patchResolveConfig(out, { cascadeId: 'cid-v2b' }), out, 'idempotent');
+});
+
+test('context limit module: send wrapper strips wrapper $typeName when patch synthesises checkpointConfig', () => {
+  const { api } = loadContextLimitModule();
+  api.setSessionLimit('cid-v2e', 500000, { silent: true });
+  const { create, assertFieldOwner, requestSchema } = makeMockProtoV2Host();
+
+  const calls = [];
+  const service = {
+    forkConversation() {},
+    sendUserCascadeMessage(...args) {
+      calls.push(args);
+    }
+  };
+  assert.equal(api.tryHookSendService(service), true);
+
+  const planner = { $typeName: 'exa.cortex_pb.CascadePlannerConfig', planModel: 2018 };
+
+  // 1) 普通顶层参数，cascadeConfig 是 protobuf-es v2 消息且缺少 checkpointConfig
+  const req1 = {
+    cascadeId: 'cid-v2e',
+    cascadeConfig: { $typeName: 'exa.cortex_pb.CascadeConfig', plannerConfig: planner }
+  };
+  service.sendUserCascadeMessage(req1);
+  assert.equal(calls.length, 1);
+  const passed1 = calls[0][0];
+  assert.notEqual(passed1, req1, 'wrapper must clone args instead of mutating in place');
+  assert.equal(req1.cascadeConfig.$typeName, 'exa.cortex_pb.CascadeConfig');
+  assert.equal(req1.cascadeConfig.checkpointConfig, undefined);
+  assert.equal(passed1.cascadeConfig.$typeName, undefined);
+  assert.equal(passed1.cascadeConfig.plannerConfig, planner);
+  assert.equal(passed1.cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(passed1.cascadeConfig.checkpointConfig.tokenThreshold, 500000);
+  const msg1 = create(requestSchema, passed1);
+  assert.equal(msg1.cascadeConfig.checkpointConfig.$typeName, 'exa.cortex_pb.CheckpointConfig');
+  assert.equal(msg1.cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(msg1.cascadeConfig.checkpointConfig.tokenThreshold, 500000);
+  assert.doesNotThrow(() =>
+    assertFieldOwner(msg1.cascadeConfig.checkpointConfig, 'exa.cortex_pb.CheckpointConfig', 'token_threshold')
+  );
+
+  // 2) 顶层请求对象本身也带 $typeName
+  const req2 = {
+    $typeName: 'exa.cortex_pb.SendUserCascadeMessageRequest',
+    cascadeId: 'cid-v2e',
+    cascadeConfig: { $typeName: 'exa.cortex_pb.CascadeConfig', plannerConfig: planner }
+  };
+  service.sendUserCascadeMessage(req2);
+  assert.equal(calls.length, 2);
+  const passed2 = calls[1][0];
+  assert.notEqual(passed2, req2);
+  assert.equal(req2.$typeName, 'exa.cortex_pb.SendUserCascadeMessageRequest');
+  assert.equal(req2.cascadeConfig.$typeName, 'exa.cortex_pb.CascadeConfig');
+  assert.equal(req2.cascadeConfig.checkpointConfig, undefined);
+  assert.equal(passed2.$typeName, undefined);
+  assert.equal(passed2.cascadeConfig.$typeName, undefined);
+  assert.equal(passed2.cascadeConfig.plannerConfig, planner);
+  assert.equal(passed2.cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
+  assert.equal(passed2.cascadeConfig.checkpointConfig.tokenThreshold, 500000);
+  const msg2 = create(requestSchema, passed2);
+  assert.equal(msg2.cascadeConfig.checkpointConfig.$typeName, 'exa.cortex_pb.CheckpointConfig');
+  assert.doesNotThrow(() =>
+    assertFieldOwner(msg2.cascadeConfig.checkpointConfig, 'exa.cortex_pb.CheckpointConfig', 'token_threshold')
+  );
+
+  api.restoreOriginalSend();
+});
+
 test('hook: a 190-deep composer tree still reaches the service (2.40.0 blew past the old 40-hop cap)', () => {
   // 回归根因：2.40.0 把编辑器包进约 190 层宿主组件，旧上限 40 永远走不到 Provider，
   // 钩子静默失联（installed 一直为 false），上下文窗口就只能看不能改。
@@ -1077,9 +1308,15 @@ test('shortModelDisplaySafe: regex cleans published and gateway model labels', (
     ['DeepSeek V4.1 Flash (latest) · Command Code Plan (Max)', 'DeepSeek V4.1 Flash'],
     ['GPT-6.2-Sol · ChatGPT (High)', 'GPT-6.2-Sol'],
     ['GLM-5.3-Flash · ZCode', 'GLM-5.3-Flash'],
+    // Antigravity 2.40.1 新增思考档位
+    ['Gemini 4 Neon (Ultra)', 'Gemini 4 Neon'],
+    ['Gemini 4 Neon (Persistent)', 'Gemini 4 Neon'],
+    ['gemini-4-neon-persistent', 'Gemini 4 Neon'],
     // 第三方：网关原始 id
     ['commandcode-plan/deepseek/deepseek-v4.1-flash:max', 'DeepSeek V4.1 Flash'],
     ['codex/gpt-6.2-sol:medium', 'GPT-6.2-Sol'],
+    ['codex/gpt-6.2-sol:ultra', 'GPT-6.2-Sol'],
+    ['codex/gpt-6.2-sol:persistent', 'GPT-6.2-Sol'],
     ['zcode/GLM-5.4:high', 'GLM-5.4'],
     // 其它厂商：连字符版本号与日期戳
     ['claude-sonnet-5-5-medium', 'Claude Sonnet 5.5'],

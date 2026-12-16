@@ -146,10 +146,10 @@ export function formatDisplayModelName(raw) {
 function normalizeModelBase(name) {
   return String(name || '')
     .replace(/\s*\([^)]*\)\s*/g, ' ')
-    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/i, '')
     .toLowerCase()
     .replace(/[^a-z0-9.]+/g, '-')
-    .replace(/(?:^|-)(?:none|minimal|low|medium|high|xhigh|extra-high|max|ultra|trial)$/g, '')
+    .replace(/(?:^|-)(?:none|minimal|low|medium|high|xhigh|extra-high|max|ultra|persistent|trial)$/g, '')
     .replace(/^-+|-+$/g, '');
 }
 

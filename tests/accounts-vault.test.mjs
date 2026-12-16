@@ -14,6 +14,8 @@ import {
   extractCredentialMeta,
   createCredentialVault,
   shortCredentialHash,
+  isUnifiedCredentialPayload,
+  clearCredentialUserScope,
   buildUnifiedOAuthTokenTopicBase64,
   parseUnifiedOAuthTokenTopicBase64,
   buildUnifiedUserStatusTopicBase64,
@@ -29,7 +31,7 @@ import {
   classifyCloudCodeError,
   isTrustedGoogleSupportUrl
 } from '../core/daemon/account-oauth.mjs';
-import { createAccountsManager, deriveAccountStatus } from '../core/daemon/accounts.mjs';
+import { atomicWriteJson, createAccountsManager, deriveAccountStatus } from '../core/daemon/accounts.mjs';
 import { validateRelaunchJob, syncOnboardingStorageFile } from '../core/installer/relaunch-worker.mjs';
 import * as lsClientModule from '../core/daemon/ls-client.mjs';
 
@@ -1996,4 +1998,309 @@ test('requests table truncates long model names with ellipsis and keeps full nam
     cssSrc,
     /\.ag-req-table\s+tbody\s+tr\.ag-req-row\s*>\s*td:not\(:nth-child\(2\)\)\s*\{[^}]*width:\s*1%;/s
   );
+});
+
+/**
+ * Minimal Linux Secret Service stand-in keyed by `service\0account`, matching the
+ * `secret-tool lookup/store/clear` surface `createCredentialVault` drives.
+ */
+function makeLinuxKeyring() {
+  const store = new Map();
+  const runSpawn = (cmd, args = [], opts = {}) => {
+    if (cmd === 'which') return { status: 0, stdout: '' };
+    if (cmd !== 'secret-tool') return { status: 1, stdout: '' };
+    const kv = {};
+    for (let i = 0; i < args.length - 1; i++) {
+      if (args[i] === 'service' || args[i] === 'account') kv[args[i]] = args[i + 1];
+    }
+    const key = `${kv.service}\u0000${kv.account}`;
+    if (args[0] === 'lookup') return store.has(key) ? { status: 0, stdout: store.get(key) } : { status: 1, stdout: '' };
+    if (args[0] === 'store') {
+      store.set(key, String(opts.input ?? ''));
+      return { status: 0, stdout: '' };
+    }
+    if (args[0] === 'clear') {
+      store.delete(key);
+      return { status: 0, stdout: '' };
+    }
+    return { status: 1, stdout: '' };
+  };
+  return { store, runSpawn };
+}
+
+test('unified discriminator is detected in plain, buffer, and go-keyring wrapped payloads', () => {
+  const unified = JSON.stringify({ unified: true, id_token_email: 'a@example.com', token: { refresh_token: 'r' } });
+  const legacy = JSON.stringify({ auth_method: 'consumer', id_token_email: 'a@example.com', token: { refresh_token: 'r' } });
+  const wrapped = 'go-keyring-base64:' + Buffer.from(unified, 'utf8').toString('base64');
+  assert.equal(isUnifiedCredentialPayload(unified), true);
+  assert.equal(isUnifiedCredentialPayload(Buffer.from(unified, 'utf8')), true);
+  assert.equal(isUnifiedCredentialPayload(wrapped), true);
+  assert.equal(isUnifiedCredentialPayload(legacy), false);
+  assert.equal(isUnifiedCredentialPayload('{"unified":"true"}'), false);
+  assert.equal(isUnifiedCredentialPayload('go-keyring-base64:***'), false);
+  assert.equal(isUnifiedCredentialPayload(''), false);
+});
+
+test('2.40 dual-slot vault follows the marker file and rewrites the opposite slot on restore', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-slot-home-'));
+  try {
+    const ring = makeLinuxKeyring();
+    const flagPath = path.join(home, '.gemini', 'antigravity-unified-session');
+    const vault = createCredentialVault({ platform: 'linux', runSpawn: ring.runSpawn, homeDir: home });
+    assert.equal(vault.getUnifiedSessionFlagPath(), flagPath);
+    assert.equal(vault.hasUnifiedSessionFlag(), false);
+
+    const legacyRaw = JSON.stringify({ id_token_email: 'legacy@example.com', token: { refresh_token: 'r-legacy' } });
+    const unifiedRaw = JSON.stringify({ unified: true, id_token_email: 'unified@example.com', token: { refresh_token: 'r-unified' } });
+    ring.store.set('gemini\u0000antigravity', legacyRaw);
+    ring.store.set('gemini\u0000antigravity-unified', unifiedRaw);
+
+    // No marker → the host reads legacy, even though a unified slot holds another account.
+    assert.equal(vault.readActiveInfo().email, 'legacy@example.com');
+    assert.equal(vault.readActiveInfo().slot, 'legacy');
+    assert.equal(vault.readSlotInfo('unified').email, 'unified@example.com');
+
+    fs.mkdirSync(path.dirname(flagPath), { recursive: true });
+    fs.writeFileSync(flagPath, '');
+    assert.equal(vault.hasUnifiedSessionFlag(), true);
+    assert.equal(vault.readActiveInfo().email, 'unified@example.com');
+    assert.equal(vault.readActiveInfo().slot, 'unified');
+
+    const savedUnified = vault.saveActiveTo('acc_uni', { expectedEmail: 'unified@example.com' });
+    assert.equal(savedUnified.ok, true);
+    assert.equal(savedUnified.slot, 'unified');
+    assert.equal(savedUnified.unified, true);
+    assert.equal(
+      JSON.parse(ring.store.get('antigravity-theme-account\u0000acc_uni')).unified,
+      true,
+      'a unified-slot capture must keep its discriminator for later restores'
+    );
+
+    assert.equal(vault.writeSavedRaw('acc_leg', legacyRaw, { expectedEmail: 'legacy@example.com' }).ok, true);
+    const toLegacy = vault.restoreToActive('acc_leg', { expectedEmail: 'legacy@example.com' });
+    assert.equal(toLegacy.slot, 'legacy');
+    assert.equal(fs.existsSync(flagPath), false, 'a legacy restore must drop the unified marker');
+    assert.equal(ring.store.has('gemini\u0000antigravity-unified'), false, 'a legacy restore must clear the stale unified slot');
+    assert.equal(JSON.parse(ring.store.get('gemini\u0000antigravity')).id_token_email, 'legacy@example.com');
+
+    const toUnified = vault.restoreToActive('acc_uni', { expectedEmail: 'unified@example.com' });
+    assert.equal(toUnified.slot, 'unified');
+    assert.equal(fs.statSync(flagPath).size, 0, 'a unified restore must create the zero-byte marker');
+    assert.equal(ring.store.has('gemini\u0000antigravity'), false, 'a unified restore must clear the stale legacy slot');
+    assert.equal(JSON.parse(ring.store.get('gemini\u0000antigravity-unified')).unified, true);
+
+    const snapshot = new Map(ring.store);
+    const rejected = vault.restoreToActive('acc_leg', { expectedEmail: 'someone-else@example.com' });
+    assert.equal(rejected.mismatch, true);
+    assert.deepEqual([...ring.store.entries()].sort(), [...snapshot.entries()].sort());
+    assert.equal(fs.existsSync(flagPath), true, 'a rejected restore must not touch the marker');
+
+    vault.clearActiveSystemCredential();
+    assert.equal(ring.store.has('gemini\u0000antigravity'), false);
+    assert.equal(ring.store.has('gemini\u0000antigravity-unified'), false);
+    assert.equal(fs.existsSync(flagPath), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('clearCredentialUserScope removes only the explicit scope paths it was given', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-scope-'));
+  try {
+    const scope = path.join(dir, 'credential-user-scope');
+    fs.writeFileSync(scope, 'u0123456789abcdef');
+    const res = clearCredentialUserScope({ dirs: { scopePaths: [scope, path.join(dir, 'absent')] } });
+    assert.deepEqual(res.cleared, [scope]);
+    assert.equal(fs.existsSync(scope), false);
+    assert.deepEqual(clearCredentialUserScope({ dirs: { scopePaths: [] } }), { cleared: [] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('one-shot migration lifts only false unified-slot quarantines', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-heal-'));
+  try {
+    const file = path.join(dir, 'accounts.json');
+    const now = 1_796_000_000_000;
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        activeId: 'acc_live',
+        lastSwitchMismatch: {
+          reason: 'desktop-chimera-credential',
+          expectedEmail: 'a@example.com',
+          actualEmail: 'live@example.com',
+          quarantined: true,
+          atMs: now - 1000
+        },
+        accounts: [
+          { id: 'acc_live', email: 'live@example.com', hasCredential: true, credHash: 'u-hash', refreshHash: 'u-refresh' },
+          { id: 'acc_a', email: 'a@example.com', hasCredential: false, quarantined: true, credHash: 'old-a', refreshHash: 'old-ra' },
+          { id: 'acc_b', email: 'b@example.com', hasCredential: false, quarantined: true, credHash: 'old-b', refreshHash: 'old-rb' },
+          { id: 'acc_c', email: 'c@example.com', hasCredential: false, quarantined: true, credHash: 'old-c', refreshHash: 'old-rc' }
+        ]
+      })
+    );
+    const saved = new Map([
+      ['acc_a', { exists: true, email: 'a@example.com', hash: 'h-a', refreshHash: 'ra', unified: false }],
+      ['acc_b', { exists: true, email: 'b@example.com', hash: 'u-hash', refreshHash: 'rb', unified: false }],
+      ['acc_c', { exists: true, email: 'c@example.com', hash: 'h-c', refreshHash: 'rc', unified: false, emailConflict: true }]
+    ]);
+    const mgr = createAccountsManager({
+      userDir: dir,
+      nowFn: () => now,
+      vault: {
+        getCapability: () => ({ supported: true, backend: 'test', reason: '' }),
+        repairLegacyCredentials: () => ({ repaired: 0 }),
+        hasUnifiedSessionFlag: () => true,
+        readSlotInfo: (slot) =>
+          slot === 'unified'
+            ? { exists: true, email: 'live@example.com', hash: 'u-hash', refreshHash: 'u-refresh', unified: true }
+            : { exists: false, email: '', hash: '', unified: false },
+        readSavedInfo: (id) => saved.get(id) || { exists: false },
+        readActiveInfo: () => ({ exists: true, email: 'live@example.com', hash: 'u-hash', refreshHash: 'u-refresh', slot: 'unified', unified: true }),
+        saveActiveTo: () => ({ ok: false, missing: true }),
+        restoreToActive: () => ({ ok: false, missing: true })
+      }
+    });
+    const overview = mgr.getOverview();
+    const byId = Object.fromEntries(overview.accounts.map((a) => [a.id, a]));
+    assert.equal(byId.acc_a.quarantined, false);
+    assert.equal(byId.acc_a.hasCredential, true);
+    assert.equal(byId.acc_a.credHash, 'h-a');
+    assert.equal(byId.acc_b.quarantined, true, 'a credential colliding with the live unified slot must stay quarantined');
+    assert.equal(byId.acc_b.hasCredential, false);
+    assert.equal(byId.acc_c.quarantined, true, 'an emailConflict save must stay quarantined');
+    assert.equal(overview.lastSwitchMismatch, null, 'healing the mismatch target must clear the banner');
+
+    const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(disk.unifiedSlotQuarantineHealV1, true);
+    assert.equal(disk.accounts.find((a) => a.id === 'acc_a').quarantined, false);
+    assert.equal(disk.accounts.find((a) => a.id === 'acc_a').hasCredential, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('atomicWriteJson retries transient Windows lock errors and skips unchanged rewrites; refreshQuota skips idle disk writes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-accounts-idle-io-'));
+  try {
+    const targetFile = path.join(dir, 'sample.json');
+    assert.equal(atomicWriteJson(targetFile, { a: 1 }), true);
+    assert.equal(atomicWriteJson(targetFile, { a: 1 }), false, 'unchanged JSON write must be skipped');
+
+    let renameCalls = 0;
+    let unlinkCalls = 0;
+    const fakeFs = {
+      existsSync: () => false,
+      mkdirSync: () => {},
+      writeFileSync: () => {},
+      renameSync: () => {
+        renameCalls++;
+        if (renameCalls < 3) {
+          const err = new Error('EBUSY');
+          err.code = 'EBUSY';
+          throw err;
+        }
+      },
+      unlinkSync: () => { unlinkCalls++; }
+    };
+    assert.equal(atomicWriteJson(targetFile, { a: 2 }, { retryDelaysMs: [1, 1], fsImpl: fakeFs }), true);
+    assert.equal(renameCalls, 3);
+    assert.equal(unlinkCalls, 0);
+
+    // Exhausted retries clean up temp file before rethrowing
+    let failRenames = 0;
+    let failUnlinks = 0;
+    assert.throws(() => {
+      atomicWriteJson(targetFile, { a: 3 }, {
+        retryDelaysMs: [1],
+        fsImpl: {
+          existsSync: () => false,
+          mkdirSync: () => {},
+          writeFileSync: () => {},
+          renameSync: () => {
+            failRenames++;
+            const err = new Error('EPERM');
+            err.code = 'EPERM';
+            throw err;
+          },
+          unlinkSync: () => { failUnlinks++; }
+        }
+      });
+    }, /EPERM/);
+    assert.equal(failRenames, 2);
+    assert.equal(failUnlinks, 1);
+
+    // refreshQuota idle-write skip vs real change write
+    let curTime = Date.parse('2026-12-16T00:00:00Z');
+    let liveRemainingPct = 80;
+    const accountsFile = path.join(dir, 'accounts.json');
+    fs.writeFileSync(
+      accountsFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        activeId: 'acc_1',
+        accounts: [
+          {
+            id: 'acc_1',
+            email: 'u@test.com',
+            hasCredential: true,
+            updatedAt: curTime,
+            lastQuota: {
+              ok: true,
+              groups: [
+                {
+                  key: 'gemini',
+                  fiveHour: { remainingPct: 80, remainingFraction: 0.8, resetTime: '2026-12-16T04:00:00Z', resetInSec: 14400 },
+                  weekly: { remainingPct: 90, remainingFraction: 0.9, resetTime: '2026-12-20T00:00:00Z', resetInSec: 345600 }
+                }
+              ],
+              buckets: []
+            }
+          }
+        ]
+      }, null, 2) + '\n'
+    );
+    const mgr = createAccountsManager({
+      userDir: dir,
+      nowFn: () => curTime,
+      lsClient: {
+        getUserIdentity: async () => ({ email: 'u@test.com', hubPid: 101 }),
+        getQuotaStatus: async () => ({
+          ok: true,
+          accountEmail: 'u@test.com',
+          planName: 'Pro',
+          groups: [
+            {
+              key: 'gemini',
+              fiveHour: { remainingPct: liveRemainingPct, remainingFraction: liveRemainingPct / 100, resetTime: '2026-12-16T04:00:00Z', resetInSec: 14400 },
+              weekly: { remainingPct: 90, remainingFraction: 0.9, resetTime: '2026-12-20T00:00:00Z', resetInSec: 345600 }
+            }
+          ],
+          buckets: []
+        })
+      }
+    });
+
+    await mgr.refreshQuota('active', { force: true });
+    const mtimeAfterFirst = fs.statSync(accountsFile).mtimeMs;
+    await new Promise((r) => setTimeout(r, 25));
+    curTime += 60_000;
+    await mgr.refreshQuota('active', { force: true });
+    const mtimeAfterIdle = fs.statSync(accountsFile).mtimeMs;
+    assert.equal(mtimeAfterIdle, mtimeAfterFirst, 'identical quota refresh must not rewrite accounts.json');
+
+    await new Promise((r) => setTimeout(r, 25));
+    curTime += 60_000;
+    liveRemainingPct = 65;
+    await mgr.refreshQuota('active', { force: true });
+    const mtimeAfterDrop = fs.statSync(accountsFile).mtimeMs;
+    assert.ok(mtimeAfterDrop > mtimeAfterIdle, 'changed quota must persist to accounts.json');
+    const saved = JSON.parse(fs.readFileSync(accountsFile, 'utf8'));
+    assert.equal(saved.accounts[0].lastQuota.groups[0].fiveHour.remainingPct, 65);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

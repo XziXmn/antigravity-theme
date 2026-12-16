@@ -81,6 +81,18 @@ test('the same family at a different effort attributes to effort_switch', () => 
   const result = classify({ valid: pair({ modelName: 'gemini-4-neon-high' }, { modelName: 'gemini-4-neon-low' }) });
   assert.equal(result.code, 'effort_switch');
   assert.equal(result.label, '切换思考档位');
+  assert.equal(
+    classify({ valid: pair({ modelName: 'gemini-4-neon-high' }, { modelName: 'gemini-4-neon-persistent' }) }).code,
+    'effort_switch'
+  );
+  assert.equal(
+    classify({ valid: pair({ modelName: 'gemini-4-neon-high' }, { modelName: 'gemini-4-neon-ultra' }) }).code,
+    'effort_switch'
+  );
+  assert.equal(
+    classify({ valid: pair({ modelName: 'Gemini 4 Neon (High)' }, { modelName: 'Gemini 4 Neon (Persistent)' }) }).code,
+    'effort_switch'
+  );
 });
 
 test('error rows between the two steps attribute to error_retry', () => {

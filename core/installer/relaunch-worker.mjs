@@ -8,7 +8,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCleanLaunchEnv, isPidAlive, sleepSync, stripUtf8Bom } from '../shared.mjs';
-import { createCredentialVault } from '../daemon/credential-vault.mjs';
+import { createCredentialVault, clearCredentialUserScope } from '../daemon/credential-vault.mjs';
 import { applyDeviceProfileToHost, normalizeDeviceProfile } from '../daemon/device-profile.mjs';
 
 export { buildCleanLaunchEnv };
@@ -242,15 +242,41 @@ export function runWindowsRelaunchJob(job) {
 
   if (job.vaultVerify && job.vaultVerify.accountId && job.vaultVerify.userDir) {
     try {
-      const vault = createCredentialVault({ userDir: String(job.vaultVerify.userDir) });
-      const activeInfo = vault.readActiveInfo();
+      const vault = createCredentialVault();
+      const accountId = String(job.vaultVerify.accountId);
       const expectedEmail = String(job.vaultVerify.expectedEmail || '').trim().toLowerCase();
-      if (activeInfo.exists && expectedEmail && activeInfo.email.trim().toLowerCase() === expectedEmail) {
-        appendWorkerLog(logPath, 'vault verify: active account already matched');
+      const activeInfo = vault.readActiveInfo();
+      const savedInfo = typeof vault.readSavedInfo === 'function' ? vault.readSavedInfo(accountId) : null;
+      const expectedUnified = savedInfo && savedInfo.exists ? Boolean(savedInfo.unified) : Boolean(activeInfo.unified);
+      const expectedSlot = expectedUnified ? 'unified' : 'legacy';
+      const flagPath = typeof vault.getUnifiedSessionFlagPath === 'function' ? vault.getUnifiedSessionFlagPath() : '';
+      const identityMatched = Boolean(
+        activeInfo.exists && expectedEmail && String(activeInfo.email || '').trim().toLowerCase() === expectedEmail
+      );
+      // The host selects its live slot purely from the marker file, so a matching email in the
+      // legacy slot proves nothing when the marker routes reads to the unified slot.
+      const slotMatched =
+        (activeInfo.slot || (activeInfo.unified ? 'unified' : 'legacy')) === expectedSlot &&
+        Boolean(activeInfo.unified) === expectedUnified;
+      const flagMatched = !flagPath || vault.hasUnifiedSessionFlag() === expectedUnified;
+      const oppositeSlot = expectedUnified ? 'legacy' : 'unified';
+      const oppositeClean =
+        typeof vault.readSlotInfo !== 'function' ? true : vault.readSlotInfo(oppositeSlot).exists === false;
+      if (identityMatched && slotMatched && flagMatched && oppositeClean) {
+        appendWorkerLog(logPath, `vault verify: active account already matched (slot=${expectedSlot})`);
       } else {
-        const restored = vault.restoreToActive(String(job.vaultVerify.accountId), { expectedEmail });
-        appendWorkerLog(logPath, `vault verify: ok=${Boolean(restored?.ok)}`);
+        const restored = vault.restoreToActive(accountId, { expectedEmail });
+        appendWorkerLog(
+          logPath,
+          `vault verify: restored ok=${Boolean(restored?.ok)} slot=${restored?.slot || '?'} ` +
+            `identity=${identityMatched} slotMatch=${slotMatched} flag=${flagMatched} oppositeClean=${oppositeClean}`
+        );
       }
+      // switchAccount already wrote the credential before the host exited, so the normal
+      // "already matched" path still needs the stale user-scope cache dropped.
+      try {
+        clearCredentialUserScope();
+      } catch {}
     } catch {
       appendWorkerLog(logPath, 'vault verify: credential store check failed');
     }

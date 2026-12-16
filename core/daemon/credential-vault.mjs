@@ -14,7 +14,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 export const ACTIVE_TARGET = 'gemini:antigravity';
 export const ACTIVE_USERNAME = 'antigravity';
+export const ACTIVE_UNIFIED_TARGET = 'gemini:antigravity-unified';
+export const ACTIVE_UNIFIED_USERNAME = 'antigravity-unified';
 export const ACTIVE_SERVICE = 'gemini';
+export const UNIFIED_SESSION_FLAG_NAME = 'antigravity-unified-session';
 export const VAULT_SERVICE = 'antigravity-theme-account';
 export const MAGPIE_KEY_TARGET = 'antigravity-theme:magpie:gateway';
 export const MAGPIE_KEY_SERVICE = 'antigravity-theme-magpie';
@@ -104,6 +107,87 @@ export function shortCredentialHash(bufferOrText) {
   return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12).toUpperCase();
 }
 
+/**
+ * Antigravity 2.40+ routes credentials through two independent OS credential slots. A zero-byte
+ * marker file in `~/.gemini` decides which slot the host reads: present → unified, absent → legacy.
+ */
+export function resolveUnifiedSessionFlagPath({ homeDir = os.homedir(), unifiedFlagPath = '' } = {}) {
+  const explicit = String(unifiedFlagPath || '').trim();
+  if (explicit) return path.resolve(explicit);
+  return path.join(homeDir || os.homedir(), '.gemini', UNIFIED_SESSION_FLAG_NAME);
+}
+
+/** Detects the `"unified": true` discriminator the host writes into unified-slot tokens. */
+export function isUnifiedCredentialPayload(bufferOrText) {
+  function readEncoded(encoded, depth) {
+    if (depth >= MAX_UNWRAP_DEPTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
+    const decoded = Buffer.from(encoded, 'base64');
+    try {
+      if (!decoded.length) return false;
+      const canonical = decoded.toString('base64');
+      if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) return false;
+      return read(decoded, depth + 1);
+    } finally {
+      decoded.fill(0);
+    }
+  }
+
+  function read(value, depth) {
+    const text = String(value || '').trim();
+    if (text.startsWith(GO_KEYRING_B64_PREFIX)) {
+      return readEncoded(text.slice(GO_KEYRING_B64_PREFIX.length), depth);
+    }
+    if (!text.startsWith('{')) return false;
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { return false; }
+    if (parsed && typeof parsed === 'object' && parsed.unified === true) return true;
+    if (parsed && typeof parsed.token === 'string') return readEncoded(parsed.token.trim(), depth);
+    return false;
+  }
+
+  return read(bufferOrText, 0);
+}
+
+/**
+ * Removes the host's cached credential→user scope file (`authstore.ClearSavedScope`). Stale scopes
+ * make the daemon attribute a fresh login to the previous account after switching slots.
+ */
+export function clearCredentialUserScope({ dirs = {} } = {}) {
+  const out = { cleared: [] };
+  const opts = dirs && typeof dirs === 'object' ? dirs : {};
+  const explicitPaths = Array.isArray(opts.scopePaths) ? opts.scopePaths.filter(Boolean) : [];
+  const hasExplicitDirs = Boolean(opts.homeDir || opts.appDataDir);
+  if (!explicitPaths.length && !hasExplicitDirs && process.env.NODE_TEST_CONTEXT) return out;
+
+  const homeDir = opts.homeDir || os.homedir();
+  const appDataDir = opts.appDataDir || process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+  const candidates = explicitPaths.length
+    ? explicitPaths
+    : process.platform === 'win32'
+    ? [
+        path.join(appDataDir, 'Antigravity', 'credential-user-scope'),
+        path.join(appDataDir, 'Antigravity IDE', 'credential-user-scope')
+      ]
+    : process.platform === 'darwin'
+    ? [
+        path.join(homeDir, 'Library', 'Application Support', 'antigravity', 'credential-user-scope'),
+        path.join(homeDir, 'Library', 'Application Support', 'Antigravity', 'credential-user-scope')
+      ]
+    : [
+        path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config'), 'antigravity', 'credential-user-scope'),
+        path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config'), 'Antigravity', 'credential-user-scope')
+      ];
+
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      fs.rmSync(file, { force: true });
+      out.cleared.push(file);
+    } catch {}
+  }
+  return out;
+}
+
 export function vaultTargetFor(accountId) {
   const id = String(accountId || '').trim();
   if (!ACCOUNT_ID_RE.test(id)) throw new Error('Invalid account identifier');
@@ -143,6 +227,7 @@ export function normalizeCredentialPayloadForHost(rawText) {
 
 function splitPosixTarget(target) {
   if (target === ACTIVE_TARGET) return { service: ACTIVE_SERVICE, account: ACTIVE_USERNAME };
+  if (target === ACTIVE_UNIFIED_TARGET) return { service: ACTIVE_SERVICE, account: ACTIVE_UNIFIED_USERNAME };
   const prefix = 'antigravity-theme:account:';
   if (target.startsWith(prefix)) {
     const account = target.slice(prefix.length);
@@ -431,6 +516,12 @@ export function syncDesktopAndCliCredentials({
     }
   }
 
+  try {
+    results.scopeCleared = clearCredentialUserScope({ dirs }).cleared;
+  } catch {
+    results.scopeCleared = [];
+  }
+
   return results;
 }
 
@@ -472,7 +563,11 @@ export function clearDesktopOAuthState({ getDatabaseSync = null, dirs = {} } = {
       }
     }
   }
-  return { cleared };
+  let scopeCleared = [];
+  try {
+    scopeCleared = clearCredentialUserScope({ dirs }).cleared;
+  } catch {}
+  return { cleared, scopeCleared };
 }
 
 // ---------------------------------------------------------------------------
@@ -604,8 +699,46 @@ if ($act -eq 'read') {
   return JSON.parse(line);
 }
 
-export function createCredentialVault({ platform = process.platform, runSpawn = spawnSync } = {}) {
+export function createCredentialVault({ platform = process.platform, runSpawn = spawnSync, homeDir = '', unifiedFlagPath } = {}) {
   let linuxSecretToolCached = null;
+
+  // Sandbox guard: an explicit `homeDir` or a mocked spawn backend must never touch the real
+  // `~/.gemini` marker, which would otherwise leak host state into unit tests.
+  let flagPath = '';
+  if (unifiedFlagPath !== undefined && unifiedFlagPath !== null) {
+    flagPath = String(unifiedFlagPath).trim() ? path.resolve(unifiedFlagPath) : '';
+  } else if (String(homeDir || '').trim()) {
+    flagPath = resolveUnifiedSessionFlagPath({ homeDir });
+  } else if (runSpawn !== spawnSync || process.env.NODE_TEST_CONTEXT) {
+    flagPath = '';
+  } else {
+    flagPath = resolveUnifiedSessionFlagPath({ homeDir: os.homedir() });
+  }
+
+  const slotTarget = (slot) => (slot === 'unified' ? ACTIVE_UNIFIED_TARGET : ACTIVE_TARGET);
+  const slotUsername = (slot) => (slot === 'unified' ? ACTIVE_UNIFIED_USERNAME : ACTIVE_USERNAME);
+  const oppositeSlot = (slot) => (slot === 'unified' ? 'legacy' : 'unified');
+
+  function hasUnifiedSessionFlag() {
+    if (!flagPath) return false;
+    try { return fs.existsSync(flagPath); } catch { return false; }
+  }
+
+  function setUnifiedSessionFlag(enabled) {
+    if (!flagPath) return { ok: false, skipped: true };
+    try {
+      if (enabled) {
+        fs.mkdirSync(path.dirname(flagPath), { recursive: true });
+        const fd = fs.openSync(flagPath, 'a');
+        fs.closeSync(fd);
+      } else {
+        fs.rmSync(flagPath, { force: true });
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'unified flag update failed' };
+    }
+  }
 
   function hasLinuxSecretTool() {
     if (linuxSecretToolCached !== null) return linuxSecretToolCached;
@@ -710,22 +843,78 @@ export function createCredentialVault({ platform = process.platform, runSpawn = 
     }
   }
 
+  function readSlotRaw(slot) {
+    try {
+      return readTargetRaw(slotTarget(slot));
+    } catch (err) {
+      return { exists: false, raw: '', error: err?.message || 'slot read failed' };
+    }
+  }
+
+  function readSlotInfo(slot) {
+    const res = readSlotRaw(slot);
+    if (!res.exists || !res.raw) return { exists: false, email: '', hash: '', slot, unified: false };
+    return {
+      exists: true,
+      ...extractCredentialMeta(res.raw),
+      hash: shortCredentialHash(res.raw),
+      slot,
+      unified: isUnifiedCredentialPayload(res.raw)
+    };
+  }
+
+  /**
+   * Mirrors `(*slottedTokenStorage).active()`: the marker file alone selects the live slot. When the
+   * marker is present but the unified slot is empty we fall back to legacy so a half-written switch
+   * can still be captured instead of reporting "no credential".
+   */
+  function readActiveRawInternal() {
+    if (hasUnifiedSessionFlag()) {
+      const unified = readTargetRaw(ACTIVE_UNIFIED_TARGET);
+      if (unified.exists && unified.raw) return { ...unified, slot: 'unified' };
+      const legacy = readTargetRaw(ACTIVE_TARGET);
+      if (legacy.exists && legacy.raw) return { ...legacy, slot: 'legacy', flagFallback: true };
+      return { exists: false, raw: '', slot: 'unified' };
+    }
+    return { ...readTargetRaw(ACTIVE_TARGET), slot: 'legacy' };
+  }
+
+  function readActiveInfoInternal() {
+    const res = readActiveRawInternal();
+    if (!res.exists || !res.raw) return { exists: false, email: '', hash: '', slot: res.slot, unified: false };
+    return {
+      exists: true,
+      ...extractCredentialMeta(res.raw),
+      hash: shortCredentialHash(res.raw),
+      slot: res.slot,
+      unified: isUnifiedCredentialPayload(res.raw)
+    };
+  }
+
   function readInfo(target) {
     const res = readTargetRaw(target);
     if (!res.exists || !res.raw) return { exists: false, email: '', hash: '' };
     return {
       exists: true,
       ...extractCredentialMeta(res.raw),
-      hash: shortCredentialHash(res.raw)
+      hash: shortCredentialHash(res.raw),
+      unified: isUnifiedCredentialPayload(res.raw)
     };
   }
 
   return {
     getCapability,
-    readActiveInfo: () => readInfo(ACTIVE_TARGET),
-    readActiveRaw: () => readTargetRaw(ACTIVE_TARGET),
+    hasUnifiedSessionFlag,
+    getUnifiedSessionFlagPath: () => flagPath,
+    setUnifiedSessionFlag,
+    readSlotRaw,
+    readSlotInfo,
+    readActiveInfo: readActiveInfoInternal,
+    readActiveRaw: readActiveRawInternal,
     clearActiveSystemCredential: () => {
-      deleteTargetRaw(ACTIVE_TARGET);
+      try { deleteTargetRaw(ACTIVE_TARGET); } catch {}
+      try { deleteTargetRaw(ACTIVE_UNIFIED_TARGET); } catch {}
+      setUnifiedSessionFlag(false);
       return { ok: true };
     },
     readSavedInfo: (accountId) => readInfo(vaultTargetFor(accountId)),
@@ -737,10 +926,10 @@ export function createCredentialVault({ platform = process.platform, runSpawn = 
         return mismatchResult(meta.email, exp);
       }
       writeTargetRaw(vaultTargetFor(accountId), rawText, accountId);
-      return { ok: true, ...meta, email: meta.email || exp, hash: shortCredentialHash(rawText) };
+      return { ok: true, ...meta, email: meta.email || exp, hash: shortCredentialHash(rawText), unified: isUnifiedCredentialPayload(rawText) };
     },
     saveActiveTo(accountId, { expectedEmail = '' } = {}) {
-      const active = readTargetRaw(ACTIVE_TARGET);
+      const active = readActiveRawInternal();
       if (!active.exists || !active.raw) {
         return { ok: false, missing: true, error: 'Active system credential not found' };
       }
@@ -749,8 +938,27 @@ export function createCredentialVault({ platform = process.platform, runSpawn = 
       if (meta.emailConflict || (exp && meta.email && meta.email !== exp)) {
         return mismatchResult(meta.email, exp);
       }
-      writeTargetRaw(vaultTargetFor(accountId), active.raw, accountId);
-      return { ok: true, ...meta, hash: shortCredentialHash(active.raw) };
+      // The slot beats the payload hint: a unified-slot token must keep its `unified: true`
+      // discriminator inside the vault, otherwise a later restore would route it to the legacy
+      // slot and the host would keep reading the stale unified credential.
+      let payloadRaw = active.raw;
+      if (active.slot === 'unified' && !isUnifiedCredentialPayload(payloadRaw)) {
+        try {
+          const parsed = JSON.parse(payloadRaw);
+          if (parsed && typeof parsed === 'object') {
+            parsed.unified = true;
+            payloadRaw = JSON.stringify(parsed);
+          }
+        } catch {}
+      }
+      writeTargetRaw(vaultTargetFor(accountId), payloadRaw, accountId);
+      return {
+        ok: true,
+        ...meta,
+        hash: shortCredentialHash(payloadRaw),
+        slot: active.slot,
+        unified: isUnifiedCredentialPayload(payloadRaw)
+      };
     },
     restoreToActive(accountId, { expectedEmail = '' } = {}) {
       const saved = readTargetRaw(vaultTargetFor(accountId));
@@ -761,27 +969,42 @@ export function createCredentialVault({ platform = process.platform, runSpawn = 
       const effectiveRaw = normalized.raw;
       const meta = extractCredentialMeta(effectiveRaw);
       const exp = normalizeCredEmail(expectedEmail);
+      // Identity gate runs before any write/delete so a mismatched save can never disturb the
+      // currently active slot or its routing marker.
       if (meta.emailConflict || (exp && meta.email && meta.email !== exp)) {
         return mismatchResult(meta.email, exp);
       }
+      const isUnified = isUnifiedCredentialPayload(effectiveRaw);
+      const slot = isUnified ? 'unified' : 'legacy';
       if (normalized.changed) {
         try {
           writeTargetRaw(vaultTargetFor(accountId), effectiveRaw, accountId);
         } catch {}
       }
-      writeTargetRaw(ACTIVE_TARGET, effectiveRaw, ACTIVE_USERNAME);
-      return { ok: true, ...meta, email: meta.email || exp, hash: shortCredentialHash(effectiveRaw), raw: effectiveRaw };
+      writeTargetRaw(slotTarget(slot), effectiveRaw, slotUsername(slot));
+      setUnifiedSessionFlag(isUnified);
+      try { deleteTargetRaw(slotTarget(oppositeSlot(slot))); } catch {}
+      return {
+        ok: true,
+        ...meta,
+        email: meta.email || exp,
+        hash: shortCredentialHash(effectiveRaw),
+        raw: effectiveRaw,
+        slot,
+        unified: isUnified
+      };
     },
     repairLegacyCredentials(accountIds = []) {
       const cap = getCapability();
       if (!cap.supported) return { repaired: 0 };
       let repaired = 0;
-      const active = readTargetRaw(ACTIVE_TARGET);
-      if (active.exists && active.raw && !extractCredentialMeta(active.raw).emailConflict) {
+      for (const slot of ['legacy', 'unified']) {
+        const active = readTargetRaw(slotTarget(slot));
+        if (!active.exists || !active.raw || extractCredentialMeta(active.raw).emailConflict) continue;
         const norm = normalizeCredentialPayloadForHost(active.raw);
         if (norm.changed) {
           try {
-            writeTargetRaw(ACTIVE_TARGET, norm.raw, ACTIVE_USERNAME);
+            writeTargetRaw(slotTarget(slot), norm.raw, slotUsername(slot));
             repaired += 1;
           } catch {}
         }

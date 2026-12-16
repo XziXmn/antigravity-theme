@@ -1946,6 +1946,53 @@
         }
       }
 
+      /**
+       * Whether an injected `ag-mp-*` variant still belongs to the active Magpie selection.
+       *
+       * The frontend `clientModelConfigs` snapshot can lag one refresh behind a checkbox edit.
+       * Filtering here keeps unticked `ag-mp-*` rows out of the Orchestrator role pickers and
+       * role provider until the host catalogue catches up.
+       */
+      function isMagpieVariantAllowedByConfig(meta) {
+        const modelId = String((meta && (meta.modelId || meta.id)) || '').trim();
+        if (!modelId || !modelId.startsWith('ag-mp-')) return true;
+        let cfg = null;
+        try {
+          if (typeof magpieState !== 'undefined' && magpieState) {
+            cfg = magpieState.config && typeof magpieState.config === 'object' ? magpieState.config : null;
+          }
+        } catch {}
+        if (!cfg) return true;
+        if (cfg.enabled === false) return false;
+        if (cfg.syncMode !== 'selected') return true;
+        const selectedSet = new Set(
+          (Array.isArray(cfg.selectedModels) ? cfg.selectedModels : [])
+            .map((x) => String(x || '').trim())
+            .filter(Boolean)
+        );
+        if (selectedSet.size === 0) return false;
+        const tagDesc = String((meta && meta.tagDescription) || '').trim();
+        if (tagDesc) {
+          const sep = tagDesc.lastIndexOf('·');
+          const gwId = sep >= 0 ? tagDesc.slice(sep + 1).trim() : tagDesc;
+          if (gwId) return selectedSet.has(gwId);
+        }
+        const rawLabel = String((meta && meta.label) || '').trim();
+        const label = rawLabel.replace(/\s*\([^)]*\)\s*$/, '').trim();
+        if (label) {
+          const models =
+            magpieState && magpieState.status && Array.isArray(magpieState.status.models)
+              ? magpieState.status.models
+              : [];
+          for (const id of selectedSet) {
+            const m = models.find((x) => String((x && x.id) || '').trim() === id);
+            if (m && String(m.displayName || '').trim() === label) return true;
+          }
+          return false;
+        }
+        return true;
+      }
+
       function collectMagpieOrchestratorRoleKeys(store) {
         const data = store?.getState?.()?.userStatus?.cascadeModelConfigData;
         const cmc = data?.clientModelConfigs || [];
@@ -1954,6 +2001,7 @@
         for (const item of cmc) {
           const mid = String(item?.modelId || '').trim();
           if (!mid || !mid.startsWith('ag-mp-') || mid.startsWith('ag-mp-orch-')) continue;
+          if (!isMagpieVariantAllowedByConfig(item)) continue;
           // Our picker groups every effort. The host strips only its five native suffixes.
           for (const key of [nativeFamilyKeyForModel(mid, data.groupedModels), mid.replace(NATIVE_ROLE_EFFORT_SUFFIX_RE, '')]) {
             if (!key || seen.has(key)) continue;
@@ -2310,6 +2358,7 @@
             if (!mid) continue;
             if (/^gemini-pro-orchestrator(?:-|$)/i.test(mid) || mid === 'gemini-pro-coordinator') continue;
             if (mid.startsWith('ag-mp-orch-')) continue;
+            if (!isMagpieVariantAllowedByConfig(item)) continue;
             const choice = item.modelOrAlias && item.modelOrAlias.choice;
             const enumVal = Number(choice && choice.case === 'model' ? choice.value : 0) || 0;
             if (enumVal <= 0) continue;
@@ -3087,7 +3136,17 @@
         if (magpiePickerSyncTimer) clearTimeout(magpiePickerSyncTimer);
         magpiePickerSyncTimer = setTimeout(() => {
           magpiePickerSyncTimer = null;
-          if (!disposed) void syncFrontendUserStatusFromAgentService();
+          if (disposed) return;
+          void (async () => {
+            // The daemon save fires GetAvailableModels in the background; wait for that refresh
+            // before pulling userStatus so unticked ag-mp-* models disappear in sync with the
+            // checkbox instead of lingering from the previous catalogue.
+            await callDaemonBinding('__agMagpieAction', { action: 'refreshPicker' }, 10000);
+            if (disposed) return;
+            await syncFrontendUserStatusFromAgentService();
+            if (disposed) return;
+            if (window.__ag_settings_tab_open && activeSectionTab === 'magpie') updateMagpieSection();
+          })();
         }, 350);
       }
 

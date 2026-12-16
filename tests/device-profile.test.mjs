@@ -1143,8 +1143,11 @@ test('accounts dashboard renders the four fingerprint states and 2.x fields in t
 
     assert.ok(pane.innerHTML.includes('ag-acc-fp-badge is-restart'), 'Restart-pending active card must render amber restart badge');
     assert.ok(pane.innerHTML.includes('待重启生效'), 'Restart-pending badge must explain the restart');
-    assert.ok(pane.innerHTML.includes('ag-acc-fp-badge is-applied'), 'Disk-matching idle account must render applied badge');
-    assert.ok(pane.innerHTML.includes('切号生效'), 'Idle unbound-to-disk account must keep the neutral pending badge');
+    assert.ok(
+      !pane.innerHTML.includes('ag-acc-fp-badge is-applied'),
+      'Idle accounts must never claim an applied fingerprint while another account is live'
+    );
+    assert.ok(pane.innerHTML.includes('切号生效'), 'Idle accounts must keep the neutral on-switch badge');
     assert.ok(!pane.innerHTML.includes('ag-acc-fp-badge is-mismatch'), 'No mismatch badge while disk matches');
 
     pane.dispatchEvent({

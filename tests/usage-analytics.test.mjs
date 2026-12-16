@@ -14,6 +14,7 @@ import {
   inferPreSampleResets,
   computeQuotaStats,
   projectPoolMonthlyQuota,
+  classifyModelQuotaPool,
   classifyModelSource,
   extractThirdPartyProvider,
   createUsageAnalytics
@@ -895,4 +896,13 @@ test('accountComparison includes weeklyRemainingPct, pre-timeline events do not 
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 }); } catch {}
   }
+});
+
+test('classifyModelQuotaPool and classifyModelSource isolate Hy4, Grok, and Basalt gateway models from official pools', () => {
+  for (const label of ['Hy4 flash · WorkBuddy', 'Grok 4.7', 'Qwen4 35B A3B Abliterated · Basalt']) {
+    assert.equal(classifyModelQuotaPool(label), 'other', `${label} must classify into other pool`);
+    assert.equal(classifyModelSource(label), 'third-party', `${label} must classify as third-party`);
+  }
+  assert.equal(classifyModelQuotaPool('Gemini 3.8 Flash'), 'gemini');
+  assert.equal(classifyModelSource('Gemini 3.8 Flash'), 'official');
 });

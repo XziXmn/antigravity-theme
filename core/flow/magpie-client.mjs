@@ -136,11 +136,11 @@ function normalizeLookupCandidates(raw) {
     if (t) out.add(t);
   };
   push(s);
-  const noTailParen = s.replace(/\s*\((?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)\)\s*$/i, '').trim();
+  const noTailParen = s.replace(/\s*\((?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent)\)\s*$/i, '').trim();
   push(noTailParen);
   const noAnyParen = s.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
   push(noAnyParen);
-  const noColonEffort = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra)\s*$/i, '').trim();
+  const noColonEffort = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent)\s*$/i, '').trim();
   push(noColonEffort);
   const noProviderTail = noTailParen.replace(/\s*[·•|]\s*.*$/, '').trim();
   push(noProviderTail);

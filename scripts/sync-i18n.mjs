@@ -267,7 +267,9 @@ const HOST_UI_SUPPLEMENTS = [
   ["Get more access", "获取更多权限", "取得更多權限"],
   ["Send feedback or report a problem.", "发送反馈或报告问题。", "傳送意見回饋或回報問題。"],
   ["Use /feedback on its own to open the feedback form", "单独使用 /feedback 以打开反馈表单", "單獨使用 /feedback 以開啟意見回饋表單"],
-  ["Feedback is not available here", "此处暂不支持反馈", "此處暫不支援意見回饋"]
+  ["Feedback is not available here", "此处暂不支持反馈", "此處暫不支援意見回饋"],
+  ["Side Question Conversation Log", "支线提问对话记录", "支線提問對話紀錄"],
+  ["When toggled on, Antigravity collects usage data to help Google enhance performance and features.", "开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。", "開啟後，Antigravity 將收集使用資料，協助 Google 改進效能與功能。"]
 ];
 
 function hostUiSupplements(locale) {
@@ -398,6 +400,21 @@ const LOCAL_SUPPLEMENTS = {
   }
 };
 
+const LOCAL_OVERRIDES = {
+  'zh-CN': {
+    'When toggled on, Antigravity collects usage data to help Google enhance performance and features.':
+      '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。'
+  },
+  'zh-SG': {
+    'When toggled on, Antigravity collects usage data to help Google enhance performance and features.':
+      '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。'
+  },
+  'zh-TW': {
+    'When toggled on, Antigravity collects usage data to help Google enhance performance and features.':
+      '開啟後，Antigravity 將收集使用資料，協助 Google 改進效能與功能。'
+  }
+};
+
 function sha256Text(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
@@ -442,7 +459,7 @@ function buildRawUrl(repo, ref, relPath) {
   return `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(ref)}/${relPath.replace(/^\/+/, '')}`;
 }
 
-export function mergeLocaleDictionaries({ langpackDict = {}, zhLauncherPhrases = {}, localSupplements = {}, locale = 'zh-CN' }) {
+export function mergeLocaleDictionaries({ langpackDict = {}, zhLauncherPhrases = {}, localSupplements = {}, localOverrides = {}, locale = 'zh-CN' }) {
   const merged = {};
   const seenLower = new Set();
 
@@ -476,6 +493,11 @@ export function mergeLocaleDictionaries({ langpackDict = {}, zhLauncherPhrases =
   // 3. Clean local 2.35.1+ supplements (fill missing keys)
   for (const [k, v] of Object.entries(localSupplements || {})) {
     tryAdd(k, v, { overwrite: false });
+  }
+
+  // 4. Explicit local overrides (correct upstream mistranslations, e.g. telemetry privacy wording)
+  for (const [k, v] of Object.entries(localOverrides || {})) {
+    tryAdd(k, v, { overwrite: true });
   }
 
   // Ensure keep-untranslated terms are never present
@@ -559,6 +581,7 @@ export async function syncChineseLocales({ fromLocalDir = '', dryRun = false } =
       langpackDict: lpDicts[loc],
       zhLauncherPhrases: zlPhrases,
       localSupplements: LOCAL_SUPPLEMENTS[loc],
+      localOverrides: LOCAL_OVERRIDES[loc],
       locale: loc
     });
     const serialized = JSON.stringify(merged, null, 2) + '\n';

@@ -28,6 +28,7 @@ const {
 } = await import('../core/daemon/telemetry-renderer.mjs');
 
 const { computeCompactionStats } = await import('../core/daemon/sqlite-metrics.mjs');
+const { resolveActualModelName } = await import('../core/daemon/protobuf.mjs');
 
 function encodeVarint(num) {
   const bytes = [];
@@ -590,4 +591,16 @@ test('computeCompactionStats measures real savings and ignores non-shrinking jum
   assert.equal(pending.lastSavedPct, 76);
   const noShrink = computeCompactionStats([], [], { compactedPending: true, compactedEstTokens: 900000, lastCtx: 201519 });
   assert.equal(noShrink.lastSavedPct, 0);
+});
+
+
+test('resolveActualModelName preserves Ultra and Persistent labels on matching native turns', () => {
+  assert.equal(
+    resolveActualModelName('Gemini 4 Neon (Persistent)', 'gemini-4-neon-persistent', ''),
+    'Gemini 4 Neon (Persistent)'
+  );
+  assert.equal(
+    resolveActualModelName('Gemini 4 Neon (Ultra)', 'gemini-4-neon-ultra', ''),
+    'Gemini 4 Neon (Ultra)'
+  );
 });

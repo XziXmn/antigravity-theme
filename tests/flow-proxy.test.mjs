@@ -5,7 +5,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
-import { createFlowProxyController, createFlowProxyServer, detectSubagentRequest, isTransientNotFoundBody } from '../core/flow/proxy.mjs';
+import {
+  createFlowProxyController,
+  createFlowProxyServer,
+  detectSubagentRequest,
+  extractModelFromV1Path,
+  isTransientNotFoundBody
+} from '../core/flow/proxy.mjs';
 import { buildMagpieCatalogIndex, createMagpieBridge } from '../core/flow/magpie-client.mjs';
 import { createLanguageServerClient } from '../core/daemon/ls-client.mjs';
 import { createFlowSessionStore } from '../core/flow/sessions.mjs';
@@ -1297,5 +1303,102 @@ test('managed recovery retries one transient 404 from its native upstream call',
   } finally {
     await closeServer(proxyServer);
     await closeServer(up);
+  }
+});
+
+test('extractModelFromV1Path and /v1/models proxy paths extract Magpie model IDs for countTokens and generateContent', async () => {
+  assert.equal(extractModelFromV1Path('/v1/models/gemini-4-neon:generateContent'), 'gemini-4-neon');
+  assert.equal(extractModelFromV1Path('/v1beta/models/ag-mp-abc123:streamGenerateContent?alt=sse'), 'ag-mp-abc123');
+  assert.equal(extractModelFromV1Path('/v1/models/ag-mp-enc%2F123:countTokens'), 'ag-mp-enc/123');
+  assert.equal(extractModelFromV1Path('/v1/models/models%2Fgemini-4-hydrogen:generateContent'), 'gemini-4-hydrogen');
+  assert.equal(extractModelFromV1Path('/v1internal:generateContent'), '');
+  assert.equal(extractModelFromV1Path('/v1/models'), '');
+
+  const magpieCalls = [];
+  const mockMagpie = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+      magpieCalls.push({ url: req.url, body });
+      if (req.url === '/api/hello') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '0.1.6504' }));
+        return;
+      }
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [{ id: 'workbuddy/deepseek-v4.1-flash', owned_by: 'workbuddy', display_name: 'DeepSeek V4.1 Flash', context_window: 1000000 }]
+          })
+        );
+        return;
+      }
+      if (req.url.startsWith('/v1beta/models/')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url.includes(':countTokens')) {
+          res.end(JSON.stringify({ totalTokens: 42 }));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'path model ok' }] }, finishReason: 'STOP' }]
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  const mpPort = await listenServer(mockMagpie);
+
+  const mockUpstream = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ unexpectedUpstreamCall: true }));
+    });
+  });
+  const upPort = await listenServer(mockUpstream);
+
+  const magpieCfg = { enabled: true, baseUrl: `http://127.0.0.1:${mpPort}`, syncMode: 'all' };
+  const magpieBridge = createMagpieBridge({ getConfig: () => magpieCfg });
+  await magpieBridge.probe({ force: true });
+  const idx = magpieBridge.getCatalogIndex();
+  const variantId = Array.from(idx.variantsById.keys())[0];
+  assert.ok(variantId && variantId.startsWith('ag-mp-'));
+
+  const store = createFlowSessionStore({ getDefaultMode: () => 'default' });
+  const { server: proxyServer } = createFlowProxyServer({
+    getConfig: () => ({ upstream: `http://127.0.0.1:${upPort}`, defaultMode: 'default' }),
+    getMagpieConfig: () => magpieCfg,
+    getMagpieBridge: () => magpieBridge,
+    sessionStore: store
+  });
+  const proxyPort = await listenServer(proxyServer);
+
+  try {
+    const ctRes = await httpPost(proxyPort, `/v1/models/${encodeURIComponent(variantId)}:countTokens`, {
+      contents: [{ role: 'user', parts: [{ text: 'hello world' }] }]
+    });
+    assert.equal(ctRes.status, 200);
+    const ctJson = JSON.parse(ctRes.body);
+    assert.ok(Number(ctJson.totalTokens) > 0, 'countTokens on /v1/models/<ag-mp-*> must resolve without hitting upstream');
+
+    const genRes = await httpPost(proxyPort, `/v1/models/${encodeURIComponent(variantId)}:generateContent`, {
+      contents: [{ role: 'user', parts: [{ text: 'ping' }] }]
+    });
+    assert.equal(genRes.status, 200);
+    const genJson = JSON.parse(genRes.body);
+    assert.equal(genJson?.response?.candidates?.[0]?.content?.parts?.[0]?.text, 'path model ok');
+    assert.ok(
+      magpieCalls.some((c) => c.url.startsWith('/v1beta/models/workbuddy/deepseek-v4.1-flash:generateContent'))
+    );
+  } finally {
+    await closeServer(proxyServer);
+    await closeServer(mockUpstream);
+    await closeServer(mockMagpie);
   }
 });

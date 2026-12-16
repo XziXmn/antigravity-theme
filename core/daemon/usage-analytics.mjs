@@ -127,7 +127,7 @@ export function classifyModelQuotaPool(modelName = '', actualModelId = '') {
     s.includes('/') ||
     s.startsWith('ag-mp-') ||
     s.startsWith('ag-ext-') ||
-    /\b(?:deepseek|qwen|glm|kimi|minimax|doubao|mistral|llama|commandcode|openrouter|wb2api)\b/.test(s)
+    /\b(?:deepseek|qwen|glm|kimi|minimax|doubao|mistral|llama|grok|hy4|stepfun|longcat|workbuddy|zcode|basalt|commandcode|openrouter|wb2api)\b/.test(s)
   ) {
     return 'other';
   }

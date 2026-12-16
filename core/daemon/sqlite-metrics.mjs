@@ -234,9 +234,9 @@ function readBrainTaskChecklist(cascadeId) {
  */
 function normalizeModelStem(name) {
   return String(name || '')
-    .replace(/\s*\((?:minimal|low|medium|high|xhigh|extra\s*high|max)\)\s*$/i, '')
-    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i, '')
-    .replace(/-(?:minimal|low|medium|high|xhigh|extra-high|max)$/i, '')
+    .replace(/\s*\((?:minimal|low|medium|high|xhigh|extra\s*high|max|ultra|persistent)\)\s*$/i, '')
+    .replace(/:(?:none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/i, '')
+    .replace(/-(?:minimal|low|medium|high|xhigh|extra-high|max|ultra|persistent)$/i, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();

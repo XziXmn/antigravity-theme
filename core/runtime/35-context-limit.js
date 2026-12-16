@@ -400,6 +400,27 @@
     }
   }
 
+  /** Detects an @bufbuild/protobuf v2 message (carries a non-empty `$typeName`). */
+  function hasProtoV2TypeName(obj) {
+    return Boolean(obj && typeof obj === 'object' && typeof obj.$typeName === 'string' && obj.$typeName.length > 0);
+  }
+
+  /**
+   * Removes a copy-on-write `$typeName` from a cloned protobuf-es v2 object so the host's own
+   * `create(Schema, init)` runs its recursive initializer again (filling defaults and child
+   * `$typeName`s) instead of trusting a partially patched object as a ready message.
+   */
+  function stripProtoV2TypeName(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    try {
+      delete obj.$typeName;
+    } catch {}
+    if (!hasProtoV2TypeName(obj)) return obj;
+    const plain = Object.assign({}, obj);
+    delete plain.$typeName;
+    return plain;
+  }
+
   /**
    * Stamps the resolved window onto a CascadeConfig-shaped object.
    *
@@ -435,10 +456,18 @@
     hookState.lastCascadeId = cascadeId;
 
     const prevCheckpoint = config.checkpointConfig;
+    const isProtoV2Config = hasProtoV2TypeName(config);
+    const hasProtoV2Checkpoint = hasProtoV2TypeName(prevCheckpoint);
+    // protobuf-es v2 rejects a plain `checkpointConfig` init object inside a message that already
+    // carries `$typeName` (`ForeignFieldError: ... with message undefined`). When we have to create
+    // it from scratch, hand the host a `$typeName`-less clone so its internal `create(Schema, init)`
+    // fills the schema defaults and child `$typeName` itself; every other valid child message is
+    // preserved as-is by `create()`.
+    const needHostCheckpointInit = isProtoV2Config && !hasProtoV2Checkpoint;
     let nextCheckpoint = prevCheckpoint && typeof prevCheckpoint === 'object' ? prevCheckpoint : {};
     const already = Math.round(Number(nextCheckpoint.maxTokenLimit)) || 0;
     const alreadyThreshold = Math.round(Number(nextCheckpoint.tokenThreshold)) || 0;
-    if (already === effective && alreadyThreshold === effective) return config;
+    if (already === effective && alreadyThreshold === effective && !needHostCheckpointInit) return config;
 
     nextCheckpoint =
       assignPreservingProto(nextCheckpoint, {
@@ -446,11 +475,12 @@
         tokenThreshold: effective
       }) || nextCheckpoint;
 
-    return (
+    const nextConfig =
       assignPreservingProto(config, {
         checkpointConfig: nextCheckpoint
-      }) || config
-    );
+      }) || config;
+
+    return needHostCheckpointInit && nextConfig !== config ? stripProtoV2TypeName(nextConfig) : nextConfig;
   }
 
   /* ------------------------------------------------------------------------------------------ */
@@ -635,31 +665,48 @@
     if (!args || args.length === 0) return null;
     const first = args[0];
     const second = args.length > 1 ? args[1] : null;
+    const copyOfArgs = () => Array.prototype.slice.call(args);
 
-    const tryPatch = (holder, key) => {
+    const tryPatchIn = (argIndex, holder, parentKey, key) => {
       const cfg = holder[key];
-      if (!cfg || typeof cfg !== 'object') return false;
+      if (!cfg || typeof cfg !== 'object') return null;
       const next = patchResolveConfig(cfg, first);
-      if (next === cfg) return false;
-      holder[key] = next;
-      return true;
+      if (next === cfg) return null;
+      const nextHolder = assignPreservingProto(holder, { [key]: next });
+      if (!nextHolder) return null;
+      // When `patchResolveConfig` stripped `$typeName` from a proto v2 CascadeConfig so the host
+      // could finish schema initialisation, strip `$typeName` from the wrapper containers too —
+      // otherwise the host's `create()` would skip recursive initialisation on the whole request.
+      const lostProto = hasProtoV2TypeName(cfg) && !hasProtoV2TypeName(next);
+      const finalizedHolder = lostProto && hasProtoV2TypeName(holder) ? stripProtoV2TypeName(nextHolder) : nextHolder;
+      const copy = copyOfArgs();
+      if (!parentKey) {
+        copy[argIndex] = finalizedHolder;
+        return copy;
+      }
+      const root = args[argIndex];
+      const nextRoot = assignPreservingProto(root, { [parentKey]: finalizedHolder });
+      if (!nextRoot) return null;
+      copy[argIndex] = lostProto && hasProtoV2TypeName(root) ? stripProtoV2TypeName(nextRoot) : nextRoot;
+      return copy;
     };
 
     if (first && typeof first === 'object') {
-      const holders = [first];
-      if (first.request && typeof first.request === 'object') holders.push(first.request);
-      if (first.params && typeof first.params === 'object') holders.push(first.params);
+      const holders = [[first, null]];
+      if (first.request && typeof first.request === 'object') holders.push([first.request, 'request']);
+      if (first.params && typeof first.params === 'object') holders.push([first.params, 'params']);
       for (let i = 0; i < holders.length; i++) {
-        const holder = holders[i];
-        if (tryPatch(holder, 'cascadeConfig') || tryPatch(holder, 'config')) {
-          return Array.prototype.slice.call(args);
-        }
+        const [holder, parentKey] = holders[i];
+        const byCascade = tryPatchIn(0, holder, parentKey, 'cascadeConfig');
+        if (byCascade) return byCascade;
+        const byConfig = tryPatchIn(0, holder, parentKey, 'config');
+        if (byConfig) return byConfig;
       }
       // Some builds send the CascadeConfig itself as the first positional argument.
       if (typeof first.checkpointConfig === 'object' || typeof first.trajectoryId === 'string') {
         const next = patchResolveConfig(first, first);
         if (next !== first) {
-          const copy = Array.prototype.slice.call(args);
+          const copy = copyOfArgs();
           copy[0] = next;
           return copy;
         }
@@ -667,9 +714,10 @@
     }
 
     if (second && typeof second === 'object') {
-      if (tryPatch(second, 'cascadeConfig') || tryPatch(second, 'config')) {
-        return Array.prototype.slice.call(args);
-      }
+      const byCascade = tryPatchIn(1, second, null, 'cascadeConfig');
+      if (byCascade) return byCascade;
+      const byConfig = tryPatchIn(1, second, null, 'config');
+      if (byConfig) return byConfig;
     }
 
     return null;

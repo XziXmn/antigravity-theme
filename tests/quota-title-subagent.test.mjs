@@ -434,7 +434,9 @@ test('parseLsAvailableModelFamilies filters Magpie/orchestrator/disabled entries
           { modelId: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
           { modelId: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
           { modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-          { modelId: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' }
+          { modelId: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+          { modelId: 'gemini-4-hydrogen-ultra', label: 'Gemini 4 Hydrogen (Ultra)' },
+          { modelId: 'gemini-4-hydrogen-persistent', label: 'Gemini 4 Hydrogen (Persistent)' }
         ]
       }
     }
@@ -444,7 +446,11 @@ test('parseLsAvailableModelFamilies filters Magpie/orchestrator/disabled entries
   assert.equal(parsed.families[0].recommended, true);
   assert.deepEqual(
     parsed.families[0].efforts.map((e) => e.id),
-    ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-high']
+    ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-ultra', 'gemini-4-hydrogen-persistent']
+  );
+  assert.deepEqual(
+    parsed.families[0].efforts.slice(-2).map((e) => e.label),
+    ['Ultra', 'Persistent']
   );
   assert.equal(parsed.families[1].key, 'claude-sonnet-5-5');
   assert.equal(parsed.families[1].recommended, false);

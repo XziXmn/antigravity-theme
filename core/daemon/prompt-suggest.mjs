@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { parseProto } from './protobuf.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +21,10 @@ const TURN_TIMEOUT_MS = 30000;
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
 const MODELS_FETCH_TIMEOUT_MS = 25000;
 const CACHE_LIMIT = 100;
+const SAFE_CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ORPHAN_PROMPT_SUGGEST_HEADER_RE = /^你是一个(?:无状态的)?聊天输入框(?:的)?「下一句(?:提示词|用户消息)预测器」/;
+const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
+const MAX_WAL_TEMP_COPY_BYTES = 16 * 1024 * 1024;
 
 export const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-hydrogen-low';
 const DEPRECATED_UTILITY_MODEL_RE = /^(?:gemini-3\.8-flash-|gpt-oss-120b-)/i;
@@ -29,7 +35,9 @@ const EFFORT_RANK = Object.freeze({
   medium: 3,
   high: 4,
   xhigh: 5,
-  max: 6
+  max: 6,
+  ultra: 7,
+  persistent: 8
 });
 
 const EFFORT_DISPLAY = Object.freeze({
@@ -38,7 +46,9 @@ const EFFORT_DISPLAY = Object.freeze({
   medium: 'Medium',
   high: 'High',
   xhigh: 'Extra High',
-  max: 'Max'
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Persistent'
 });
 
 export const DEFAULT_MODEL_FAMILIES = Object.freeze([
@@ -118,7 +128,7 @@ export function pickLightweightModelFromFamilies(families, fallback = DEFAULT_PR
 }
 
 export function deriveEffortFromModelId(modelId) {
-  const m = String(modelId || '').trim().toLowerCase().match(/-(low|medium|high|xhigh|max)$/);
+  const m = String(modelId || '').trim().toLowerCase().match(/-(low|medium|high|xhigh|max|ultra|persistent)$/);
   return m ? m[1] : 'low';
 }
 
@@ -130,6 +140,8 @@ function normalizeEffortKey(raw) {
   if (low === 'high') return 'high';
   if (low === 'xhigh' || low === 'extrahigh' || low === 'extra') return 'xhigh';
   if (low === 'max') return 'max';
+  if (low === 'ultra') return 'ultra';
+  if (low === 'persistent') return 'persistent';
   return '';
 }
 
@@ -158,7 +170,7 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
     }
     seenIds.add(id);
 
-    const effMatch = displayName.match(/^(.*?)\s*\((Minimal|Low|Medium|High|XHigh|Extra\s*High|Max)\)\s*$/i);
+    const effMatch = displayName.match(/^(.*?)\s*\((Minimal|Low|Medium|High|XHigh|Extra\s*High|Max|Ultra|Persistent)\)\s*$/i);
     const baseName = effMatch ? effMatch[1].trim() : displayName;
     const effKey = effMatch ? normalizeEffortKey(effMatch[2]) : '';
     const familyKey = baseName.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '') || id;
@@ -385,6 +397,255 @@ function killWindowsProcessTree(
   }
 }
 
+function extractFirstUserPrompt(payload) {
+  if (!(payload instanceof Uint8Array)) return '';
+  const user = parseProto(payload).get(19);
+  const text = user instanceof Uint8Array ? parseProto(user).get(2) : undefined;
+  if (text instanceof Uint8Array) return Buffer.from(text).toString('utf8').trim();
+
+  // Older payloads can wrap the user text differently. Use the first text chunk.
+  return Buffer.from(user instanceof Uint8Array ? user : payload)
+    .toString('utf8')
+    .split(/[\x00-\x08\x0e-\x1f\x7f-\x9f\ufffd]+/u)
+    .find((chunk) => chunk.trim())?.trim() || '';
+}
+
+function readSqliteHeaderInfo(dbPath, fsImpl) {
+  let fd;
+  try {
+    fd = fsImpl.openSync(dbPath, 'r');
+    const buf = Buffer.alloc(20);
+    const bytesRead = fsImpl.readSync(fd, buf, 0, 20, 0);
+    if (bytesRead < 20 || !buf.subarray(0, 16).equals(SQLITE_HEADER_MAGIC)) {
+      return { valid: false, isWal: false };
+    }
+    return { valid: true, isWal: buf[18] === 2 || buf[19] === 2 };
+  } finally {
+    if (fd !== undefined) {
+      try { fsImpl.closeSync(fd); } catch {}
+    }
+  }
+}
+
+export async function cleanOrphanedPromptSuggestDbs({
+  conversationsDir,
+  getDatabaseSync,
+  excludeIds,
+  agyBin = '',
+  platform = process.platform,
+  execFileImpl = execFileAsync,
+  allowRealCli = true,
+  chunkSize = 20,
+  cliTimeoutMs = 15_000,
+  minAgeMs = 60_000,
+  maxScan = 500,
+  now = () => Date.now(),
+  fsImpl = fs
+} = {}) {
+  const result = { scanned: 0, cleaned: 0, bytesReclaimed: 0, skipped: 0 };
+  if (!conversationsDir || !fsImpl.existsSync(conversationsDir) || maxScan <= 0) return result;
+
+  let dir;
+  let DatabaseSync;
+  try {
+    DatabaseSync = getDatabaseSync?.();
+    if (!DatabaseSync) return result;
+    dir = fsImpl.opendirSync(conversationsDir);
+  } catch {
+    return result;
+  }
+
+  const excluded = new Set(Array.from(excludeIds || [], (cid) => cid.toLowerCase()));
+  const cutoff = now() - minAgeMs;
+  const stat = (file) => fsImpl.lstatSync(file, { throwIfNoEntry: false });
+
+  function isUnchangedOrphan(item) {
+    const latestDb = stat(item.dbPath);
+    const latestWal = stat(item.walPath);
+    if (
+      !latestDb?.isFile() ||
+      latestDb.ino !== item.ino ||
+      latestDb.mtimeMs > cutoff ||
+      (latestWal && (!latestWal.isFile() || latestWal.mtimeMs > cutoff))
+    ) {
+      return null;
+    }
+    return latestDb;
+  }
+
+  let uriImmutableSupported = true;
+
+  function openReadOnlyDb(dbPath, dbStat, walStat) {
+    const header = readSqliteHeaderInfo(dbPath, fsImpl);
+    if (!header.valid) return null;
+
+    // Rollback-journal DBs and WAL DBs with an active non-empty -wal can be opened directly by path.
+    if (!header.isWal || (walStat && walStat.size > 0)) {
+      return { db: new DatabaseSync(dbPath, { readOnly: true }), tempDir: '' };
+    }
+
+    // Cleanly closed WAL-mode DBs have no -wal (or 0-byte -wal); plain readOnly open would create a
+    // fresh 0-byte -wal with mtime=now, tripping the recency guard and littering sidecars on ordinary DBs.
+    // Prefer SQLite URI ?immutable=1 (Node >= 22.15), falling back to a temp copy on Node 22.13–22.14.
+    if (uriImmutableSupported) {
+      try {
+        return {
+          db: new DatabaseSync(`${pathToFileURL(dbPath).href}?immutable=1`, { readOnly: true }),
+          tempDir: ''
+        };
+      } catch {
+        uriImmutableSupported = false;
+      }
+    }
+
+    if (dbStat.size > MAX_WAL_TEMP_COPY_BYTES) return null;
+    const tempDir = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'ag-orphan-check-'));
+    const tempDbPath = path.join(tempDir, 'check.db');
+    try {
+      fsImpl.copyFileSync(dbPath, tempDbPath);
+      return { db: new DatabaseSync(tempDbPath, { readOnly: true }), tempDir };
+    } catch (err) {
+      try { fsImpl.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      throw err;
+    }
+  }
+
+  function inspectCandidate(dbPath, cid) {
+    if (excluded.has(cid.toLowerCase())) return null;
+    const walPath = `${dbPath}-wal`;
+    const dbStat = stat(dbPath);
+    const walStat = stat(walPath);
+    if (!dbStat?.isFile() || dbStat.mtimeMs > cutoff ||
+      (walStat && (!walStat.isFile() || walStat.mtimeMs > cutoff))) return null;
+
+    const handle = openReadOnlyDb(dbPath, dbStat, walStat);
+    if (!handle) return null;
+    let row;
+    try {
+      // Apply the size limit after selecting the first user step.
+      row = handle.db.prepare(
+        'SELECT step_payload FROM (SELECT step_payload FROM steps WHERE step_type = 14 ORDER BY idx ASC LIMIT 1) WHERE length(step_payload) <= 65536'
+      ).get();
+    } finally {
+      handle.db.close();
+      if (handle.tempDir) {
+        try { fsImpl.rmSync(handle.tempDir, { recursive: true, force: true }); } catch {}
+      }
+    }
+    if (!ORPHAN_PROMPT_SUGGEST_HEADER_RE.test(extractFirstUserPrompt(row?.step_payload))) return null;
+    return { cid, dbPath, walPath, ino: dbStat.ino };
+  }
+
+  const matched = [];
+  try {
+    // Bound directory reads too, allowing for two SQLite sidecars per DB.
+    for (let i = 0; i < maxScan * 3 && result.scanned < maxScan; i += 1) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      if (!entry.isFile() || entry.name.slice(-3).toLowerCase() !== '.db') continue;
+      const cid = entry.name.slice(0, -3);
+      if (cid.length !== 36 || !SAFE_CONVERSATION_ID_RE.test(cid)) continue;
+      result.scanned += 1;
+      try {
+        const candidate = inspectCandidate(path.join(conversationsDir, entry.name), cid);
+        if (candidate) {
+          matched.push(candidate);
+          continue;
+        }
+      } catch {}
+      result.skipped += 1;
+    }
+  } catch {
+    // A directory read can fail if it disappears during the sweep.
+  } finally {
+    try { dir.closeSync(); } catch {}
+  }
+
+  if (matched.length === 0) return result;
+
+  const canUseCli = Boolean(
+    agyBin &&
+      typeof execFileImpl === 'function' &&
+      (allowRealCli || execFileImpl !== execFileAsync)
+  );
+  const remaining = [];
+
+  if (canUseCli) {
+    const isWin = platform === 'win32';
+    const extraPath = isWin
+      ? ''
+      : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
+    const useShell = isWin && /\.(cmd|bat)$/i.test(agyBin);
+    const stepSize = Math.max(1, Number(chunkSize) || 20);
+    for (let i = 0; i < matched.length; i += stepSize) {
+      const liveChunk = [];
+      for (const item of matched.slice(i, i + stepSize)) {
+        const latestDb = isUnchangedOrphan(item);
+        if (!latestDb) {
+          result.skipped += 1;
+          continue;
+        }
+        const walSize = stat(item.walPath)?.size || 0;
+        const shmSize = stat(`${item.dbPath}-shm`)?.size || 0;
+        liveChunk.push({ ...item, expectedBytes: latestDb.size + walSize + shmSize });
+      }
+      if (liveChunk.length === 0) continue;
+      try {
+        await execFileImpl(
+          agyBin,
+          ['conversations', 'clean', '--yes', ...liveChunk.map((item) => item.cid)],
+          {
+            cwd: os.tmpdir(),
+            timeout: cliTimeoutMs,
+            maxBuffer: 512 * 1024,
+            shell: useShell,
+            windowsHide: true,
+            env: {
+              ...process.env,
+              PATH: extraPath ? `${extraPath}${process.env.PATH || ''}` : process.env.PATH
+            }
+          }
+        );
+      } catch {}
+      for (const item of liveChunk) {
+        if (!stat(item.dbPath)) {
+          result.cleaned += 1;
+          result.bytesReclaimed += item.expectedBytes;
+        } else {
+          remaining.push(item);
+        }
+      }
+    }
+  } else {
+    remaining.push(...matched);
+  }
+
+  for (const item of remaining) {
+    try {
+      const latestDb = isUnchangedOrphan(item);
+      if (!latestDb) {
+        result.skipped += 1;
+        continue;
+      }
+      fsImpl.rmSync(item.dbPath, { force: true });
+      result.bytesReclaimed += latestDb.size;
+      for (const file of [item.walPath, `${item.dbPath}-shm`]) {
+        try {
+          const sidecar = stat(file);
+          if (!sidecar?.isFile()) continue;
+          fsImpl.rmSync(file, { force: true });
+          result.bytesReclaimed += sidecar.size;
+        } catch {}
+      }
+      result.cleaned += 1;
+    } catch {
+      result.skipped += 1;
+    }
+  }
+
+  return result;
+}
+
 export function createPromptSuggestionEngine({
   getConfig,
   runOnce = false,
@@ -394,6 +655,10 @@ export function createPromptSuggestionEngine({
   execFileImpl = execFileAsync,
   winTreeKillImpl = null,
   platform = process.platform,
+  getConversationsDirs,
+  getDatabaseSync,
+  orphanCleanupDelayMs = 1500,
+  orphanMinAgeMs = 60_000,
   stopKillTimeoutMs = STOP_KILL_TIMEOUT_MS,
   restartGraceMs = RESTART_GRACE_MS,
   turnTimeoutMs = TURN_TIMEOUT_MS,
@@ -412,6 +677,9 @@ export function createPromptSuggestionEngine({
   let starting = false;
   let pendingStart = false;
   let restartTimer = null;
+  let orphanSweepScheduled = false;
+  let orphanSweepDone = false;
+  let orphanSweepTimer = null;
   let modelsCache = null;
   let modelsCacheAt = 0;
   let modelsInFlight = null;
@@ -422,6 +690,7 @@ export function createPromptSuggestionEngine({
   let lastError = '';
   const stoppingProcs = new Set();
   const stoppingKillTimers = new Map();
+  const childConversationIds = new Map();
   const queue = [];
   const cache = new Map();
 
@@ -435,6 +704,50 @@ export function createPromptSuggestionEngine({
     if (runOnce) return false;
     const cfg = typeof getConfig === 'function' ? getConfig() : null;
     return Boolean(cfg && cfg.enabled !== false && cfg.modules && cfg.modules.promptSuggestions);
+  }
+
+  function clearOrphanSweepTimer() {
+    clearTimeout(orphanSweepTimer);
+    orphanSweepTimer = null;
+    orphanSweepScheduled = false;
+  }
+
+  function scheduleOrphanSweep() {
+    if (orphanSweepScheduled || orphanSweepDone || typeof getConversationsDirs !== 'function') return;
+    orphanSweepScheduled = true;
+    const timer = setTimeout(async () => {
+      try {
+        const DatabaseSync = typeof getDatabaseSync === 'function'
+          ? getDatabaseSync()
+          : (await import('node:sqlite').catch(() => null))?.DatabaseSync;
+        if (orphanSweepTimer !== timer || !isEnabled()) return;
+        orphanSweepDone = true;
+        if (!DatabaseSync) return;
+        const excludeIds = new Set([proc, ...stoppingProcs].map((child) => childConversationIds.get(child)));
+        excludeIds.delete(undefined);
+        const agyBin = getAgyBin();
+        const allowRealCli = spawnImpl === spawn;
+        for (const conversationsDir of new Set(getConversationsDirs())) {
+          await cleanOrphanedPromptSuggestDbs({
+            conversationsDir,
+            getDatabaseSync: () => DatabaseSync,
+            excludeIds,
+            agyBin,
+            platform,
+            execFileImpl,
+            allowRealCli,
+            minAgeMs: orphanMinAgeMs,
+            now
+          });
+        }
+      } catch {
+        // Startup cleanup is best effort.
+      } finally {
+        if (orphanSweepTimer === timer) clearOrphanSweepTimer();
+      }
+    }, orphanCleanupDelayMs);
+    orphanSweepTimer = timer;
+    timer.unref?.();
   }
 
   function getTargetModel() {
@@ -497,6 +810,7 @@ export function createPromptSuggestionEngine({
       stoppingKillTimers.delete(child);
     }
     destroyChildStreams(child);
+    childConversationIds.delete(child);
   }
 
   function flushQueueUncompleted() {
@@ -623,6 +937,7 @@ export function createPromptSuggestionEngine({
       scheduleStart(restartGraceMs);
     }
     if (terminateAll) {
+      clearOrphanSweepTimer();
       for (const lingering of [...stoppingProcs]) {
         if (platform === 'win32') {
           forceTerminateChild(lingering, { sync: true });
@@ -787,6 +1102,7 @@ export function createPromptSuggestionEngine({
 
   function ensureStarted({ resetError = false } = {}) {
     if (!isEnabled()) return false;
+    scheduleOrphanSweep();
     const model = getTargetModel();
     if (resetError || (errorModel && errorModel !== model)) clearWorkerError();
     if (now() < workerRetryAt) return false;
@@ -821,7 +1137,7 @@ export function createPromptSuggestionEngine({
         ? ''
         : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
       const useShell = isWin && /\.(cmd|bat)$/i.test(bin);
-      const effort = model.match(/-(low|medium|high|xhigh|max)$/i)?.[1]?.toLowerCase();
+      const effort = model.match(/-(low|medium|high|xhigh|max|ultra|persistent)$/i)?.[1]?.toLowerCase();
       const args = ['--model', model];
       if (effort) args.push('--effort', effort);
       args.push('--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json');
@@ -868,6 +1184,17 @@ export function createPromptSuggestionEngine({
           evt = JSON.parse(line);
         } catch {
           continue;
+        }
+        const rawCid =
+          (typeof evt.conversation_id === 'string' && evt.conversation_id) ||
+          (evt.init && typeof evt.init.conversation_id === 'string' && evt.init.conversation_id) ||
+          (evt.step_update && typeof evt.step_update.conversation_id === 'string' && evt.step_update.conversation_id) ||
+          (evt.result && typeof evt.result.conversation_id === 'string' && evt.result.conversation_id) ||
+          (typeof evt.session_id === 'string' && evt.session_id) ||
+          '';
+        const cid = String(rawCid).trim();
+        if (SAFE_CONVERSATION_ID_RE.test(cid) && !childConversationIds.has(child)) {
+          childConversationIds.set(child, cid);
         }
         if (evt.event === 'init') {
           ready = true;
@@ -921,6 +1248,7 @@ export function createPromptSuggestionEngine({
     });
     child.on('exit', (code, signal) => {
       destroyChildStreams(child);
+      childConversationIds.delete(child);
       if (proc !== child) return;
       const wasWarmed = warmed;
       ready = false;
@@ -952,11 +1280,13 @@ export function createPromptSuggestionEngine({
   function syncState({ resetError = false, refreshBin = false } = {}) {
     if (refreshBin) getAgyBin({ refresh: true });
     if (!isEnabled()) {
+      clearOrphanSweepTimer();
       clearWorkerError();
       // 用户主动关掉功能时立即收尾：Windows 上等 SIGTERM 只会留下 MCP 子进程孤儿。
       stop({ forceImmediate: platform === 'win32' });
       return;
     }
+    scheduleOrphanSweep();
     ensureStarted({ resetError });
   }
 

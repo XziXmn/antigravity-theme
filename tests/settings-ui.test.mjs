@@ -97,6 +97,25 @@ test('parseAgyModelsOutput strips ANSI/spinner frames, groups by base model, sor
   assert.deepEqual(oss.efforts, []);
 
   assert.deepEqual(parseAgyModelsOutput(''), []);
+
+  const ultraFamilies = parseAgyModelsOutput(
+    [
+      'gemini-4-neon-low\tGemini 4 Neon (Low)',
+      'gemini-4-neon-max\tGemini 4 Neon (Max)',
+      'gemini-4-neon-ultra\tGemini 4 Neon (Ultra)',
+      'gemini-4-neon-persistent\tGemini 4 Neon (Persistent)'
+    ].join('\n')
+  );
+  assert.equal(ultraFamilies.length, 1);
+  assert.deepEqual(
+    ultraFamilies[0].efforts.map((e) => [e.label, e.id]),
+    [
+      ['Low', 'gemini-4-neon-low'],
+      ['Max', 'gemini-4-neon-max'],
+      ['Ultra', 'gemini-4-neon-ultra'],
+      ['Persistent', 'gemini-4-neon-persistent']
+    ]
+  );
 });
 
 test('deriveEffortFromModelId maps model ID suffixes to valid agy --effort flags', () => {
@@ -105,6 +124,8 @@ test('deriveEffortFromModelId maps model ID suffixes to valid agy --effort flags
   assert.equal(deriveEffortFromModelId('claude-opus-5-5-high'), 'high');
   assert.equal(deriveEffortFromModelId('gemini-4-neon-xhigh'), 'xhigh');
   assert.equal(deriveEffortFromModelId('custom-model-max'), 'max');
+  assert.equal(deriveEffortFromModelId('gemini-4-neon-ultra'), 'ultra');
+  assert.equal(deriveEffortFromModelId('gemini-4-neon-persistent'), 'persistent');
   assert.equal(deriveEffortFromModelId('unknown-model'), 'low');
 });
 
@@ -1373,7 +1394,7 @@ test('injected Magpie role keys support grouped families and the native five-suf
   const sandbox = {};
   vm.createContext(sandbox);
   vm.runInContext(
-    [settingsSrc.match(/const NATIVE_ROLE_EFFORT_SUFFIX_RE = .*;/)[0], extractFunctionBody(settingsSrc, 'nativeFamilyKeyForModel'), extractFunctionBody(settingsSrc, 'collectMagpieOrchestratorRoleKeys'), 'this.collect = collectMagpieOrchestratorRoleKeys;'].join('\n'),
+    [settingsSrc.match(/const NATIVE_ROLE_EFFORT_SUFFIX_RE = .*;/)[0], extractFunctionBody(settingsSrc, 'nativeFamilyKeyForModel'), extractFunctionBody(settingsSrc, 'isMagpieVariantAllowedByConfig'), extractFunctionBody(settingsSrc, 'collectMagpieOrchestratorRoleKeys'), 'this.collect = collectMagpieOrchestratorRoleKeys;'].join('\n'),
     sandbox
   );
 
@@ -1942,7 +1963,8 @@ test('i18n exclude selectors cover CodeMirror, code blocks and diff gutters (2.4
     '.code-line',
     '.line-content',
     '[class*="language-"]',
-    '[data-testid="code-gutter-diff"]'
+    '[data-testid="code-gutter-diff"]',
+    '[data-testid="sidebar-agent-row-provisioning-status"]'
   ]) {
     assert.ok(headSrc.includes(sel), 'DEFAULT_EXCLUDE_I18N must cover ' + sel);
     assert.ok(engineSrc.includes(sel), 'CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR must cover ' + sel);
@@ -1979,7 +2001,7 @@ test('60-i18n-engine covers Antigravity 2.40.0 archive, banked-reset, permission
 
   const cases = [
     ['Show 2 More', '显示另外 2 项', plain],
-    ['Projects (Archived)', '项目管理（已归档）', plain],
+    ['Projects (Archived)', '项目（已归档）', plain],
     ['2 banked resets', '2 张额度重置券', plain],
     ['Saved Gemini API key ending in 9f3a', '已保存尾号为 9f3a 的 Gemini API 密钥', plain],
     ['Requesting permission to run (unsandboxed) npm test', '请求权限：在沙箱外运行 npm test', plain],
@@ -2082,6 +2104,232 @@ test('60-i18n-engine covers Antigravity 2.40.0 archive, banked-reset, permission
   }
 });
 
+test('60-i18n-engine covers Antigravity 2.40.1 dynamic copy, split permission scope nodes, attributes and telemetry wording', () => {
+  const i18nDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
+    .join('\n');
+
+  // 1. 三语遥测隐私文案不得出现“匿名”，并确认 2.40.1 新条目已入库
+  const telemetryKey =
+    'When toggled on, Antigravity collects usage data to help Google enhance performance and features.';
+  const expectedTelemetry = {
+    'zh-CN': '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。',
+    'zh-TW': '開啟後，Antigravity 將收集使用資料，協助 Google 改進效能與功能。',
+    'zh-SG': '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。'
+  };
+  for (const [locale, expected] of Object.entries(expectedTelemetry)) {
+    const dict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', `${locale}.json`), 'utf8'));
+    assert.equal(dict[telemetryKey], expected, `${locale} telemetry wording`);
+    assert.equal(/匿名/.test(dict[telemetryKey]), false, `${locale} telemetry must not say 匿名`);
+  }
+  assert.equal(i18nDict[telemetryKey], expectedTelemetry['zh-CN']);
+  assert.equal(i18nDict['Side Question Conversation Log'], '支线提问对话记录');
+
+  const plain = {
+    tagName: 'SPAN',
+    nodeType: 1,
+    childElementCount: 0,
+    closest: () => null,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    querySelectorAll: () => []
+  };
+
+  let dialogEl;
+  dialogEl = Object.assign({}, plain, {
+    closest: (sel) => (String(sel).indexOf('role="dialog"') !== -1 ? dialogEl : null)
+  });
+
+  let scopeBtn;
+  scopeBtn = Object.assign({}, plain, {
+    closest: (sel) => (String(sel).indexOf('inline-permission-scope-') !== -1 ? scopeBtn : null)
+  });
+
+  let scopeLeadBtn;
+  const leadTextNode = { nodeType: 3, nodeValue: "Yes, save rule for '", parentElement: scopeLeadBtn };
+  const tailTextNode = { nodeType: 3, nodeValue: "' in this conversation", parentElement: scopeLeadBtn };
+  leadTextNode.nextSibling = tailTextNode;
+  scopeLeadBtn = Object.assign({}, plain, {
+    closest: (sel) => (String(sel).indexOf('inline-permission-scope-') !== -1 ? scopeLeadBtn : null),
+    firstChild: leadTextNode,
+    textContent: "Yes, save rule for 'Claude' in this conversation"
+  });
+
+  let scopeAllowBtn;
+  const allowLeadNode = { nodeType: 3, nodeValue: 'Yes, allow downloads from ', parentElement: scopeAllowBtn };
+  const allowTailNode = { nodeType: 3, nodeValue: 'in this conversation', parentElement: scopeAllowBtn };
+  allowLeadNode.nextSibling = allowTailNode;
+  scopeAllowBtn = Object.assign({}, plain, {
+    closest: (sel) => (String(sel).indexOf('inline-permission-scope-') !== -1 ? scopeAllowBtn : null),
+    firstChild: allowLeadNode,
+    textContent: 'Yes, allow downloads from inbox in this conversation'
+  });
+
+  let scopePlainAllowBtn;
+  const plainAllowLead = { nodeType: 3, nodeValue: 'Yes, allow ', parentElement: scopePlainAllowBtn };
+  const plainAllowTail = { nodeType: 3, nodeValue: 'in this conversation', parentElement: scopePlainAllowBtn };
+  plainAllowLead.nextSibling = plainAllowTail;
+  scopePlainAllowBtn = Object.assign({}, plain, {
+    closest: (sel) => (String(sel).indexOf('inline-permission-scope-') !== -1 ? scopePlainAllowBtn : null),
+    firstChild: plainAllowLead,
+    textContent: 'Yes, allow foo in this conversation'
+  });
+
+  const cases = [
+    ['Out of quota · resets in 2h 15m', '额度已用尽 · 2 小时 15 分钟后重置', plain],
+    ['Thinking effort for Plan', '计划 的思考力度', plain],
+    ['Back to modes, choose model for Plan', '返回模式列表，为 计划 选择模型', plain],
+    ['2 invites', '2 个邀请', plain],
+    ['3 subagents', '3 个子智能体', plain],
+    ['2 waiting on you', '2 项等待你处理', plain],
+    ['1 model selected', '已选择 1 个模型', plain],
+    ['Permission: read_file', '权限请求：读取文件', plain],
+    ['Waiting for approval to run: npm test', '等待批准运行：npm test', plain],
+    ['Managed by the github plugin.', '由 github 插件托管。', plain],
+    ['Trust folders in workspace?', '信任 workspace 中的文件夹吗？', dialogEl],
+    ['Allow reading files?', '允许“reading files”吗？', dialogEl],
+    ['Yes, allow downloads from', '是，允许从 ', scopeBtn],
+    ['Yes, allow ', '是，在当前对话中允许 ', scopeBtn],
+    ['for this run', ' 下载（仅本次运行）', scopeBtn],
+    ["Yes, save rule for '", "是，保存 '", scopeBtn],
+    ["' in this conversation", "' 的当前对话允许规则", scopeLeadBtn],
+    ['in this conversation', '', scopePlainAllowBtn],
+    ['in this conversation', ' 下载（当前对话）', scopeAllowBtn],
+    ['Ultra', 'Ultra', plain],
+    ['Persistent', 'Persistent', plain]
+  ];
+
+  const attrSpecs = [
+    { attr: 'title', src: 'More options for Settings', expected: '设置 的更多选项' },
+    { attr: 'aria-label', src: 'Open Subagent: Explore', expected: '打开子智能体：Explore' }
+  ];
+  const attrNodes = attrSpecs.map((spec) => {
+    const map = new Map([[spec.attr, spec.src]]);
+    const el = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      isConnected: false,
+      matches: () => false,
+      closest: () => null,
+      hasAttribute: (n) => map.has(n),
+      getAttribute: (n) => (map.has(n) ? map.get(n) : null),
+      setAttribute: (n, v) => {
+        map.set(n, String(v));
+      },
+      removeAttribute: (n) => {
+        map.delete(n);
+      }
+    };
+    return { el, map, spec };
+  });
+
+  const textNodes = cases.map(([src, , parentElement]) => ({
+    nodeType: 3,
+    nodeValue: src,
+    parentElement
+  }));
+  // 先放入元素节点（在 walkerFilter.acceptNode 内触发属性翻译并返回 FILTER_SKIP），再放入文本节点。
+  const walkNodes = [...attrNodes.map((a) => a.el), ...textNodes];
+
+  let walkIdx = -1;
+  const headChildren = [];
+  const headEl = {
+    appendChild(el) {
+      el.parentNode = headEl;
+      headChildren.push(el);
+    }
+  };
+  const NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
+  const fakeDoc = {
+    head: headEl,
+    body: {
+      nodeType: 1,
+      tagName: 'BODY',
+      classList: { contains: () => false },
+      style: { removeProperty() {} },
+      closest: () => null,
+      matches: () => false,
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      querySelectorAll: () => []
+    },
+    hidden: false,
+    documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
+    getElementById: (id) => headChildren.find((e) => e.id === id) || null,
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: '',
+      textContent: '',
+      style: {},
+      setAttribute() {},
+      removeAttribute() {},
+      remove() {}
+    }),
+    getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createTreeWalker: (root, what, filter) => ({
+      currentNode: null,
+      nextNode() {
+        while (true) {
+          walkIdx += 1;
+          if (walkIdx >= walkNodes.length) return false;
+          const node = walkNodes[walkIdx];
+          const verdict = filter && typeof filter.acceptNode === 'function' ? filter.acceptNode(node) : 1;
+          if (verdict === NodeFilter.FILTER_ACCEPT) {
+            this.currentNode = node;
+            return true;
+          }
+        }
+      }
+    }),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const sandbox = {
+    location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+    navigator: { platform: 'Win32', onLine: true },
+    history: { pushState() {}, replaceState() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    requestAnimationFrame: () => 1,
+    document: fakeDoc,
+    NodeFilter,
+    MutationObserver: class { observe() {} disconnect() {} },
+    __AG_BOOT_PAYLOAD__: {
+      version: '1.6.1-test',
+      platform: 'win32',
+      enabled: true,
+      i18nLocale: 'zh-CN',
+      cssText: '',
+      customCss: '',
+      themeVars: {},
+      i18nDict,
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+      selectors: {},
+      userConfig: { modules: { i18n: true } },
+      customJs: ''
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`, sandbox);
+
+  for (let i = 0; i < textNodes.length; i += 1) {
+    assert.equal(textNodes[i].nodeValue, cases[i][1], 'untranslated: ' + cases[i][0]);
+  }
+  for (const { map, spec } of attrNodes) {
+    assert.equal(map.get(spec.attr), spec.expected, 'untranslated attr: ' + spec.src);
+  }
+});
+
 function orchFixture() {
   const src = fs.readFileSync(path.join(ROOT_DIR, 'core/runtime/75-settings-ui.js'), 'utf8');
   const data = {
@@ -2106,7 +2354,7 @@ function orchFixture() {
     syncFrontendOrchestratorRoles: () => ({ ok: true }), hasMagpieInFrontendStore: () => true,
     findReactStoreAndAgentService: () => ({ store }), updateMagpieSection() {}
   });
-  const functions = ['magpieTagModelId', 'nativeFamilyKeyForModel', 'readNativeModelCatalogue', 'resolveMagpieTargetForNativeEnum',
+  const functions = ['magpieTagModelId', 'nativeFamilyKeyForModel', 'isMagpieVariantAllowedByConfig', 'readNativeModelCatalogue', 'resolveMagpieTargetForNativeEnum',
     'resolveNativeEnumForMagpieModel', 'syncOneNativePrefToMagpie', 'reconcileMagpieConfigToNativeOrchPrefs',
     'observeNativeOrchPrefChanges', 'mirrorFallbackIntoExecutorPref'];
   for (const name of functions) vm.runInContext((name === 'mirrorFallbackIntoExecutorPref' ? 'async ' : '') + extractFunctionBody(src, name), ctx);
@@ -2197,7 +2445,7 @@ test('hot reload replaces stale role collector once and notifies existing listen
   const store = { getState: () => ({ userStatus: { cascadeModelConfigData: data } }) };
   const sync = vm.runInNewContext([
     src.match(/const NATIVE_ROLE_EFFORT_SUFFIX_RE = .*;/)[0],
-    ...['nativeFamilyKeyForModel', 'collectMagpieOrchestratorRoleKeys', 'syncFrontendOrchestratorRoles']
+    ...['nativeFamilyKeyForModel', 'isMagpieVariantAllowedByConfig', 'collectMagpieOrchestratorRoleKeys', 'syncFrontendOrchestratorRoles']
       .map(name => extractFunctionBody(src, name)),
     'syncFrontendOrchestratorRoles'
   ].join('\n'), { window: { __ag_orch_roles_prov: provider } });
@@ -2211,4 +2459,262 @@ test('hot reload replaces stale role collector once and notifies existing listen
   assert.deepEqual(notifications, [provider.getState()]);
   assert.equal(sync(store).ok, true);
   assert.equal(provider.getState, refreshed);
+});
+
+test('unticked Magpie models stay out of role pickers and role provider when host catalogue lags', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const data = {
+    groupedModels: {
+      'gemini-4-neon': { displayName: 'Gemini 4 Neon', defaultThinkingSuffix: 'high', supportedThinkingLevels: [{ thinkingSuffix: 'high', thinkingDisplayName: 'High' }] },
+      'ag-mp-sel': { displayName: 'DeepSeek V4.1 Flash · WorkBuddy', defaultThinkingSuffix: 'max', supportedThinkingLevels: [{ thinkingSuffix: 'max', thinkingDisplayName: 'Max' }] },
+      'ag-mp-out': { displayName: 'GLM-5.3-Flash · ZCode', defaultThinkingSuffix: 'high', supportedThinkingLevels: [{ thinkingSuffix: 'high', thinkingDisplayName: 'High' }] }
+    },
+    clientModelConfigs: [
+      { modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', modelOrAlias: { choice: { case: 'model', value: 1532 } } },
+      { modelId: 'ag-mp-sel-max', label: 'DeepSeek V4.1 Flash · WorkBuddy (Max)', tagTitle: 'Magpie', tagDescription: 'workbuddy · workbuddy/deepseek-v4.1-flash', modelOrAlias: { choice: { case: 'model', value: 1601 } } },
+      { modelId: 'ag-mp-out-high', label: 'GLM-5.3-Flash · ZCode (High)', tagTitle: 'Magpie', tagDescription: 'zcode · zcode/GLM-5.3-Flash', modelOrAlias: { choice: { case: 'model', value: 1602 } } }
+    ]
+  };
+  const store = { getState: () => ({ userStatus: { cascadeModelConfigData: data } }) };
+  const sandbox = {
+    window: {
+      __ag_orch_roles_prov: {
+        getState: () => JSON.stringify({
+          orchestrators: ['gemini-4-neon', 'ag-mp-sel', 'ag-mp-out'],
+          executors: ['gemini-4-neon', 'ag-mp-sel', 'ag-mp-out']
+        })
+      }
+    },
+    disposed: false,
+    magpieState: {
+      config: {
+        enabled: true,
+        syncMode: 'selected',
+        selectedModels: ['workbuddy/deepseek-v4.1-flash']
+      },
+      status: {
+        models: [
+          { id: 'workbuddy/deepseek-v4.1-flash', displayName: 'DeepSeek V4.1 Flash · WorkBuddy' },
+          { id: 'zcode/GLM-5.3-Flash', displayName: 'GLM-5.3-Flash · ZCode' }
+        ]
+      }
+    },
+    findReactStoreAndAgentService: () => ({ store }),
+    uiState: { families: [] },
+    AG_SETTINGS_FALLBACK_FAMILIES: [],
+    MP_EFFORT_LABEL: { high: 'High', max: 'Max' }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      settingsSrc.slice(settingsSrc.indexOf('const NATIVE_ROLE_EFFORT_RANK'), settingsSrc.indexOf('function normalizeNativeEffortKey')),
+      extractFunctionBody(settingsSrc, 'normalizeNativeEffortKey'),
+      extractFunctionBody(settingsSrc, 'extractVariantEffortKey'),
+      extractFunctionBody(settingsSrc, 'sortNativeVariantList'),
+      extractFunctionBody(settingsSrc, 'isOrchestratorEntryModel'),
+      extractFunctionBody(settingsSrc, 'nativeFamilyKeyForModel'),
+      extractFunctionBody(settingsSrc, 'pickNativeFamilyDefaultEffort'),
+      extractFunctionBody(settingsSrc, 'isMagpieVariantAllowedByConfig'),
+      extractFunctionBody(settingsSrc, 'readNativeModelCatalogue'),
+      extractFunctionBody(settingsSrc, 'collectMagpieOrchestratorRoleKeys'),
+      extractFunctionBody(settingsSrc, 'buildNativeRolePickerFamilies'),
+      'this.readCatalogue = readNativeModelCatalogue;',
+      'this.collectRoles = collectMagpieOrchestratorRoleKeys;',
+      'this.buildRole = buildNativeRolePickerFamilies;'
+    ].join('\n'),
+    sandbox
+  );
+
+  const selected = sandbox.readCatalogue();
+  assert.deepEqual(Array.from(selected.variants, (v) => v.modelId), ['gemini-4-neon-high', 'ag-mp-sel-max']);
+  assert.deepEqual(Array.from(sandbox.collectRoles(store), (k) => k), ['ag-mp-sel']);
+  const selectedFamilies = sandbox.buildRole('executor');
+  assert.deepEqual(Array.from(selectedFamilies, (f) => f.name), ['Gemini 4 Neon', 'DeepSeek V4.1 Flash · WorkBuddy']);
+
+  // Empty selection hides every injected row; `all` mode keeps both.
+  sandbox.magpieState.config.selectedModels = [];
+  assert.deepEqual(Array.from(sandbox.readCatalogue().variants, (v) => v.modelId), ['gemini-4-neon-high']);
+  sandbox.magpieState.config.syncMode = 'all';
+  assert.deepEqual(Array.from(sandbox.readCatalogue().variants, (v) => v.modelId), ['gemini-4-neon-high', 'ag-mp-sel-max', 'ag-mp-out-high']);
+});
+
+test('picker sync waits for refreshPicker before pulling the updated userStatus', async () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const order = [];
+  const sandbox = {
+    disposed: false,
+    magpiePickerSyncTimer: null,
+    window: { __ag_settings_tab_open: true },
+    activeSectionTab: 'magpie',
+    setTimeout: (fn) => {
+      fn();
+      return 1;
+    },
+    clearTimeout: () => {},
+    callDaemonBinding: async (_name, payload) => {
+      order.push('binding:' + payload.action);
+      return { ok: true };
+    },
+    syncFrontendUserStatusFromAgentService: async () => {
+      order.push('sync');
+      return { ok: true };
+    },
+    updateMagpieSection: () => {
+      order.push('update');
+    }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(extractFunctionBody(settingsSrc, 'scheduleMagpiePickerSync'), sandbox);
+  sandbox.scheduleMagpiePickerSync();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert.deepEqual(order, ['binding:refreshPicker', 'sync', 'update']);
+});
+
+test('60-i18n-engine disambiguates nested Type hint, guards short control labels, and collapses quota spaces', () => {
+  const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-CN.json'), 'utf8'));
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
+    .join('\n');
+
+  const mkEl = (tagName = 'DIV', attrs = {}, parent = null) => {
+    const map = new Map(Object.entries(attrs));
+    const el = {
+      nodeType: 1,
+      tagName,
+      parentElement: parent,
+      childNodes: [],
+      textContent: '',
+      classList: { contains: () => false },
+      hasAttribute: (k) => map.has(k),
+      getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: (k) => map.delete(k),
+      matches: () => false,
+      closest: (sel) => {
+        let cur = el;
+        while (cur) {
+          if (sel === 'p, div, span' && /^(P|DIV|SPAN)$/.test(cur.tagName)) return cur;
+          const parts = String(sel || '').split(',').map((s) => s.trim());
+          for (const part of parts) {
+            if (part === cur.tagName.toLowerCase()) return cur;
+            const roleM = /^\[role="([^"]+)"\]$/.exec(part);
+            if (roleM && cur.getAttribute('role') === roleM[1]) return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+    };
+    return el;
+  };
+
+  // 1. Nested <span>Type</span> inside <p> where "and select" was already translated before "Type"
+  const planP = mkEl('P');
+  const outerTypeSpan = mkEl('SPAN', {}, planP);
+  const innerTypeSpan = mkEl('SPAN', {}, outerTypeSpan);
+  const typeTextNode = { nodeType: 3, nodeValue: 'Type', parentElement: innerTypeSpan };
+  const tailTextNode = { nodeType: 3, nodeValue: ' 并选择 /plan 让智能体生成计划。', parentElement: planP };
+  innerTypeSpan.childNodes = [typeTextNode];
+  outerTypeSpan.childNodes = [innerTypeSpan];
+  planP.childNodes = [outerTypeSpan, tailTextNode];
+
+  // Table header <th>Type</th> stays "类型"
+  const tableTh = mkEl('TH');
+  const tableTypeNode = { nodeType: 3, nodeValue: 'Type', parentElement: tableTh };
+  tableTh.childNodes = [tableTypeNode];
+
+  // 2. Short control-scoped labels: skipped in plain <p>, translated inside <button> / <h3> / [role="menuitem"]
+  const plainP = mkEl('P');
+  const plainPlan = { nodeType: 3, nodeValue: 'Plan', parentElement: plainP };
+  const plainBoard = { nodeType: 3, nodeValue: 'Board', parentElement: plainP };
+  const btnEl = mkEl('BUTTON');
+  const btnPlan = { nodeType: 3, nodeValue: 'Plan', parentElement: btnEl };
+  const menuEl = mkEl('DIV', { role: 'menuitem' });
+  const menuBoard = { nodeType: 3, nodeValue: 'Board', parentElement: menuEl };
+  const h3El = mkEl('H3');
+  const h3System = { nodeType: 3, nodeValue: 'System', parentElement: h3El };
+
+  // 3. Quota refresh duration with ", and " produces single spaces
+  const quotaNode = {
+    nodeType: 3,
+    nodeValue: 'You have used some of your weekly limit, it will fully refresh in 1 day, and 2 hours.',
+    parentElement: mkEl('SPAN')
+  };
+
+  const walkNodes = [typeTextNode, tableTypeNode, plainPlan, plainBoard, btnPlan, menuBoard, h3System, quotaNode];
+  let idx = -1;
+  const headEl = { appendChild() {} };
+  const fakeDoc = {
+    head: headEl,
+    body: mkEl('BODY'),
+    hidden: false,
+    documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
+    getElementById: () => null,
+    createElement: (tag) => mkEl(tag.toUpperCase()),
+    getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createTreeWalker: (_root, _what, filter) => ({
+      currentNode: null,
+      nextNode() {
+        while (idx + 1 < walkNodes.length) {
+          idx += 1;
+          const n = walkNodes[idx];
+          if (!filter || filter.acceptNode(n) === 1) {
+            this.currentNode = n;
+            return true;
+          }
+        }
+        return false;
+      }
+    }),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const sandbox = {
+    location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+    navigator: { platform: 'Win32', onLine: true },
+    history: { pushState() {}, replaceState() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    requestAnimationFrame: () => 1,
+    document: fakeDoc,
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __AG_BOOT_PAYLOAD__: {
+      version: '1.6.4-test',
+      platform: 'win32',
+      enabled: true,
+      cssText: '',
+      customCss: '',
+      themeVars: {},
+      i18nDict: zhDict,
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+      selectors: {},
+      userConfig: { modules: { i18n: true }, i18nLocale: 'zh-CN' },
+      customJs: ''
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`,
+    sandbox
+  );
+
+  assert.equal(typeTextNode.nodeValue, '输入');
+  assert.equal(tableTypeNode.nodeValue, '类型');
+  assert.equal(plainPlan.nodeValue, 'Plan');
+  assert.equal(plainBoard.nodeValue, 'Board');
+  assert.equal(btnPlan.nodeValue, '计划');
+  assert.equal(menuBoard.nodeValue, '看板');
+  assert.equal(h3System.nodeValue, '系统');
+  assert.equal(quotaNode.nodeValue, '你已消耗部分每周额度，将在 1 天 2 小时 后完全重置。');
+  assert.equal(/\s{2,}/.test(quotaNode.nodeValue), false);
 });

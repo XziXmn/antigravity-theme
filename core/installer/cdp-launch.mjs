@@ -14,8 +14,9 @@ import {
   sleepSync,
   stripUtf8Bom
 } from '../shared.mjs';
-import { validateRelaunchJob } from './relaunch-worker.mjs';
+import { validateRelaunchJob, syncOnboardingStorageFile } from './relaunch-worker.mjs';
 import { applyDeviceProfileToHost, normalizeDeviceProfile } from '../daemon/device-profile.mjs';
+import { createCredentialVault, clearCredentialUserScope } from '../daemon/credential-vault.mjs';
 
 export const CDP_RELAUNCH_GUARD_FILE = path.join(os.tmpdir(), 'ag-codex-cdp-relaunch-guard.json');
 const MAC_LAUNCHER_BUNDLE_PREFIX = 'com.antigravity.codex-theme.launcher';
@@ -33,7 +34,7 @@ function readPackageVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.6.4';
+  return '1.6.5';
 }
 
 export function readHostVersionAndProcesses(channel = 'auto') {
@@ -734,6 +735,47 @@ export async function relaunchAntigravityWithCdp({
 
   // Wait briefly for Electron SingletonLock release before launching with --remote-debugging-port=0
   sleepSync(250);
+
+  // Non-Windows relaunch must run the same slot-aware credential guard as the Windows worker;
+  // otherwise a legacy-only restore leaves the unified marker pointing at the previous account.
+  if (vaultVerify && vaultVerify.accountId) {
+    try {
+      const vault = createCredentialVault();
+      const accountId = String(vaultVerify.accountId);
+      const expectedEmail = String(vaultVerify.expectedEmail || '').trim().toLowerCase();
+      const activeInfo = vault.readActiveInfo();
+      const savedInfo = typeof vault.readSavedInfo === 'function' ? vault.readSavedInfo(accountId) : null;
+      const expectedUnified = savedInfo && savedInfo.exists ? Boolean(savedInfo.unified) : Boolean(activeInfo.unified);
+      const expectedSlot = expectedUnified ? 'unified' : 'legacy';
+      const flagPath = typeof vault.getUnifiedSessionFlagPath === 'function' ? vault.getUnifiedSessionFlagPath() : '';
+      const identityMatched = Boolean(
+        activeInfo.exists && expectedEmail && String(activeInfo.email || '').trim().toLowerCase() === expectedEmail
+      );
+      const slotMatched =
+        (activeInfo.slot || (activeInfo.unified ? 'unified' : 'legacy')) === expectedSlot &&
+        Boolean(activeInfo.unified) === expectedUnified;
+      const flagMatched = !flagPath || vault.hasUnifiedSessionFlag() === expectedUnified;
+      const oppositeClean =
+        typeof vault.readSlotInfo !== 'function' ? true : vault.readSlotInfo(expectedUnified ? 'legacy' : 'unified').exists === false;
+      if (!(identityMatched && slotMatched && flagMatched && oppositeClean)) {
+        vault.restoreToActive(accountId, { expectedEmail });
+      }
+      try {
+        clearCredentialUserScope();
+      } catch {}
+    } catch {}
+  }
+
+  if (onboardingSync && onboardingSync.email) {
+    try {
+      const folder = launchTarget?.channel === 'insiders' ? 'Antigravity - Insiders' : 'Antigravity';
+      const storagePath =
+        process.platform === 'darwin'
+          ? path.join(home, 'Library', 'Application Support', folder, 'app_storage.json')
+          : path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), folder, 'app_storage.json');
+      syncOnboardingStorageFile(onboardingSync, storagePath);
+    } catch {}
+  }
 
   const safeDeviceProfile = normalizeDeviceProfile(deviceProfile);
   if (safeDeviceProfile) {

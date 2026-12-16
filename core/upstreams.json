@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-12T05:47:20.945Z",
+  "updatedAt": "2026-12-16T01:15:00.000Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -24,7 +24,10 @@
         "04bc8d7": "04bc8d7723d92f8735ae7258a0cb9d8df897372b — Prompt suggestions worker backoff/error state hardening, narrow trigger gate, Hydrogen recommendation & settings error banner",
         "678a519": "Exclude CodeMirror/code-block/diff containers from i18n translation",
         "bd8051f": "Windows prompt-suggest worker tree-kill to prevent orphaned MCP child processes",
-        "d54f81e": "Archived Projects/Workspaces/Conversations localization strings"
+        "d54f81e": "Archived Projects/Workspaces/Conversations localization strings",
+        "c276462": "Exclude prompt ghost overlay from composer span CSS; add IME keyCode=229 fast-hide and isolate IME composition per editor",
+        "28247f7": "Clean historical orphaned prompt-suggestion worker DBs once on daemon startup",
+        "9ec9fd6": "Fall back from SQLite URI immutable mode on Node 22.13-22.14 when sweeping orphaned prompt-suggest DBs"
       }
     },
     "langpack": {
@@ -39,14 +42,15 @@
         "zh-SG": "dict/base.zh-SG.json",
         "zh-TW": "dict/base.zh-TW.json"
       },
-      "commit": "e30023efc66ea7c1a108bd21b99a630878d09388",
-      "shortCommit": "e30023e",
-      "commitDate": "2026-12-11",
-      "commitSubject": "feat(v1.10.0): sync official Gemini API key, Stable 2.39.0 permissions, Banked Resets & Insiders 20261210 UI (3,260 entries, 6,724 unique clones)",
+      "commit": "8940711a9b410820dd29c7762e0ca93158e5cf7d",
+      "shortCommit": "8940711",
+      "commitDate": "2026-12-14",
+      "commitSubject": "fix(macos): enforce single-instance daemon, prevent dual-launch & eliminate 1-frame live UI flicker (v1.11.1)",
       "dictionaryCommit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
       "selectedPatches": {
         "196edcf": "Windows shortcut matching and per-PID exemption. Existing loopback and proxy handling retained.",
-        "17c5c6b": "macOS user data directory wakeup and faster CDP polling after relaunch"
+        "17c5c6b": "macOS user data directory wakeup and faster CDP polling after relaunch",
+        "d7948d3": "Antigravity 2.40.0 UI dictionary sync (+65 zh entries) and dynamic template rules ported to 60-i18n-engine.js"
       }
     },
     "zhLauncher": {
@@ -72,12 +76,13 @@
       "url": "https://github.com/Anarcadia/chuanban-antigravity-theme-patch",
       "branch": "main",
       "license": "MIT",
-      "commit": "afa6c78cc00422ebc4497230a84ad76eedb3d7e1",
-      "shortCommit": "afa6c78",
-      "commitDate": "2026-12-11",
-      "commitSubject": "release: v6.3.15 — Issue #91 session-scoped decoupled cold-boot quota hydration & 90s cooldown",
+      "commit": "7449e2d66194c461795567950c026b8a51601713",
+      "shortCommit": "7449e2d",
+      "commitDate": "2026-12-15",
+      "commitSubject": "docs(readme): 新增社区可选插件 antigravity-quiet-light-theme (#95)",
       "selectedPatches": {
-        "17cbe58": "M2 post-update cooldown handling and /btw token deduplication"
+        "17cbe58": "M2 post-update cooldown handling and /btw token deduplication",
+        "3c52b45": "Antigravity 2.40.0 drift closure: permission scope i18n, control-scoped short words and sidebar-agent-row-provisioning-status exclusion"
       }
     },
     "contextViewer": {
@@ -86,7 +91,14 @@
       "repo": "elviscjn-cjn/antigravity-context-viewer",
       "url": "https://github.com/elviscjn-cjn/antigravity-context-viewer",
       "branch": "main",
-      "license": "MIT"
+      "license": "MIT",
+      "commit": "f04064de7f948ae7a3fdb574624cf636e3dad9fc",
+      "shortCommit": "f04064d",
+      "commitDate": "2026-12-15",
+      "commitSubject": "feat(v1.0.34): Antigravity 2.41.1 adaptation, 8-benchmark model comparison overhaul, compact/popover refinement, and idle disk IO fix (Closes #287)",
+      "selectedPatches": {
+        "f04064d": "Support /v1/models and /v1beta/models path model extraction in Flow proxy and transient Windows rename lock retry for atomic JSON writes"
+      }
     },
     "agyPowertools": {
       "id": "agy-powertools",
@@ -95,17 +107,20 @@
       "url": "https://github.com/WhiteBr1ck/agy-powertools",
       "branch": "main",
       "license": "MIT",
-      "commit": "3a647a0f1c1cd5b745c508c42ed7f9753d711b8c",
-      "shortCommit": "3a647a0",
-      "commitDate": "2026-12-01",
-      "commitSubject": "release: v2.19.8 (composer/Overview/session fixes, oversized paste 1-32 MiB, targeted WAL refresh & auto-switch/sidebar hardening)",
+      "commit": "5d5ae473cebdab7e51ed578c0b7dcf35b977dda2",
+      "shortCommit": "5d5ae47",
+      "commitDate": "2026-12-15",
+      "commitSubject": "feat(ui): render turn footer stats for side conversations (#628)",
       "selectedPatches": {
         "8fa9971": "Targeted read-only WAL refresh and throughput accounting",
         "3ab281d": "Suspend dashboard polling while hidden",
         "be0cd44": "Recheck quota before switching accounts",
         "8a2bc29": "8a2bc2917240cdbd51e16d9291fe048f0c562db9 — Account credential vault cross-account isolation & quarantine hardening",
         "640fc59": "640fc5995e86536e2cbcea88220ce6b47fdb2586 — Windows relaunch worker double-fork detachment to survive taskkill /T /F",
-        "eebb89a": "eebb89a9d747ef1e88a5ec527f345ac9df7de1aa — Chunked CDP usage analytics replies and unchanged-version skip"
+        "eebb89a": "eebb89a9d747ef1e88a5ec527f345ac9df7de1aa — Chunked CDP usage analytics replies and unchanged-version skip",
+        "b012256": "Eliminate idle full-file rewrites across account quota store",
+        "0c5ecd1": "Disambiguate nested Type plan hint, guard control-only Chinese short labels, and collapse quota duration spaces",
+        "5d5ae47": "Boundary-scoped fiber cascadeId and toolbar resolution for side and subagent conversations"
       }
     },
     "magpie": {
@@ -496,18 +511,18 @@
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3547,
-      "sha256": "fc2976b34846205e019f12aafe4831073faf1178f239b43e3f0b70fb5b542d0a"
+      "entries": 3614,
+      "sha256": "3ca510632e25e48995601d59ada433c2bab139ba76333370876a352f8c0f585c"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3531,
-      "sha256": "e282ac9971486709fc6957c27a9b445b29b2b0b57cf31f740dd7336e98217504"
+      "entries": 3598,
+      "sha256": "87cd31040f1bd664feb11cfb9172973eb61e603f5613b13691366261ca59af76"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3547,
-      "sha256": "0ba34d6f66a62915859eef094b49d7c628852d40d6ec49e3effc6e9613480c23"
+      "entries": 3614,
+      "sha256": "91bf8e760f13ff6b438eb340630c862c8e2ab7b05f5e0efa9449b74998c6f667"
     }
   }
 }

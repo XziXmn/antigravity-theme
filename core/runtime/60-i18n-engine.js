@@ -271,7 +271,7 @@
             access: '存取',
             'grant administrator access for': '授予系統管理員權限以執行'
           },
-          requestingPermTo: (act, target) => '要求權限：' + act + ' ' + target,
+          requestingPermTo: (act, target) => '要求權限：' + act + (target ? ' ' + target : ''),
           fromWorkflow: (name) => '來自工作流程：' + name,
           yourSurfaceSetting: (name) => '你的' + name + '設定',
           bankedResetRedeemed: (a, b) => '已兌換 ' + a + '！' + b + ' 額度已恢復至 100%。',
@@ -335,7 +335,89 @@
           swarmOpenHandle: (h) => '開啟 ' + h,
           swarmGotoBoard: (n) => '跳轉到看板中的 #' + n,
           swarmTo: (h) => '發給 ' + h,
-          swarmFrom: (h) => '來自 ' + h
+          swarmFrom: (h) => '來自 ' + h,
+          outOfQuotaResetsIn: (dur) => '額度已用盡 · ' + dur + '後重設',
+          modelsForMode: (m) => m + ' 模式可用模型',
+          chooseModelForMode: (m) => '為 ' + m + ' 選擇模型',
+          backToModesChooseModel: (m) => '返回模式清單，為 ' + m + ' 選擇模型',
+          thinkingEffortFor: (m) => m + ' 的思考深度',
+          invitesCount: (n) => n + ' 則邀請',
+          projectInvitationsCount: (n) => n + ' 則專案邀請',
+          invitedByUser: (u) => '由 @' + u + ' 邀請',
+          acceptInvitationTo: (x) => '接受 ' + x + ' 的邀請',
+          declineInvitationTo: (x) => '拒絕 ' + x + ' 的邀請',
+          declinedInviteTo: (x) => '已拒絕 ' + x + ' 的邀請',
+          addedToSidebar: (x) => '已將 ' + x + ' 加入側邊欄',
+          hiddenFromSidebar: (x) => '已從側邊欄隱藏 ' + x,
+          hideFromSidebar: (x) => '從側邊欄隱藏 ' + x,
+          showInSidebar: (x) => '在側邊欄顯示 ' + x,
+          moveConvToNamed: (x) => '將此對話移至「' + x + '」？',
+          whereAgentRunsCurrent: (m) => '代理程式執行位置，目前：' + m,
+          checkedOutIn: (x) => '已在 ' + x + ' 簽出',
+          sortFilterConvsActive: (n) => '排序與篩選對話（已啟用 ' + n + ' 項）',
+          controlsPermsForSurface: (m) => '控制 ' + m + ' 對話的權限。',
+          configureAgentLocalAndSurface: (m) => '設定代理程式在本機及 ' + m + ' 對話中的權限。',
+          blockedSlowEmbedOpenIn: (m) => '頁面遭封鎖或嵌入載入過慢，請改用 ' + m + ' 開啟。',
+          sharedControlCalloutBody: (m) =>
+            '頁面載入不受 iframe 限制。可隨時接管以暫停代理程式，或在網站需要個人登入或安全金鑰時開啟 ' + m + ' 分頁。',
+          cantAccessMacPrivacy: (p) =>
+            '無法存取「' + p + '」。macOS 隱私權設定封鎖了 Antigravity 存取此位置，請在「系統設定 → 隱私權與安全性 → 檔案與資料夾」（或「完整磁碟取用權」）中允許 Antigravity。',
+          subagentsCount: (n) => n + ' 個子代理程式',
+          startedSubagents: (n) => '已啟動 ' + n + ' 個子代理程式',
+          startingSubagents: (n) => '正在啟動 ' + n + ' 個子代理程式',
+          waitingOnYouCount: (n) => n + ' 項等待你處理',
+          modelsSelectedCount: (n) => '已選取 ' + n + ' 個模型',
+          permActionPrefix: '權限請求：',
+          permActionLabels: {
+            read_file: '讀取檔案',
+            write_file: '寫入檔案',
+            command: '執行指令',
+            unsandboxed: '於沙箱外執行指令',
+            mcp: '呼叫 MCP 工具',
+            read_url: '讀取網頁',
+            execute_url: '操作網頁',
+            download_url: '下載檔案',
+            escalate_admin: '系統管理員提權',
+            custom: '自訂動作'
+          },
+          waitingApprovalVerbs: {
+            read: '讀取',
+            write: '寫入',
+            run: '執行',
+            'run (unsandboxed)': '於沙箱外執行',
+            use: '使用',
+            'download from': '從以下來源下載',
+            'grant administrator access for': '授予系統管理員權限',
+            access: '存取'
+          },
+          managedBy: (name, kind) => '由 ' + name + ' ' + (kind === 'plugin' ? '外掛' : '自動化') + '託管',
+          waitingApproval: (verb, target) => '等待核准' + verb + (target ? '：' + target : ''),
+          trustFoldersIn: (x) => '信任 ' + x + ' 中的資料夾嗎？',
+          reviewPermsFor: (x) => '審核 ' + x + ' 的權限',
+          setUp: (x) => '設定 ' + x,
+          agentsCreatedBy: (x) => '由 ' + x + ' 建立的 Agent',
+          alwaysOpenLinks: (scheme) => '始終直接開啟 ' + scheme + ' 連結（不再詢問）',
+          conflictsAskPerm: (x) => '與你已設定的詢問權限衝突：' + x,
+          requiresManualConfirm: (x) => '需要手動確認：' + x,
+          wantsToRun: (x) => '請求執行：' + x,
+          alreadySavedIn: (x) => '已儲存在 ' + x,
+          allowDyn: (act) => '允許「' + act + '」嗎？',
+          sentencePeriod: '。',
+          moreOptionsForSuffix: ' 的更多選項',
+          openSubagentPrefix: '開啟子代理程式：',
+          permScope: {
+            allowDownloadsFrom: '是，允許從 ',
+            alwaysAllowDownloadsFrom: '是，始終允許從以下來源下載：',
+            saveRuleForOpen: "是，儲存 '",
+            andAlwaysAllowOpen: "是，並始終允許 '",
+            alwaysAllow: '是，始終允許 ',
+            allowCur: '是，在目前對話中允許 ',
+            forThisRun: ' 下載（僅本次執行）',
+            globally: "' 的全域允許規則",
+            downloadCurConv: ' 下載（目前對話）',
+            inConvSaveRule: "' 的目前對話允許規則",
+            inConv: "'（目前對話）"
+          }
         }
       : {
           unitSec: '秒',
@@ -553,7 +635,7 @@
             access: '访问',
             'grant administrator access for': '授予管理员权限以执行'
           },
-          requestingPermTo: (act, target) => '请求权限：' + act + ' ' + target,
+          requestingPermTo: (act, target) => '请求权限：' + act + (target ? ' ' + target : ''),
           fromWorkflow: (name) => (IS_SG ? '来自 Workflow：' : '来自工作流：') + name,
           yourSurfaceSetting: (name) => (IS_SG ? '你的 ' + name + ' 设置' : '你的' + name + '设置'),
           bankedResetRedeemed: (a, b) =>
@@ -623,7 +705,94 @@
           swarmOpenHandle: (h) => '打开 ' + h,
           swarmGotoBoard: (n) => '跳转到看板中的 #' + n,
           swarmTo: (h) => '发给 ' + h,
-          swarmFrom: (h) => '来自 ' + h
+          swarmFrom: (h) => '来自 ' + h,
+          outOfQuotaResetsIn: (dur) => (IS_SG ? 'Quota 已用尽 · ' : '额度已用尽 · ') + dur + '后重置',
+          modelsForMode: (m) => m + (IS_SG ? ' 模式可用模型' : ' 模式可选模型'),
+          chooseModelForMode: (m) => '为 ' + m + ' 选择模型',
+          backToModesChooseModel: (m) => '返回模式列表，为 ' + m + ' 选择模型',
+          thinkingEffortFor: (m) => m + (IS_SG ? ' 的 Thinking Effort' : ' 的思考力度'),
+          invitesCount: (n) => n + ' 个邀请',
+          projectInvitationsCount: (n) => n + (IS_SG ? ' 个 Project 邀请' : ' 个项目邀请'),
+          invitedByUser: (u) => '由 @' + u + ' 邀请',
+          acceptInvitationTo: (x) => '接受 ' + x + ' 的邀请',
+          declineInvitationTo: (x) => '拒绝 ' + x + ' 的邀请',
+          declinedInviteTo: (x) => '已拒绝 ' + x + ' 的邀请',
+          addedToSidebar: (x) => '已将 ' + x + ' 添加到侧边栏',
+          hiddenFromSidebar: (x) => '已从侧边栏隐藏 ' + x,
+          hideFromSidebar: (x) => '从侧边栏隐藏 ' + x,
+          showInSidebar: (x) => '在侧边栏显示 ' + x,
+          moveConvToNamed: (x) => '将此对话移至「' + x + '」？',
+          whereAgentRunsCurrent: (m) => (IS_SG ? 'Agent' : '智能体') + '运行位置，当前：' + m,
+          checkedOutIn: (x) => '已在 ' + x + (IS_SG ? ' Checkout' : ' 检出'),
+          sortFilterConvsActive: (n) => '排序和筛选对话（已启用 ' + n + ' 项）',
+          controlsPermsForSurface: (m) => '控制 ' + m + ' 对话的权限。',
+          configureAgentLocalAndSurface: (m) =>
+            (IS_SG ? '配置 Agent 在本地与 ' : '配置智能体在本地及 ') + m + ' 对话中的可执行权限。',
+          blockedSlowEmbedOpenIn: (m) => '页面被拦截或嵌入加载过慢，请改在 ' + m + ' 中打开。',
+          sharedControlCalloutBody: (m) =>
+            '页面加载不受 iframe 限制。可随时接管以暂停' +
+            (IS_SG ? ' Agent' : '智能体') +
+            '，或在网站需要个人登录或安全密钥时打开 ' +
+            m +
+            ' 标签页。',
+          cantAccessMacPrivacy: (p) =>
+            '无法访问「' + p + '」。macOS 隐私设置阻止了 Antigravity 访问此位置，请在「系统设置 → 隐私与安全性 → 文件与文件夹」（或「完全磁盘访问权限」）中允许 Antigravity。',
+          subagentsCount: (n) => n + (IS_SG ? ' 个 Subagent' : ' 个子智能体'),
+          startedSubagents: (n) => '已启动 ' + n + (IS_SG ? ' 个 Subagent' : ' 个子智能体'),
+          startingSubagents: (n) => '正在启动 ' + n + (IS_SG ? ' 个 Subagent' : ' 个子智能体'),
+          waitingOnYouCount: (n) => n + ' 项等待你处理',
+          modelsSelectedCount: (n) => '已选择 ' + n + ' 个模型',
+          permActionPrefix: '权限请求：',
+          permActionLabels: {
+            read_file: '读取文件',
+            write_file: '写入文件',
+            command: '运行命令',
+            unsandboxed: '沙盒外运行命令',
+            mcp: '调用 MCP 工具',
+            read_url: '读取网页',
+            execute_url: '操作网页',
+            download_url: '下载文件',
+            escalate_admin: '管理员提权',
+            custom: '自定义操作'
+          },
+          waitingApprovalVerbs: {
+            read: '读取',
+            write: '写入',
+            run: '运行',
+            'run (unsandboxed)': '在沙箱外运行',
+            use: '使用',
+            'download from': '从以下来源下载',
+            'grant administrator access for': '授予管理员权限',
+            access: '访问'
+          },
+          managedBy: (name, kind) => '由 ' + name + ' ' + (kind === 'plugin' ? '插件' : '自动化任务') + '托管',
+          waitingApproval: (verb, target) => '等待批准' + verb + (target ? '：' + target : ''),
+          trustFoldersIn: (x) => '信任 ' + x + ' 中的文件夹吗？',
+          reviewPermsFor: (x) => '审核 ' + x + ' 的权限',
+          setUp: (x) => '配置 ' + x,
+          agentsCreatedBy: (x) => '由 ' + x + ' 创建的 Agent',
+          alwaysOpenLinks: (scheme) => '始终直接打开 ' + scheme + ' 链接（不再询问）',
+          conflictsAskPerm: (x) => '与你已配置的询问权限冲突：' + x,
+          requiresManualConfirm: (x) => '需要手动确认：' + x,
+          wantsToRun: (x) => '请求运行：' + x,
+          alreadySavedIn: (x) => '已保存在 ' + x,
+          allowDyn: (act) => '允许“' + act + '”吗？',
+          sentencePeriod: '。',
+          moreOptionsForSuffix: ' 的更多选项',
+          openSubagentPrefix: IS_SG ? '打开子 Agent：' : '打开子智能体：',
+          permScope: {
+            allowDownloadsFrom: '是，允许从 ',
+            alwaysAllowDownloadsFrom: '是，始终允许从以下来源下载：',
+            saveRuleForOpen: "是，保存 '",
+            andAlwaysAllowOpen: "是，并始终允许 '",
+            alwaysAllow: '是，始终允许 ',
+            allowCur: '是，在当前对话中允许 ',
+            forThisRun: ' 下载（仅本次运行）',
+            globally: "' 的全局允许规则",
+            downloadCurConv: ' 下载（当前对话）',
+            inConvSaveRule: "' 的当前对话允许规则",
+            inConv: "'（当前对话）"
+          }
         };
 
     function splitTopLevelSelectors(selStr) {
@@ -667,7 +836,7 @@
     }
 
     const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR =
-      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .ag-task-whisper';
+      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, [data-testid="sidebar-agent-row-provisioning-status"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .ag-task-whisper';
     const TEXT_IMMUTABLE_EXCLUDE_SELECTOR = 'textarea, input, ' + CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR;
 
     const mergedExcludeParts = splitTopLevelSelectors(DEFAULT_EXCLUDE_I18N);
@@ -697,6 +866,8 @@
       'Extra High',
       'XHigh',
       'Max',
+      'Ultra',
+      'Persistent',
       'Orchestrator',
       'Orchestrator (Carbon)',
       'Orchestrator (Argon)',
@@ -820,7 +991,7 @@
     const RE_SAVED_GEMINI_KEY = /^Saved Gemini API key ending in\s+(.+)$/i;
     const RE_SAVE_RULE_ALLOW = /^Save rule to always allow\s+(.+?)\?$/i;
     const RE_REQ_PERM_TO =
-      /^Requesting permission to (read|write|run \(unsandboxed\)|run|use|download from|access|grant administrator access for)\s+(.+)$/i;
+      /^Requesting permission to (read|write|run \(unsandboxed\)|run|use|download from|access|grant administrator access for)(?:\s+(.+))?$/i;
     const RE_FROM_WORKFLOW_COLON = /^From workflow:\s*(.+)$/i;
     const RE_FROM_WORKFLOW_PAREN = /^From workflow\s*\((.+)\)$/i;
     const RE_YOUR_SETTING = /^Your\s+(.+?)\s+setting$/i;
@@ -830,6 +1001,53 @@
     const RE_UPDATE_APP_HOST = /^Update Antigravity on\s+(.+)$/i;
     const RE_SKIP_COUNT = /^Skip\s*\((\d+)\)$/i;
     const RE_SHOW_ALL_COUNT = /^Show all\s*\((\d+)\)$/i;
+
+    /* Antigravity 2.40.x 动态文案（langpack d7948d3） */
+    const RE_OUT_OF_QUOTA_RESETS_IN = /^Out of quota\s*·\s*resets in\s+(.+)$/i;
+    const RE_MODELS_FOR_MODE = /^Models for\s+(.+)$/i;
+    const RE_CHOOSE_MODEL_FOR_MODE = /^Choose model for\s+(.+)$/i;
+    const RE_BACK_TO_MODES_CHOOSE_MODEL = /^Back to modes,\s*choose model for\s+(.+)$/i;
+    const RE_THINKING_EFFORT_FOR = /^Thinking effort for\s+(.+)$/i;
+    const RE_INVITES_COUNT = /^(\d+)\s+invites?$/i;
+    const RE_PROJECT_INVITATIONS_COUNT = /^(\d+)\s+project\s+invitations?$/i;
+    const RE_INVITED_BY_USER = /^Invited by\s+@([A-Za-z0-9._-]+)$/i;
+    const RE_ACCEPT_INVITATION_TO = /^Accept invitation to\s+(.+)$/i;
+    const RE_DECLINE_INVITATION_TO = /^Decline invitation to\s+(.+)$/i;
+    const RE_DECLINED_INVITE_TO = /^Declined invite to\s+(.+)$/i;
+    const RE_ADDED_TO_SIDEBAR = /^Added\s+(.+?)\s+to sidebar$/i;
+    const RE_HIDDEN_FROM_SIDEBAR = /^Hidden\s+(.+?)\s+from sidebar$/i;
+    const RE_HIDE_FROM_SIDEBAR = /^Hide\s+(.+?)\s+from sidebar$/i;
+    const RE_SHOW_IN_SIDEBAR = /^Show\s+(.+?)\s+in sidebar$/i;
+    const RE_MOVE_CONV_TO_NAMED = /^Move this conversation to\s+[“"](.+?)[”"]\?$/i;
+    const RE_WHERE_AGENT_RUNS_CURRENT = /^Where the agent runs,\s*current:\s*(.+)$/i;
+    const RE_CHECKED_OUT_IN = /^Checked out in\s+(.+)$/i;
+    const RE_SORT_FILTER_CONVS_ACTIVE = /^Sort and filter conversations\s*\((\d+)\s+active\)$/i;
+    const RE_CONTROLS_PERMS_FOR_SURFACE = /^Controls permissions for\s+(.+?)\s+conversations\.?$/i;
+    const RE_CONFIGURE_AGENT_LOCAL_AND_SURFACE = /^Configure what the agent can do in local and\s+(.+?)\s+conversations\.?$/i;
+    const RE_BLOCKED_SLOW_EMBED_OPEN_IN = /^Blocked or slow to embed\.\s*Open it in\s+(.+?)\s+instead\.?$/i;
+    const RE_SHARED_CONTROL_CALLOUT_BODY =
+      /^Pages load without iframe restrictions\.\s*Take control at any time to pause the agent,\s*or open a\s+(.+?)\s+tab when a site needs your personal sign-in or security key\.?$/i;
+    const RE_CANT_ACCESS_MAC_PRIVACY =
+      /^Can't access\s+"(.+?)"\.\s*macOS privacy settings are blocking Antigravity from this location\.\s*Allow Antigravity in System Settings > Privacy & Security > Files and Folders \(or Full Disk Access\)\.?$/i;
+    const RE_SUBAGENTS_COUNT = /^(\d+)\s+subagents?$/i;
+    const RE_STARTED_SUBAGENTS = /^Started\s+(\d+)\s+subagents?$/i;
+    const RE_STARTING_SUBAGENTS = /^Starting\s+(\d+)\s+subagents?$/i;
+    const RE_WAITING_ON_YOU_COUNT = /^(\d+)\s+waiting on you$/i;
+    const RE_MODELS_SELECTED_COUNT = /^(\d+)\s+models?\s+selected$/i;
+    const RE_PERM_ACTION = /^Permission:\s*([a-z0-9_.-]+)$/i;
+    const RE_MANAGED_BY = /^Managed by the\s+(.+?)\s+(plugin|automation)\.?$/i;
+    const RE_WAITING_APPROVAL =
+      /^Waiting for approval to\s+(read|write|run \(unsandboxed\)|run|use|download from|grant administrator access for|access)(?::\s*(.+))?$/i;
+    const RE_TRUST_FOLDERS_IN = /^Trust folders in\s+(.+)\?$/i;
+    const RE_REVIEW_PERMS_FOR = /^Review permissions for\s+(.+)$/i;
+    const RE_SET_UP = /^Set up\s+(.+)$/i;
+    const RE_AGENTS_CREATED_BY = /^Agents created by\s+(.+)$/i;
+    const RE_ALWAYS_OPEN_LINKS = /^Always open\s+(\S+)\s+links without asking$/i;
+    const RE_CONFLICTS_ASK_PERM = /^Conflicts with your configured Ask permission:\s*(.+)$/i;
+    const RE_REQUIRES_MANUAL_CONFIRM = /^Requires manual confirmation:\s*(.+)$/i;
+    const RE_WANTS_TO_RUN = /^Wants to run:\s*(.+)$/i;
+    const RE_ALREADY_SAVED_IN = /^Already saved in\s+(.+)$/i;
+    const RE_ALLOW_DYN = /^Allow\s+(?!the\s+.+\s+to\s+|this\s+plugin\s+to\s+)(.+)\?$/i;
 
     const EN_DURATION_UNITS = {
       d: 'daysCount',
@@ -923,7 +1141,7 @@
 
     const RE_SWARM_FROM = /^From\s+(@?[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
     const RE_SWARM_TO = /^To\s+(@?[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
-    const RE_SWARM_OF_TASKS_DONE = /^(\d+)\s+of\s+(\d+)\s+tasks?\s+done$/i;
+    const RE_SWARM_OF_TASKS_DONE = /^(\d+)\s+of\s+(\d+)(?:\s+(?:tasks?|steps?))?\s+done$/i;
     const RE_SWARM_OF_DONE = /^(\d+)\s+of\s+(\d+)\s+done$/i;
     const RE_SWARM_THREADS_OPEN = /^(\d+)\s+threads?\s+open$/i;
     const RE_SWARM_WAITING_ON = /^Waiting on\s+(@[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/i;
@@ -962,6 +1180,54 @@
     const RE_EXITED_CODE_ONLY = /^Exited with code\s+(-?\d+)(\.)?$/i;
     const RE_SUMMARY_EXITED_CODE = /^([^\r\n]{1,220}?)\s*·\s*Exited with code\s+(-?\d+)$/;
     const RE_STARTED_SIDE_QUOTE = /^Started\s+(from|during)\s+[“"](.+)[”"]$/;
+
+    function mapLocationTerm(rawName) {
+      const locName = String(rawName || '').trim();
+      const locLow = locName.toLowerCase();
+      if (locLow === 'this computer') return L.ariaThisComputer;
+      if (locLow === 'cloud') return L.ariaCloud;
+      if (locLow === 'remote') return L.ariaRemote;
+      return lookupTermOrSelf(locName);
+    }
+
+    function translatePermContextDynamic(raw, trimmed, contextEl) {
+      if (!contextEl || typeof contextEl.closest !== 'function' || trimmed.length > 240) return null;
+      const permSurface = contextEl.closest(
+        '[data-testid^="inline-permission-scope-"], [data-testid="inline-permission-card"], [data-testid="declared-permissions-modal"], [data-testid="workspace-trust-modal"], [data-testid="external-link-confirm-modal"], [data-testid="plugin-grant-card"], [data-testid="computer-permissions-card"], [data-testid="computer-confirmation-card"], [role="dialog"], [role="alertdialog"]'
+      );
+      if (!permSurface) return null;
+      const mTrustProj = trimmed.match(RE_TRUST_FOLDERS_IN);
+      if (mTrustProj) return replaceTrimmed(raw, trimmed, L.trustFoldersIn(mTrustProj[1].trim()));
+      const mRevPerm = trimmed.match(RE_REVIEW_PERMS_FOR);
+      if (mRevPerm) return replaceTrimmed(raw, trimmed, L.reviewPermsFor(mRevPerm[1].trim()));
+      const mSetUp = trimmed.match(RE_SET_UP);
+      if (mSetUp) return replaceTrimmed(raw, trimmed, L.setUp(mSetUp[1].trim()));
+      const mAgentsBy = trimmed.match(RE_AGENTS_CREATED_BY);
+      if (mAgentsBy) return replaceTrimmed(raw, trimmed, L.agentsCreatedBy(mAgentsBy[1].trim()));
+      const mAlwaysOpen = trimmed.match(RE_ALWAYS_OPEN_LINKS);
+      if (mAlwaysOpen) return replaceTrimmed(raw, trimmed, L.alwaysOpenLinks(mAlwaysOpen[1]));
+      const mConflictAsk = trimmed.match(RE_CONFLICTS_ASK_PERM);
+      if (mConflictAsk) return replaceTrimmed(raw, trimmed, L.conflictsAskPerm(mConflictAsk[1].trim()));
+      const mReqManual = trimmed.match(RE_REQUIRES_MANUAL_CONFIRM);
+      if (mReqManual) return replaceTrimmed(raw, trimmed, L.requiresManualConfirm(mReqManual[1].trim()));
+      const mWantsRun = trimmed.match(RE_WANTS_TO_RUN);
+      if (mWantsRun) return replaceTrimmed(raw, trimmed, L.wantsToRun(mWantsRun[1].trim()));
+      const mAlreadySaved = trimmed.match(RE_ALREADY_SAVED_IN);
+      if (mAlreadySaved) return replaceTrimmed(raw, trimmed, L.alreadySavedIn(lookupTermOrSelf(mAlreadySaved[1].trim())));
+      const mAllowDyn = trimmed.match(RE_ALLOW_DYN);
+      if (mAllowDyn && !lookupRawDict(trimmed)) {
+        const actRaw = mAllowDyn[1].trim();
+        const actCap = actRaw ? actRaw.charAt(0).toUpperCase() + actRaw.slice(1) : '';
+        const actZh = (
+          lookupRawDict(actRaw) ||
+          lookupRawDict(actRaw + '.') ||
+          (actCap && (lookupRawDict(actCap) || lookupRawDict(actCap + '.'))) ||
+          actRaw
+        ).replace(/[。.]+$/, '');
+        return replaceTrimmed(raw, trimmed, L.allowDyn(actZh));
+      }
+      return null;
+    }
 
     function translateEphemeralClause(clause) {
       const low = clause.trim().toLowerCase();
@@ -1217,8 +1483,15 @@
         return L.ctxViewBtn;
       }
       if (trimmed === 'Type' && (baseVal === '类型' || baseVal === '類型')) {
-        const pTxt = contextEl.parentElement ? contextEl.parentElement.textContent || '' : '';
-        if (/\band select\b|\/plan\b/i.test(pTxt)) return L.ctxTypeVerb;
+        let host = contextEl;
+        while (host && host.tagName === 'SPAN' && readElementOriginalText(host).trim() === 'Type') {
+          host = host.parentElement;
+        }
+        const hostBox = host && typeof host.closest === 'function' ? host.closest('p, div, span') || host : host;
+        const origTxt = hostBox ? readElementOriginalText(hostBox) : contextEl.parentElement ? contextEl.parentElement.textContent || '' : '';
+        if (/\bType\b[\s\S]*\band select\b[\s\S]*generate a plan/i.test(origTxt) || /\/plan\b/i.test(origTxt)) {
+          return L.ctxTypeVerb;
+        }
       }
       if (trimmed === 'Actions' && (baseVal === '操作' || baseVal === '動作')) {
         const menuContainer = contextEl.closest('[role="menu"], [data-radix-popper-content-wrapper]');
@@ -1306,8 +1579,34 @@
         if (trimmed === 'for this run' && ps.forThisRunSuffix !== undefined) return ps.forThisRunSuffix;
         if (trimmed === 'in this conversation' && ps.inThisConvSuffix !== undefined) return ps.inThisConvSuffix;
       }
+      if (
+        !isAttr &&
+        baseVal !== undefined &&
+        ZH_CONTROL_ONLY_LABELS.has(trimmed) &&
+        !contextEl.closest(ZH_CONTROL_CONTEXT_SELECTOR)
+      ) {
+        return null;
+      }
       return baseVal;
     }
+
+    const ZH_CONTROL_ONLY_LABELS = new Set([
+      'Plan',
+      'Weekly',
+      'System',
+      'Follow',
+      'Latest',
+      'Strong',
+      'Raw',
+      'Board',
+      'Hive',
+      'New',
+      'Live',
+      'Moving',
+      'Frames'
+    ]);
+    const ZH_CONTROL_CONTEXT_SELECTOR =
+      'button, label, [role="button"], [role="menu"], [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="listbox"], [role="option"], [role="combobox"], [role="tab"], [role="radio"], [role="switch"], [role="tooltip"], [role="heading"], h1, h2, h3, h4, dt, th, legend, [role="dialog"], [role="alertdialog"]';
 
     function lookupRawDict(trimmed) {
       if (KEEP_UNTRANSLATED_EXACT.has(trimmed) || /^Orchestrator\s*\(/.test(trimmed)) return undefined;
@@ -1330,10 +1629,45 @@
       return lookupRawDict(t) || DICT[t.charAt(0).toUpperCase() + t.slice(1)] || t;
     }
 
-    function computeTextTranslation(raw, contextEl) {
+    function computeTextTranslation(raw, contextEl, textNode) {
       if (!raw) return null;
       const trimmed = raw.trim();
       if (!trimmed || KEEP_UNTRANSLATED_EXACT.has(trimmed) || /^Orchestrator\s*\(/.test(trimmed)) return null;
+
+      // Antigravity 2.40.x 权限作用域三段式按钮（React 拆分为 text + <strong>目标</strong> + text）：
+      // 直接返回精确译文（含有意保留的前后空格或空串），不走 replaceTrimmed。
+      if (contextEl && typeof contextEl.closest === 'function') {
+        const permScopeBtn = contextEl.closest('[data-testid^="inline-permission-scope-"]');
+        if (permScopeBtn) {
+          const ps = L.permScope;
+          if (trimmed === 'Yes, allow downloads from') return ps.allowDownloadsFrom;
+          if (trimmed === 'Yes, always allow downloads from') return ps.alwaysAllowDownloadsFrom;
+          if (trimmed === "Yes, save rule for '") return ps.saveRuleForOpen;
+          if (trimmed === "Yes, and always allow '") return ps.andAlwaysAllowOpen;
+          if (trimmed === 'Yes, always allow' && raw.endsWith(' ')) return ps.alwaysAllow;
+          if (trimmed === 'Yes, allow' && raw.endsWith(' ')) return ps.allowCur;
+          if (trimmed === 'for this run') return ps.forThisRun;
+          if (trimmed === "' globally") return ps.globally;
+          if (trimmed === 'in this conversation' || trimmed === "' in this conversation") {
+            let leadText = '';
+            for (let c = permScopeBtn.firstChild; c; c = c.nextSibling) {
+              if (c.nodeType === 3 && c !== textNode) {
+                const leadRec = origTextMap && origTextMap.get(c);
+                const origLead = (leadRec && leadRec.origRaw) || c.nodeValue || '';
+                if (origLead.trim()) {
+                  leadText = origLead;
+                  break;
+                }
+              }
+            }
+            if (!leadText) leadText = permScopeBtn.textContent || '';
+            if (trimmed === 'in this conversation') {
+              return /downloads from|允许从|允許從/i.test(leadText) ? ps.downloadCurConv : '';
+            }
+            return /save rule for|保存 '|儲存 '/i.test(leadText) ? ps.inConvSaveRule : ps.inConv;
+          }
+        }
+      }
 
       // 1. O(1) dictionary exact lookup + sentence-case fallback + contextual disambiguation
       let replacement = resolveContextualDictTranslation(trimmed, contextEl, lookupRawDict(trimmed), false);
@@ -1421,7 +1755,90 @@
         if (RE_CALLS_MB.test(trimmed)) return raw.replace(RE_CALLS_MB, '$1' + L.callsMb + '$2');
         const mBankedCountNum = trimmed.match(RE_BANKED_COUNT);
         if (mBankedCountNum) return replaceTrimmed(raw, trimmed, L.bankedResetsCount(mBankedCountNum[1]));
+        const mInvitesCount = trimmed.match(RE_INVITES_COUNT);
+        if (mInvitesCount) return replaceTrimmed(raw, trimmed, L.invitesCount(mInvitesCount[1]));
+        const mProjInvCount = trimmed.match(RE_PROJECT_INVITATIONS_COUNT);
+        if (mProjInvCount) return replaceTrimmed(raw, trimmed, L.projectInvitationsCount(mProjInvCount[1]));
+        const mSubagentsCount = trimmed.match(RE_SUBAGENTS_COUNT);
+        if (mSubagentsCount) return replaceTrimmed(raw, trimmed, L.subagentsCount(mSubagentsCount[1]));
+        const mWaitingYou = trimmed.match(RE_WAITING_ON_YOU_COUNT);
+        if (mWaitingYou) return replaceTrimmed(raw, trimmed, L.waitingOnYouCount(mWaitingYou[1]));
+        const mModelsSelected = trimmed.match(RE_MODELS_SELECTED_COUNT);
+        if (mModelsSelected) return replaceTrimmed(raw, trimmed, L.modelsSelectedCount(mModelsSelected[1]));
         return null;
+      }
+
+      /* Antigravity 2.40.x 增量文案：权限弹窗动态文案、模式/思考力度、邀请、侧边栏与 Subagent 计数。 */
+      const permDyn = translatePermContextDynamic(raw, trimmed, contextEl);
+      if (permDyn !== null) return permDyn;
+      const mOutQuota = trimmed.match(RE_OUT_OF_QUOTA_RESETS_IN);
+      if (mOutQuota) {
+        const rawDur = mOutQuota[1].trim();
+        let durZh = formatCompactDurationZh(rawDur);
+        if (durZh === rawDur) durZh = formatEnDuration(rawDur);
+        return replaceTrimmed(raw, trimmed, L.outOfQuotaResetsIn(durZh));
+      }
+      const mBackModes = trimmed.match(RE_BACK_TO_MODES_CHOOSE_MODEL);
+      if (mBackModes) return replaceTrimmed(raw, trimmed, L.backToModesChooseModel(lookupTermOrSelf(mBackModes[1].trim())));
+      const mChooseModelMode = trimmed.match(RE_CHOOSE_MODEL_FOR_MODE);
+      if (mChooseModelMode) return replaceTrimmed(raw, trimmed, L.chooseModelForMode(lookupTermOrSelf(mChooseModelMode[1].trim())));
+      const mModelsForMode = trimmed.match(RE_MODELS_FOR_MODE);
+      if (mModelsForMode) return replaceTrimmed(raw, trimmed, L.modelsForMode(lookupTermOrSelf(mModelsForMode[1].trim())));
+      const mThinkEffort = trimmed.match(RE_THINKING_EFFORT_FOR);
+      if (mThinkEffort) return replaceTrimmed(raw, trimmed, L.thinkingEffortFor(lookupTermOrSelf(mThinkEffort[1].trim())));
+      const mInvitedBy = trimmed.match(RE_INVITED_BY_USER);
+      if (mInvitedBy) return replaceTrimmed(raw, trimmed, L.invitedByUser(mInvitedBy[1]));
+      const mAcceptInv = trimmed.match(RE_ACCEPT_INVITATION_TO);
+      if (mAcceptInv) return replaceTrimmed(raw, trimmed, L.acceptInvitationTo(lookupTermOrSelf(mAcceptInv[1].trim())));
+      const mDeclineInv = trimmed.match(RE_DECLINE_INVITATION_TO);
+      if (mDeclineInv) return replaceTrimmed(raw, trimmed, L.declineInvitationTo(lookupTermOrSelf(mDeclineInv[1].trim())));
+      const mDeclinedInv = trimmed.match(RE_DECLINED_INVITE_TO);
+      if (mDeclinedInv) return replaceTrimmed(raw, trimmed, L.declinedInviteTo(lookupTermOrSelf(mDeclinedInv[1].trim())));
+      const mAddedSidebar = trimmed.match(RE_ADDED_TO_SIDEBAR);
+      if (mAddedSidebar) return replaceTrimmed(raw, trimmed, L.addedToSidebar(lookupTermOrSelf(mAddedSidebar[1].trim())));
+      const mHiddenSidebar = trimmed.match(RE_HIDDEN_FROM_SIDEBAR);
+      if (mHiddenSidebar) return replaceTrimmed(raw, trimmed, L.hiddenFromSidebar(lookupTermOrSelf(mHiddenSidebar[1].trim())));
+      const mHideSidebar = trimmed.match(RE_HIDE_FROM_SIDEBAR);
+      if (mHideSidebar) return replaceTrimmed(raw, trimmed, L.hideFromSidebar(lookupTermOrSelf(mHideSidebar[1].trim())));
+      const mShowSidebar = trimmed.match(RE_SHOW_IN_SIDEBAR);
+      if (mShowSidebar) return replaceTrimmed(raw, trimmed, L.showInSidebar(lookupTermOrSelf(mShowSidebar[1].trim())));
+      const mMoveConv = trimmed.match(RE_MOVE_CONV_TO_NAMED);
+      if (mMoveConv) return replaceTrimmed(raw, trimmed, L.moveConvToNamed(lookupTermOrSelf(mMoveConv[1].trim())));
+      const mWhereRuns = trimmed.match(RE_WHERE_AGENT_RUNS_CURRENT);
+      if (mWhereRuns) return replaceTrimmed(raw, trimmed, L.whereAgentRunsCurrent(mapLocationTerm(mWhereRuns[1])));
+      const mCheckedOut = trimmed.match(RE_CHECKED_OUT_IN);
+      if (mCheckedOut) return replaceTrimmed(raw, trimmed, L.checkedOutIn(mCheckedOut[1].trim()));
+      const mSortFilter = trimmed.match(RE_SORT_FILTER_CONVS_ACTIVE);
+      if (mSortFilter) return replaceTrimmed(raw, trimmed, L.sortFilterConvsActive(mSortFilter[1]));
+      const mControlsPerms = trimmed.match(RE_CONTROLS_PERMS_FOR_SURFACE);
+      if (mControlsPerms) return replaceTrimmed(raw, trimmed, L.controlsPermsForSurface(lookupTermOrSelf(mControlsPerms[1].trim())));
+      const mConfigAgent = trimmed.match(RE_CONFIGURE_AGENT_LOCAL_AND_SURFACE);
+      if (mConfigAgent) return replaceTrimmed(raw, trimmed, L.configureAgentLocalAndSurface(lookupTermOrSelf(mConfigAgent[1].trim())));
+      const mBlockedEmbed = trimmed.match(RE_BLOCKED_SLOW_EMBED_OPEN_IN);
+      if (mBlockedEmbed) return replaceTrimmed(raw, trimmed, L.blockedSlowEmbedOpenIn(lookupTermOrSelf(mBlockedEmbed[1].trim())));
+      const mSharedCallout = trimmed.match(RE_SHARED_CONTROL_CALLOUT_BODY);
+      if (mSharedCallout) return replaceTrimmed(raw, trimmed, L.sharedControlCalloutBody(lookupTermOrSelf(mSharedCallout[1].trim())));
+      const mMacPrivacy = trimmed.match(RE_CANT_ACCESS_MAC_PRIVACY);
+      if (mMacPrivacy) return replaceTrimmed(raw, trimmed, L.cantAccessMacPrivacy(mMacPrivacy[1]));
+      const mStartedSub = trimmed.match(RE_STARTED_SUBAGENTS);
+      if (mStartedSub) return replaceTrimmed(raw, trimmed, L.startedSubagents(mStartedSub[1]));
+      const mStartingSub = trimmed.match(RE_STARTING_SUBAGENTS);
+      if (mStartingSub) return replaceTrimmed(raw, trimmed, L.startingSubagents(mStartingSub[1]));
+      const mPermAction = trimmed.match(RE_PERM_ACTION);
+      if (mPermAction) {
+        const actKey = mPermAction[1].toLowerCase();
+        return replaceTrimmed(raw, trimmed, L.permActionPrefix + (L.permActionLabels[actKey] || mPermAction[1]));
+      }
+      const mManagedBy = trimmed.match(RE_MANAGED_BY);
+      if (mManagedBy) {
+        const dot = trimmed.endsWith('.') ? L.sentencePeriod : '';
+        return replaceTrimmed(raw, trimmed, L.managedBy(mManagedBy[1].trim(), mManagedBy[2].toLowerCase()) + dot);
+      }
+      const mWaitApprove = trimmed.match(RE_WAITING_APPROVAL);
+      if (mWaitApprove) {
+        const vKey = mWaitApprove[1].toLowerCase();
+        const vZh = L.waitingApprovalVerbs[vKey] || mWaitApprove[1];
+        return replaceTrimmed(raw, trimmed, L.waitingApproval(vZh, mWaitApprove[2] ? mWaitApprove[2].trim() : ''));
       }
 
       /* Antigravity 2.39 / 2.40.0 增量文案：首字母分布太散，统一在首字母分派前扫一遍。 */
@@ -1442,7 +1859,7 @@
       const mPermTo = trimmed.match(RE_REQ_PERM_TO);
       if (mPermTo) {
         const act = L.permActions[mPermTo[1].toLowerCase()] || mPermTo[1];
-        return replaceTrimmed(raw, trimmed, L.requestingPermTo(act, mPermTo[2].trim()));
+        return replaceTrimmed(raw, trimmed, L.requestingPermTo(act, mPermTo[2] ? mPermTo[2].trim() : ''));
       }
       const mFromWfColon = trimmed.match(RE_FROM_WORKFLOW_COLON);
       if (mFromWfColon) return replaceTrimmed(raw, trimmed, L.fromWorkflow(mFromWfColon[1].trim()));
@@ -1667,6 +2084,7 @@
             .replace(/(\d+)\s*seconds?/gi, '$1 ' + L.unitSec)
             .replace(/,\s*/g, ' ')
             .replace(/\s+and\s+/gi, ' ')
+            .replace(/\s+/g, ' ')
             .trim();
           return L.usedLimit(degree, type, timeStr);
         }
@@ -1833,7 +2251,7 @@
       }
       const origRaw = rec && rec.lastVal === currentVal ? rec.origRaw : currentVal;
 
-      const nextVal = computeTextTranslation(origRaw, node.parentElement);
+      const nextVal = computeTextTranslation(origRaw, node.parentElement, node);
       if (nextVal !== null) {
         origTextMap.set(node, { origRaw, lastVal: nextVal, ver: PATCH_VERSION });
         if (node.nodeValue !== nextVal) {
@@ -1892,6 +2310,14 @@
       if (typeof directHit === 'string') {
         const resolved = resolveContextualDictTranslation(atrim, el, directHit, true);
         return typeof resolved === 'string' ? resolved : null;
+      }
+      if (atrim.length < 160 && /^More options for\s+/i.test(atrim)) {
+        const mMoreFor = atrim.match(/^More options for\s+(.+)$/i);
+        if (mMoreFor) return lookupTermOrSelf(mMoreFor[1].trim()) + L.moreOptionsForSuffix;
+      }
+      if (atrim.length < 160 && /^Open Subagent:\s*/i.test(atrim)) {
+        const mOpenSubAttr = atrim.match(/^Open Subagent:\s*(.+)$/i);
+        if (mOpenSubAttr) return L.openSubagentPrefix + lookupTermOrSelf(mOpenSubAttr[1].trim());
       }
       const mModel = atrim.match(RE_ARIA_MODEL);
       if (mModel) {
