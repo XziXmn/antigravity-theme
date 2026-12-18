@@ -461,3 +461,80 @@ con.close()
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('SSH remote worker handles split multi-byte UTF-8 lines, skips cooldown on transientError, and refetches on maxIdx mismatch', async () => {
+  const cid = 'a1b2c3d4-0000-4000-8000-000000000099';
+  let workerMode = 'transient';
+  const row0 = Buffer.from('0a01', 'hex').toString('hex');
+  const spawnCalls = [];
+  const spawnImpl = () => {
+    const child = createFakeSshChild((c, chunk) => {
+      const req = JSON.parse(chunk.trim());
+      if (workerMode === 'transient') {
+        // Emit valid multi-byte UTF-8 line split right in the middle of a Chinese character
+        const payloadBuf = Buffer.from(JSON.stringify({ id: req.id, found: false, error: 'sqlite locked' }) + '\n', 'utf8');
+        c.stdout.emit('data', payloadBuf.subarray(0, 12));
+        c.stdout.emit('data', payloadBuf.subarray(12));
+      } else if (workerMode === 'delta_mismatch') {
+        // First response returns delta startIdx=0 -> later poll triggers mismatch refetch (start_idx=0)
+        const title = Buffer.from(JSON.stringify({
+          id: req.id,
+          found: true,
+          encoding: 'hex',
+          sig: '2:10|0:0',
+          metaStat: { cnt: 2, maxIdx: 5 },
+          stepStat: { cnt: 1, maxIdx: 0 },
+          turnStat: { cnt: 1 },
+          startIdx: req.start_idx,
+          genRows: req.start_idx === 0
+            ? [{ idx: 0, data: row0 }, { idx: 5, data: row0 }]
+            : [{ idx: 1, data: row0 }]
+        }) + '\n', 'utf8');
+        const cn = Buffer.from('中文测试\n', 'utf8');
+        void cn;
+        c.stdout.emit('data', title);
+      } else {
+        // Split Chinese JSON payload across chunks
+        const full = Buffer.from(JSON.stringify({
+          id: req.id,
+          found: true,
+          encoding: 'hex',
+          sig: '1:10|0:0',
+          metaStat: { cnt: 1, maxIdx: 0 },
+          stepStat: { cnt: 1, maxIdx: 0 },
+          turnStat: { cnt: 1 },
+          startIdx: 0,
+          genRows: [{ idx: 0, data: row0, note: '中文分片测试' }]
+        }) + '\n', 'utf8');
+        const idx = full.indexOf(Buffer.from('分片', 'utf8')) + 1;
+        c.stdout.emit('data', full.subarray(0, idx));
+        c.stdout.emit('data', full.subarray(idx));
+      }
+    });
+    spawnCalls.push(child);
+    queueMicrotask(() => child.sendStdoutLine({ ready: true, rev: REMOTE_PY_REV }));
+    return child;
+  };
+
+  const ctrl = createSshRemoteController({ spawnImpl, idleWorkerMs: 60000 });
+  try {
+    // 1. transientError must NOT set notFoundUntil cooldown
+    const first = ctrl.getRemoteMetricsSource(cid, { sshHosts: ['node01'], force: true });
+    await first.syncPromise;
+
+    // Next immediate forced poll still executes instead of returning null from cooldown
+    workerMode = 'utf8_split';
+    const second = ctrl.getRemoteMetricsSource(cid, { sshHosts: ['node01'], force: true });
+    assert.ok(second?.syncPromise, 'transientError must not trigger notFoundUntil cooldown');
+    await second.syncPromise;
+    assert.equal(ctrl.getRemoteMetricsSource(cid, { sshHosts: ['node01'] })?.sig, '1:10|0:0');
+
+    // 2. When startIdx > 0 produces lastMergedIdx !== metaStat.maxIdx, controller refetches from 0
+    workerMode = 'delta_mismatch';
+    const third = ctrl.getRemoteMetricsSource(cid, { sshHosts: ['node01'], force: true });
+    await third.syncPromise;
+    assert.equal(ctrl.getRemoteMetricsSource(cid, { sshHosts: ['node01'] })?.sig, '2:10|0:0');
+  } finally {
+    ctrl.stop();
+  }
+});

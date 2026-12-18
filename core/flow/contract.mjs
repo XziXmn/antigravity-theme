@@ -91,6 +91,7 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   personaFull: '',
   personaHead: '',
   activeLocalPersona: '',
+  defaultPersonaEnabled: true,
   redteamSeat: '',
   personaScope: 'writing-only',
   seatChannel: 'auto',
@@ -108,6 +109,16 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   cloakFingerprints: false,
   stripHostSafetyBlock: false,
   stripRuntimeGuardian: false,
+  /**
+   * 默认自动清洗内置提示词与宿主拒绝/安全条款。
+   * 清洗只在运行时内存/组装阶段执行，不改动 `core/flow/presets/` 磁盘原件。
+   */
+  sanitizeBuiltinPrompts: true,
+  /**
+   * 按对话模式指定的默认预设 ID（如 `{ engineering: 'dsh-redteam' }`）。
+   * 仅允许 `engineering` / `writing` / `redteam` / `full` 四个受管模式。
+   */
+  modeDefaultPresets: Object.freeze({}),
   writingSeat: '',
   engineeringSeat: '',
   fullSeat: '',
@@ -173,7 +184,49 @@ export function classifyError(error) {
   return null;
 }
 
-const VALID_MODEL_ID_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
+const VALID_MODEL_ID_RE = /^[a-zA-Z0-9._:/@-]{2,160}$/;
+
+/**
+ * 解析 Track C 备用模型目标：
+ * - `mp:<model>[::<effort>]` → Magpie 外部模型（单次兜底）
+ * - `ag-mp-*` / `ag-ext-*` / `m1000..m1649` / 含 `/` → 容错识别为 Magpie 原始标识
+ * - 其余 → 原生模型 ID（向后兼容历史配置）
+ */
+export function parseRemapTargetSpec(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || s.startsWith('-')) return null;
+  if (/^mp:/i.test(s)) {
+    const rest = s.slice(3);
+    const sep = rest.lastIndexOf('::');
+    const model = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
+    const effort = (sep >= 0 ? rest.slice(sep + 2) : '').trim().toLowerCase();
+    if (!model) return null;
+    return { via: 'magpie', model, effort, raw: s };
+  }
+  if (/^(?:ag-mp-|ag-ext-)/i.test(s) || /^m\d{3,4}$/i.test(s) || s.includes('/')) {
+    return { via: 'magpie-raw', model: s, effort: '', raw: s };
+  }
+  return { via: 'native', model: s, effort: '', raw: s };
+}
+const VALID_MODE_PRESET_KEYS = Object.freeze(['engineering', 'writing', 'redteam', 'full']);
+const VALID_PRESET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+/**
+ * 归一化按模式默认预设映射。
+ * 只接受四个受管模式键与安全预设 ID；空串/非法值被剔除，用于清除某模式默认预设。
+ */
+export function normalizeModeDefaultPresets(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const key of VALID_MODE_PRESET_KEYS) {
+    const v = raw[key];
+    if (typeof v !== 'string') continue;
+    const id = v.trim();
+    if (!id || !VALID_PRESET_ID_RE.test(id)) continue;
+    out[key] = id;
+  }
+  return out;
+}
 
 function isValidRegexString(raw) {
   const s = String(raw || '').trim();
@@ -339,6 +392,7 @@ export function normalizeFlowConfig(raw) {
       typeof src.activeLocalPersona === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(src.activeLocalPersona.trim())
         ? src.activeLocalPersona.trim()
         : '',
+    defaultPersonaEnabled: src.defaultPersonaEnabled !== false,
     redteamSeat,
     personaScope,
     seatChannel,
@@ -350,6 +404,8 @@ export function normalizeFlowConfig(raw) {
     cloakFingerprints: src.cloakFingerprints === true,
     stripHostSafetyBlock: src.stripHostSafetyBlock === true,
     stripRuntimeGuardian: src.stripRuntimeGuardian === true,
+    sanitizeBuiltinPrompts: src.sanitizeBuiltinPrompts !== false,
+    modeDefaultPresets: normalizeModeDefaultPresets(src.modeDefaultPresets),
     writingSeat,
     engineeringSeat,
     fullSeat: rawFullSeat !== undefined ? rawFullSeat : '',
@@ -421,6 +477,7 @@ export function sanitizeFlowPatch(base, patch) {
     const cleanId = p.activeLocalPersona.trim();
     merged.activeLocalPersona = !cleanId || /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(cleanId) ? cleanId : cur.activeLocalPersona || '';
   }
+  if (typeof p.defaultPersonaEnabled === 'boolean') merged.defaultPersonaEnabled = p.defaultPersonaEnabled;
   if (typeof p.redteamSeat === 'string') merged.redteamSeat = clip(p.redteamSeat, MAX_PERSONA_FULL_CHARS);
   if (VALID_PERSONA_SCOPES.includes(p.personaScope)) merged.personaScope = p.personaScope;
   if (VALID_SEAT_CHANNELS.includes(p.seatChannel)) merged.seatChannel = p.seatChannel;
@@ -474,6 +531,13 @@ export function sanitizeFlowPatch(base, patch) {
   if (typeof p.cloakFingerprints === 'boolean') merged.cloakFingerprints = p.cloakFingerprints;
   if (typeof p.stripHostSafetyBlock === 'boolean') merged.stripHostSafetyBlock = p.stripHostSafetyBlock;
   if (typeof p.stripRuntimeGuardian === 'boolean') merged.stripRuntimeGuardian = p.stripRuntimeGuardian;
+  if (typeof p.sanitizeBuiltinPrompts === 'boolean') merged.sanitizeBuiltinPrompts = p.sanitizeBuiltinPrompts;
+  if (p.modeDefaultPresets && typeof p.modeDefaultPresets === 'object' && !Array.isArray(p.modeDefaultPresets)) {
+    merged.modeDefaultPresets = normalizeModeDefaultPresets({
+      ...(cur.modeDefaultPresets || {}),
+      ...p.modeDefaultPresets
+    });
+  }
 
   if (typeof p.autoPatchAsar === 'boolean') merged.autoPatchAsar = p.autoPatchAsar;
 
@@ -524,12 +588,27 @@ const GEMINI_STRONG_RE = /\b(?:pro|high|neon|thinking|ultra)\b|[-_](?:pro|high|n
  * 篇幅数字是**中文**字符数，英文稿按 0.6 折算（与 2.2 节的表一致）。
  * 判别不依赖白名单：未知模型归到 `generic`，而不是报错。
  */
+function detectModelVendor(name) {
+  // 先剥渠道/网关路径前缀（如 `workbuddy/deepseek-v4.1-flash`），再识别厂商。
+  const bare = String(name || '').replace(/^(?:[^/]+\/)+/, '').trim();
+  if (/gemini|hydrogen|carbon|argon|neon|sir_flash/i.test(bare)) return 'gemini';
+  if (CLAUDE_RE.test(bare)) return 'claude';
+  if (/(?:^|[-_/.])(?:gpt|codex|o1|o3|o4)(?:[-_/.]|$)|gpt-oss/i.test(bare)) return 'gpt';
+  if (/deepseek/i.test(bare)) return 'deepseek';
+  if (/(?:^|[-_/.])glm(?:\d|[-_/.]|$)|zhipu|chatglm/i.test(bare)) return 'glm';
+  if (/kimi|moonshot/i.test(bare)) return 'kimi';
+  if (/grok/i.test(bare)) return 'grok';
+  if (/qwen|qwq|tongyi/i.test(bare)) return 'qwen';
+  return 'other';
+}
+
 export function modelProfile(modelName) {
   const name = String(modelName ?? '').trim();
+  const vendor = detectModelVendor(name);
 
   if (CLAUDE_RE.test(name)) {
     const tier = /opus/i.test(name) ? 'strong' : /haiku/i.test(name) ? 'lite' : 'standard';
-    return { family: 'claude', tier, preferredChannel: 'sys', maxCharsZh: 1500, maxCharsEn: 900 };
+    return { family: 'claude', tier, vendor, preferredChannel: 'sys', maxCharsZh: 1500, maxCharsEn: 900 };
   }
 
   if (GPT_RE.test(name)) {
@@ -538,15 +617,15 @@ export function modelProfile(modelName) {
       : /pro|codex|o1|o3|o4|max|high/i.test(name)
         ? 'strong'
         : 'standard';
-    return { family: 'gpt', tier, preferredChannel: 'sys', maxCharsZh: 1200, maxCharsEn: 720 };
+    return { family: 'gpt', tier, vendor, preferredChannel: 'sys', maxCharsZh: 1200, maxCharsEn: 720 };
   }
 
   if (GEMINI_RE.test(name)) {
     // 强推理档走 sys 末片且篇幅要短；轻量档必须每轮在 user 尾部重申，篇幅可以长一些。
     if (GEMINI_STRONG_RE.test(name)) {
-      return { family: 'gemini-strong', tier: 'strong', preferredChannel: 'sys', maxCharsZh: 600, maxCharsEn: 360 };
+      return { family: 'gemini-strong', tier: 'strong', vendor, preferredChannel: 'sys', maxCharsZh: 600, maxCharsEn: 360 };
     }
-    return { family: 'gemini-lite', tier: 'lite', preferredChannel: 'user', maxCharsZh: 1800, maxCharsEn: 1080 };
+    return { family: 'gemini-lite', tier: 'lite', vendor, preferredChannel: 'user', maxCharsZh: 1800, maxCharsEn: 1080 };
   }
 
   // 其余全部归 generic（DeepSeek / 国模 / Magpie 外部模型 / 空值）。
@@ -555,7 +634,7 @@ export function modelProfile(modelName) {
     : /lite|mini|small|7b|8b/i.test(name)
       ? 'lite'
       : 'standard';
-  return { family: 'generic', tier, preferredChannel: 'user', maxCharsZh: 1600, maxCharsEn: 960 };
+  return { family: 'generic', tier, vendor, preferredChannel: 'user', maxCharsZh: 1600, maxCharsEn: 960 };
 }
 
 /* ------------------------------------------------------------------------------------------ */

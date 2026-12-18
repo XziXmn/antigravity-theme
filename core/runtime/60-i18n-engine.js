@@ -417,7 +417,45 @@
             downloadCurConv: ' 下載（目前對話）',
             inConvSaveRule: "' 的目前對話允許規則",
             inConv: "'（目前對話）"
-          }
+          },
+          ctxYes: '是',
+          ctxApps: '應用程式',
+          ctxTable: '表格',
+          ctxReorder: '調整順序',
+          ctxDetails: '詳情',
+          ctxArguments: '參數',
+          ctxRuns: '執行紀錄',
+          ctxSources: '參考來源',
+          ctxQueued: '排隊中',
+          attachUpToFiles: (n) => '每則訊息最多可附加 ' + n + ' 個檔案。',
+          fileExceedsUpload: (sz) => '此檔案超出 ' + sz + ' 上傳限制。',
+          combinedExceedsUpload: (sz) => '單則訊息的附件總大小不能超過 ' + sz + '。',
+          folderExceedsFiles: (name, n) => '資料夾「' + name + '」超出 ' + n + ' 個檔案的上傳上限。',
+          folderExceedsSize: (name, sz) => '資料夾「' + name + '」超出 ' + sz + ' 上傳限制。',
+          folderNestedDeeper: (name, n) => '資料夾「' + name + '」的巢狀層級超過 ' + n + ' 層。',
+          directUploadLimits: (n, sz, perDir) =>
+            '直接上傳限制：每則訊息最多 ' + n + ' 個檔案且總計 ' + sz + '，或每個資料夾最多 ' + perDir + ' 個檔案。',
+          foundOnComputer: (apps) => '在本機偵測到 ' + apps + '。',
+          importRulesCount: (n) => '來自所選應用程式的 ' + n + ' 條規則',
+          importSkillsMcpCount: (n) => '來自所選應用程式的 ' + n + ' 項技能、MCP 伺服器與工具',
+          importSessionsCount: (n) => '過去 30 天內的 ' + n + ' 個本機對話',
+          itemsSelected: (n) => '已選取 ' + n + ' 項',
+          importedNItems: (n) => '已將 ' + n + ' 項內容匯入 Antigravity。',
+          chatsAlreadyImported: (n) => '已有 ' + n + ' 個對話匯入過，已自動略過。',
+          rootItemsReadyImport: (root, n) => root + ' · ' + n + ' 項可匯入',
+          pluginsEnv: (envZh, offline) => '外掛執行環境：' + envZh + (offline ? '（離線）' : ''),
+          envOfflineOrUnavail: (name, offline) => name + (offline ? ' 已離線。' : ' 無法使用。'),
+          switchToEnv: (name) => '切換至 ' + name,
+          takeControlOf: (t) => '接管控制：' + t,
+          blockedByOrgPolicy: (t) => t + ' 已被組織策略封鎖',
+          reorderMsg: (t) => '調整順序：' + t,
+          hookToolsList: (t) => '工具：' + t,
+          permCommand: (t) => '指令：' + t,
+          settingsTitleBar: (sec) => '系統設定 - ' + sec,
+          signInFromPanel: (p) => '請從 ' + p + ' 面板登入。',
+          signInToUse: (p) => '登入後即可使用 ' + p + '！',
+          openNamedPanel: (p) => '開啟 ' + p + ' 面板',
+          windowMinimized: (w) => w + ' 已最小化'
         }
       : {
           unitSec: '秒',
@@ -792,7 +830,45 @@
             downloadCurConv: ' 下载（当前对话）',
             inConvSaveRule: "' 的当前对话允许规则",
             inConv: "'（当前对话）"
-          }
+          },
+          ctxYes: '是',
+          ctxApps: '应用',
+          ctxTable: '表格',
+          ctxReorder: '调整顺序',
+          ctxDetails: '详情',
+          ctxArguments: '参数',
+          ctxRuns: '运行记录',
+          ctxSources: '参考来源',
+          ctxQueued: '排队中',
+          attachUpToFiles: (n) => '每条消息最多可附加 ' + n + ' 个文件。',
+          fileExceedsUpload: (sz) => '此文件超出 ' + sz + ' 上传限制。',
+          combinedExceedsUpload: (sz) => '单条消息的附件总大小不能超过 ' + sz + '。',
+          folderExceedsFiles: (name, n) => '文件夹“' + name + '”超出 ' + n + ' 个文件的上传上限。',
+          folderExceedsSize: (name, sz) => '文件夹“' + name + '”超出 ' + sz + ' 上传限制。',
+          folderNestedDeeper: (name, n) => '文件夹“' + name + '”的嵌套层级超过 ' + n + ' 层。',
+          directUploadLimits: (n, sz, perDir) =>
+            '直接上传限制：每条消息最多 ' + n + ' 个文件且总计 ' + sz + '，或每个文件夹最多 ' + perDir + ' 个文件。',
+          foundOnComputer: (apps) => '在本机检测到 ' + apps + '。',
+          importRulesCount: (n) => '来自所选应用的 ' + n + ' 条规则',
+          importSkillsMcpCount: (n) => '来自所选应用的 ' + n + (IS_SG ? ' 项 Skill、MCP Server 与工具' : ' 项技能、MCP 服务器与工具'),
+          importSessionsCount: (n) => '过去 30 天内的 ' + n + ' 个本地会话',
+          itemsSelected: (n) => '已选择 ' + n + ' 项',
+          importedNItems: (n) => '已将 ' + n + ' 项内容导入 Antigravity。',
+          chatsAlreadyImported: (n) => '已有 ' + n + ' 个会话导入过，已自动跳过。',
+          rootItemsReadyImport: (root, n) => root + ' · ' + n + ' 项可导入',
+          pluginsEnv: (envZh, offline) => (IS_SG ? 'Plugin 运行环境：' : '插件运行环境：') + envZh + (offline ? '（离线）' : ''),
+          envOfflineOrUnavail: (name, offline) => name + (offline ? ' 已离线。' : ' 不可用。'),
+          switchToEnv: (name) => '切换到 ' + name,
+          takeControlOf: (t) => '接管控制：' + t,
+          blockedByOrgPolicy: (t) => t + ' 已被组织策略阻止',
+          reorderMsg: (t) => '调整顺序：' + t,
+          hookToolsList: (t) => '工具：' + t,
+          permCommand: (t) => '命令：' + t,
+          settingsTitleBar: (sec) => '系统设置 - ' + sec,
+          signInFromPanel: (p) => '请从 ' + p + ' 面板登录。',
+          signInToUse: (p) => '登录后即可使用 ' + p + '！',
+          openNamedPanel: (p) => '打开 ' + p + ' 面板',
+          windowMinimized: (w) => w + ' 已最小化'
         };
 
     function splitTopLevelSelectors(selStr) {
@@ -836,7 +912,7 @@
     }
 
     const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR =
-      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, [data-testid="sidebar-agent-row-provisioning-status"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .ag-task-whisper';
+      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, [data-testid="sidebar-agent-row-provisioning-status"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, #ag-quota, .ag-quota, #ag-quota-popover, .ag-quota-tt, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu, #ag-settings-font-menu, #ag-flow-mode-popover, #ag-accounts-pane, #ag-accounts-nav-btn, .ag-turn-metrics, .ag-task-whisper';
     const TEXT_IMMUTABLE_EXCLUDE_SELECTOR = 'textarea, input, ' + CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR;
 
     const mergedExcludeParts = splitTopLevelSelectors(DEFAULT_EXCLUDE_I18N);
@@ -1181,6 +1257,39 @@
     const RE_SUMMARY_EXITED_CODE = /^([^\r\n]{1,220}?)\s*·\s*Exited with code\s+(-?\d+)$/;
     const RE_STARTED_SIDE_QUOTE = /^Started\s+(from|during)\s+[“"](.+)[”"]$/;
 
+    /* Antigravity 2.41.x — 插件环境、迁移导入、上传限制、权限详情与排队管理 */
+    const RE_ATTACH_UP_TO_FILES = /^You can attach up to (\d+) files? per message\.?$/i;
+    const RE_FILE_EXCEEDS_UPLOAD = /^This file exceeds the ([^\r\n]{1,32}) upload limit\.?$/i;
+    const RE_COMBINED_EXCEEDS = /^Combined attachments can['’]t exceed ([^\r\n]{1,32}) per message\.?$/i;
+    const RE_FOLDER_EXCEEDS_FILES = /^The folder "([^\r\n]{1,120})" exceeds the (\d+) file upload limit\.?$/i;
+    const RE_FOLDER_EXCEEDS_SIZE = /^The folder "([^\r\n]{1,120})" exceeds the ([^\r\n]{1,32}) upload limit\.?$/i;
+    const RE_FOLDER_NESTED_DEEPER = /^The folder "([^\r\n]{1,120})" is nested deeper than (\d+) levels?\.?$/i;
+    const RE_DIRECT_UPLOAD_LIMITS =
+      /^Direct upload limits:\s*up to (\d+) files? and ([^\r\n]{1,32}) per message, or (\d+) files? per folder\.?$/i;
+    const RE_FOUND_ON_COMPUTER = /^Found ([^\r\n]{1,160}) on this computer\.?$/;
+    const RE_IMPORT_RULES_COUNT = /^(\d+)\s+rule items? from selected apps$/i;
+    const RE_IMPORT_SKILLS_MCP_COUNT =
+      /^(\d+)\s+(?:skill, MCP server, or tool|skills, MCP servers, and tools) from selected apps$/i;
+    const RE_IMPORT_SESSIONS_COUNT = /^(\d+)\s+recent local sessions? from the last 30 days$/i;
+    const RE_ITEMS_SELECTED = /^(\d+)\s+items? selected$/i;
+    const RE_IMPORTED_N_ITEMS = /^Imported (\d+) items? into Antigravity\.?$/i;
+    const RE_CHATS_ALREADY_IMPORTED =
+      /^(\d+)\s+chats? (?:was|were) already imported and (?:was|were) skipped\.?$/i;
+    const RE_ROOT_ITEMS_READY_IMPORT = /^([^\r\n]{1,120})\s*·\s*(\d+)\s+items? ready to import$/i;
+    const RE_PLUGINS_ENV = /^Plugins environment:\s*([^\r\n]{1,80}?)(?:\s+(\(Offline\)))?$/;
+    const RE_ENV_OFFLINE_OR_UNAVAIL = /^([^\r\n]{1,80})\s+is\s+(offline|unavailable)\.?$/i;
+    const RE_SWITCH_TO_ENV = /^Switch to\s+([^\r\n]{1,80})$/;
+    const RE_TAKE_CONTROL_OF = /^Take control of\s+([^\r\n]{1,100})$/;
+    const RE_BLOCKED_BY_ORG_POLICY = /^([^\r\n]{1,100})\s+blocked by organization policy$/i;
+    const RE_REORDER_MSG = /^Reorder:\s*([^\r\n]{1,160})$/;
+    const RE_HOOK_TOOLS_LIST = /^Tools:\s*([^\r\n]{1,200})$/;
+    const RE_PERM_COMMAND = /^Command:\s*([^\r\n]{1,200})$/;
+    const RE_SETTINGS_TITLE_BAR = /^Settings\s*-\s*([^\r\n]{1,80})$/;
+    const RE_SIGN_IN_FROM_PANEL = /^Sign in from the ([^\r\n]{1,60}) panel\.?$/;
+    const RE_SIGN_IN_TO_USE = /^Sign in to use ([^\r\n!]{1,60})!$/;
+    const RE_OPEN_NAMED_PANEL = /^Open ([^\r\n]{1,60}) panel$/;
+    const RE_WINDOW_MINIMIZED = /^(.+?)\s+is minimized$/;
+
     function mapLocationTerm(rawName) {
       const locName = String(rawName || '').trim();
       const locLow = locName.toLowerCase();
@@ -1393,6 +1502,20 @@
 
     const BUILTIN_PROJECT_HEADER_LABELS = new Set(['Standalone', 'Archived']);
     const BUILTIN_BREADCRUMB_LABELS = new Set(['Standalone', 'Archived', 'New Conversation', 'New conversation']);
+    const CONTEXTUAL_SUPPRESS_SELECTOR =
+      '[data-testid="project-header"]:not([data-project-icon="archived"]), [data-testid="conversation-group-header"], a[data-testid="breadcrumb-segment"][href*="project="], span[data-testid="breadcrumb-segment"], [data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"], [data-testid="workspace-name"], [data-testid="sidebar-project-title"]';
+    const CONTEXTUAL_EXACT_KEYS = new Set([
+      'Repo', 'Pin', 'Unpin', 'Plan', 'Default', 'View', 'Type', 'Actions', 'Machine', 'Blocked',
+      'when working', 'in this project', 'in this workspace', 'Manage', 'Agents', 'People',
+      'Finish signing in to', 'in your browser.', 'in your browser', 'Free', '% used', 'of',
+      '% left', 'available',
+      'Yes, allow downloads from', 'Yes, always allow downloads from', 'Yes, allow',
+      'Yes, always allow', "Yes, and always allow '", "Yes, save rule for '",
+      "' in this conversation", "' globally", "'", 'for this run', 'in this conversation',
+      'Weekly', 'System', 'Follow', 'Latest', 'Strong', 'Raw', 'Board', 'Hive', 'New', 'Live',
+      'Moving', 'Frames',
+      'Yes', 'Apps', 'Table', 'Reorder', 'Details', 'Arguments', 'Runs', 'Sources', 'Queued'
+    ]);
 
     /** 读取元素在当前翻译写入前的原始文本：优先查原文表，逐层回退到当前 nodeValue。 */
     function readElementOriginalText(el, depth) {
@@ -1431,31 +1554,60 @@
         Boolean(isAttr) &&
         typeof contextEl.textContent === 'string' &&
         contextEl.textContent.trim() === trimmed;
-      if (!isAttr || isTruncatedTooltipMirror) {
-        if (
-          !BUILTIN_PROJECT_HEADER_LABELS.has(trimmed) &&
-          contextEl.closest('[data-testid="project-header"]:not([data-project-icon="archived"])')
-        ) {
-          return null;
+      const inSuppressScope = Boolean(contextEl.closest(CONTEXTUAL_SUPPRESS_SELECTOR));
+      if (inSuppressScope) {
+        if (!isAttr || isTruncatedTooltipMirror) {
+          if (
+            !BUILTIN_PROJECT_HEADER_LABELS.has(trimmed) &&
+            contextEl.closest('[data-testid="project-header"]:not([data-project-icon="archived"])')
+          ) {
+            return null;
+          }
+          if (contextEl.closest('[data-testid="conversation-group-header"]')) {
+            return null;
+          }
+          if (
+            !BUILTIN_BREADCRUMB_LABELS.has(trimmed) &&
+            contextEl.closest('a[data-testid="breadcrumb-segment"][href*="project="], span[data-testid="breadcrumb-segment"]')
+          ) {
+            return null;
+          }
         }
-        if (contextEl.closest('[data-testid="conversation-group-header"]')) {
-          return null;
-        }
-        if (
-          !BUILTIN_BREADCRUMB_LABELS.has(trimmed) &&
-          contextEl.closest('a[data-testid="breadcrumb-segment"][href*="project="], span[data-testid="breadcrumb-segment"]')
-        ) {
-          return null;
+        if (baseVal !== undefined && !/\s/.test(trimmed)) {
+          if (
+            contextEl.closest(
+              '[data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"], [data-testid="workspace-name"], [data-testid="sidebar-project-title"]'
+            )
+          ) {
+            return null;
+          }
         }
       }
-      if (baseVal !== undefined && !/\s/.test(trimmed)) {
+      if (!CONTEXTUAL_EXACT_KEYS.has(trimmed)) {
         if (
-          contextEl.closest(
-            '[data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"], [data-testid="workspace-name"], [data-testid="sidebar-project-title"]'
-          )
+          baseVal === undefined &&
+          trimmed.endsWith(' is minimized') &&
+          contextEl.closest('[data-testid="computer-live-state-minimized"]')
         ) {
-          return null;
+          const mMin = trimmed.match(RE_WINDOW_MINIMIZED);
+          if (mMin) return L.windowMinimized(mMin[1].trim());
         }
+        if (baseVal === undefined) {
+          if (
+            RE_ENV_OFFLINE_OR_UNAVAIL.test(trimmed) &&
+            contextEl.closest('[data-testid="customizations-loading-state"], [data-testid="customizations-offline-state"]')
+          ) {
+            const mEnvState = trimmed.match(RE_ENV_OFFLINE_OR_UNAVAIL);
+            if (mEnvState) {
+              return L.envOfflineOrUnavail(mEnvState[1].trim(), mEnvState[2].toLowerCase() === 'offline');
+            }
+          }
+          if (trimmed.startsWith('Switch to ') && contextEl.closest('[data-testid="customizations-offline-switch-button"]')) {
+            const mSwitchEnv = trimmed.match(RE_SWITCH_TO_ENV);
+            if (mSwitchEnv) return L.switchToEnv(mSwitchEnv[1].trim());
+          }
+        }
+        return baseVal;
       }
       if (trimmed === 'Pin' && contextEl.closest('[data-testid="conversation-pin-menu-item"]')) {
         return L.pinVerb;
@@ -1531,8 +1683,58 @@
           return trimmed === 'in this project' ? L.ctxInProject : L.ctxInWorkspace;
         }
       }
-      if (trimmed === 'Manage' && contextEl.closest('[data-testid="composer-connectors-manage"]')) {
+      if (
+        trimmed === 'Manage' &&
+        (baseVal === undefined || baseVal === L.ctxManage) &&
+        (contextEl.closest(
+          '[data-testid="composer-connectors-manage"], [data-testid="computer-stop-all-notice-manage"], [data-testid="browser-site-data-manage-button"]'
+        ) ||
+          (contextEl.closest('button') &&
+            contextEl.closest('[role="dialog"]') &&
+            /Your plan|当前套餐|当前方案|目前方案/i.test(
+              (contextEl.closest('button').parentElement &&
+                contextEl.closest('button').parentElement.parentElement &&
+                contextEl.closest('button').parentElement.parentElement.textContent) ||
+                ''
+            )))
+      ) {
         return L.ctxManage;
+      }
+      if (trimmed === 'Yes' && baseVal === undefined && contextEl.closest('[data-testid="home-migrate-card-yes"]')) {
+        return L.ctxYes;
+      }
+      if (trimmed === 'Apps' && baseVal === undefined && contextEl.closest('[data-testid="settings-import-section"]')) {
+        return L.ctxApps;
+      }
+      if (trimmed === 'Table' && baseVal === undefined && contextEl.closest('[data-testid="markdown-table-modal"]')) {
+        return L.ctxTable;
+      }
+      if (trimmed === 'Reorder' && baseVal === undefined && contextEl.closest('[data-testid="queued-messages-list"]')) {
+        return L.ctxReorder;
+      }
+      if (
+        trimmed === 'Details' &&
+        baseVal === undefined &&
+        contextEl.closest('[data-testid="permission-mcp-server-header"], [data-testid="permission-tool-summary"], [data-testid="permission-details-toggle"]')
+      ) {
+        return L.ctxDetails;
+      }
+      if (
+        baseVal === undefined &&
+        contextEl.closest('[data-testid="automation-raw-args"], [data-testid="automation-raw-args-text"]')
+      ) {
+        if (trimmed === 'Arguments') return L.ctxArguments;
+        if (trimmed === 'Runs') return L.ctxRuns;
+      }
+      if (trimmed === 'Sources' && baseVal === undefined && contextEl.closest('[data-testid="thinking-collapsible-content"]')) {
+        return L.ctxSources;
+      }
+      if (
+        trimmed === 'Queued' &&
+        baseVal === undefined &&
+        contextEl.closest('[data-testid="session-delivery-chip"], [data-testid="sidebar-agent-thread-mention-badge"]')
+      ) {
+        return L.ctxQueued;
       }
       if ((trimmed === 'Agents' || trimmed === 'People') && contextEl.closest('[data-testid="chat-mention-section-header"]')) {
         return trimmed === 'Agents' ? L.ctxMentionAgents : L.ctxMentionPeople;
@@ -1670,14 +1872,19 @@
       }
 
       // 1. O(1) dictionary exact lookup + sentence-case fallback + contextual disambiguation
-      let replacement = resolveContextualDictTranslation(trimmed, contextEl, lookupRawDict(trimmed), false);
+      const rawHit = lookupRawDict(trimmed);
+      if (rawHit === undefined && !RE_HAS_ALPHA.test(trimmed)) return null;
+      let replacement = resolveContextualDictTranslation(trimmed, contextEl, rawHit, false);
       if (replacement === null) return null;
       if (typeof replacement !== 'string' && trimmed.endsWith('.')) {
         const stem = trimmed.slice(0, -1);
-        const withoutDot = resolveContextualDictTranslation(stem, contextEl, lookupRawDict(stem), false);
-        if (withoutDot === null) return null;
-        if (typeof withoutDot === 'string') {
-          replacement = withoutDot.endsWith('。') ? withoutDot : withoutDot + '。';
+        const stemHit = lookupRawDict(stem);
+        if (stemHit !== undefined || CONTEXTUAL_EXACT_KEYS.has(stem) || stem.endsWith(' is minimized')) {
+          const withoutDot = resolveContextualDictTranslation(stem, contextEl, stemHit, false);
+          if (withoutDot === null) return null;
+          if (typeof withoutDot === 'string') {
+            replacement = withoutDot.endsWith('。') ? withoutDot : withoutDot + '。';
+          }
         }
       }
       if (typeof replacement === 'string') {
@@ -1765,7 +1972,30 @@
         if (mWaitingYou) return replaceTrimmed(raw, trimmed, L.waitingOnYouCount(mWaitingYou[1]));
         const mModelsSelected = trimmed.match(RE_MODELS_SELECTED_COUNT);
         if (mModelsSelected) return replaceTrimmed(raw, trimmed, L.modelsSelectedCount(mModelsSelected[1]));
+        const mImpRules = trimmed.match(RE_IMPORT_RULES_COUNT);
+        if (mImpRules) return replaceTrimmed(raw, trimmed, L.importRulesCount(mImpRules[1]));
+        const mImpSkills = trimmed.match(RE_IMPORT_SKILLS_MCP_COUNT);
+        if (mImpSkills) return replaceTrimmed(raw, trimmed, L.importSkillsMcpCount(mImpSkills[1]));
+        const mImpSess = trimmed.match(RE_IMPORT_SESSIONS_COUNT);
+        if (mImpSess) return replaceTrimmed(raw, trimmed, L.importSessionsCount(mImpSess[1]));
+        const mItemsSel = trimmed.match(RE_ITEMS_SELECTED);
+        if (mItemsSel) return replaceTrimmed(raw, trimmed, L.itemsSelected(mItemsSel[1]));
+        const mChatsSkip = trimmed.match(RE_CHATS_ALREADY_IMPORTED);
+        if (mChatsSkip) return replaceTrimmed(raw, trimmed, L.chatsAlreadyImported(mChatsSkip[1]));
         return null;
+      }
+
+      if (trimmed.includes('ready to import')) {
+        const mReadyImp = trimmed.match(RE_ROOT_ITEMS_READY_IMPORT);
+        if (mReadyImp) {
+          return replaceTrimmed(raw, trimmed, L.rootItemsReadyImport(mReadyImp[1].trim(), mReadyImp[2]));
+        }
+      }
+      if (trimmed.includes('blocked by organization policy')) {
+        const mOrgBlock = trimmed.match(RE_BLOCKED_BY_ORG_POLICY);
+        if (mOrgBlock) {
+          return replaceTrimmed(raw, trimmed, L.blockedByOrgPolicy(mOrgBlock[1].trim()));
+        }
       }
 
       /* Antigravity 2.40.x 增量文案：权限弹窗动态文案、模式/思考力度、邀请、侧边栏与 Subagent 计数。 */
@@ -1894,6 +2124,15 @@
       if (firstUpper === 'S') {
         const mSignIn = trimmed.match(RE_SIGN_IN_SURFACE);
         if (mSignIn) return replaceTrimmed(raw, trimmed, L.signInSurface(mSignIn[1].trim(), mSignIn[2]));
+        const mSignInPanel = trimmed.match(RE_SIGN_IN_FROM_PANEL);
+        if (mSignInPanel) return replaceTrimmed(raw, trimmed, L.signInFromPanel(mSignInPanel[1].trim()));
+        const mSignInUse = trimmed.match(RE_SIGN_IN_TO_USE);
+        if (mSignInUse) return replaceTrimmed(raw, trimmed, L.signInToUse(mSignInUse[1].trim()));
+        const mSettingsBar = trimmed.match(RE_SETTINGS_TITLE_BAR);
+        if (mSettingsBar && contextEl && contextEl.closest && contextEl.closest('[data-testid="settings-title-bar-text"]')) {
+          const secRaw = mSettingsBar[1].trim();
+          return replaceTrimmed(raw, trimmed, L.settingsTitleBar(lookupRawDict(secRaw) || secRaw));
+        }
         if (RE_SEE_ALL.test(trimmed)) return raw.replace(RE_SEE_ALL, L.seeAll + ' ($1)');
         const mSeeMoreSkills = trimmed.match(RE_SEE_N_MORE_SKILLS);
         if (mSeeMoreSkills) return raw.replace(trimmed, () => L.dynSeeNMoreSkills(mSeeMoreSkills[1]));
@@ -1921,6 +2160,12 @@
           }
         }
       } else if (firstUpper === 'P') {
+        const mPluginsEnv = trimmed.match(RE_PLUGINS_ENV);
+        if (mPluginsEnv) {
+          const envRaw = mPluginsEnv[1].trim();
+          const envZh = lookupRawDict(envRaw) || envRaw;
+          return replaceTrimmed(raw, trimmed, L.pluginsEnv(envZh, Boolean(mPluginsEnv[2])));
+        }
         const mDel = trimmed.match(RE_PERM_DELETE);
         if (mDel) return raw.replace(trimmed, () => L.permDelete(mDel[1], mDel[2]));
         const mPlugIn = trimmed.match(RE_PLUGINS_IN_X);
@@ -1928,6 +2173,12 @@
       } else if (firstUpper === 'C') {
         const mCloudProject = trimmed.match(RE_SURFACE_PROJECT_BRANCH);
         if (mCloudProject) return replaceTrimmed(raw, trimmed, L.surfaceProject(mCloudProject[1], mCloudProject[2].trim()));
+        const mCombExceed = trimmed.match(RE_COMBINED_EXCEEDS);
+        if (mCombExceed) return replaceTrimmed(raw, trimmed, L.combinedExceedsUpload(mCombExceed[1].trim()));
+        const mPermCmd = trimmed.match(RE_PERM_COMMAND);
+        if (mPermCmd && contextEl && contextEl.closest && contextEl.closest('[data-testid="permission-details-toggle"]')) {
+          return replaceTrimmed(raw, trimmed, L.permCommand(mPermCmd[1].trim()));
+        }
         const mContext = trimmed.match(RE_ARIA_CONTEXT_WINDOW);
         if (mContext) {
           const label = mContext[1] || mContext[3] ? L.ariaContextWindowCompacted : L.ariaContextWindowFull;
@@ -1938,11 +2189,15 @@
         const mDeleteFailed = trimmed.match(RE_COULDNT_DELETE_COOKIES_FOR);
         if (mDeleteFailed) return replaceTrimmed(raw, trimmed, L.couldntDeleteCookiesFor(mDeleteFailed[1]));
       } else if (firstUpper === 'I') {
+        const mImpDone = trimmed.match(RE_IMPORTED_N_ITEMS);
+        if (mImpDone) return replaceTrimmed(raw, trimmed, L.importedNItems(mImpDone[1]));
         const mImport = trimmed.match(RE_IMPORT_CHROME_COOKIES);
         if (mImport) return replaceTrimmed(raw, trimmed, L.importChromeCookies(mImport[1]));
         const mInst = trimmed.match(RE_INSTALL_X);
         if (mInst) return raw.replace(trimmed, () => L.dynInstall(mInst[1].trim()));
       } else if (firstUpper === 'F') {
+        const mFoundComp = trimmed.match(RE_FOUND_ON_COMPUTER);
+        if (mFoundComp) return replaceTrimmed(raw, trimmed, L.foundOnComputer(mFoundComp[1].trim()));
         const mFix = trimmed.match(RE_FIX_WITH_AGENT_X);
         if (mFix) return raw.replace(trimmed, () => L.dynFixWithAgent(mFix[1].trim()));
         const mFilt = trimmed.match(RE_FILTER_SKILLS_X);
@@ -1957,6 +2212,10 @@
         const mNoConnectors = trimmed.match(RE_NO_CONNECTORS_MATCH);
         if (mNoConnectors) return replaceTrimmed(raw, trimmed, L.noConnectorsMatch(mNoConnectors[1]));
       } else if (firstUpper === 'O') {
+        const mOpenPanel = trimmed.match(RE_OPEN_NAMED_PANEL);
+        if (mOpenPanel && contextEl && contextEl.closest && contextEl.closest('button')) {
+          return replaceTrimmed(raw, trimmed, L.openNamedPanel(mOpenPanel[1].trim()));
+        }
         const mOpenHandle = trimmed.match(RE_SWARM_OPEN_HANDLE);
         if (mOpenHandle) return replaceTrimmed(raw, trimmed, L.swarmOpenHandle(mOpenHandle[1]));
       } else if (firstUpper === 'G') {
@@ -1987,6 +2246,25 @@
           if (mWork) return raw.replace(trimmed, () => L.workedFor(mWork[1]));
         }
       } else if (firstUpper === 'T') {
+        const mTakeCtrl = trimmed.match(RE_TAKE_CONTROL_OF);
+        if (mTakeCtrl) return replaceTrimmed(raw, trimmed, L.takeControlOf(mTakeCtrl[1].trim()));
+        const mFileExceed = trimmed.match(RE_FILE_EXCEEDS_UPLOAD);
+        if (mFileExceed) return replaceTrimmed(raw, trimmed, L.fileExceedsUpload(mFileExceed[1].trim()));
+        const mFolderFiles = trimmed.match(RE_FOLDER_EXCEEDS_FILES);
+        if (mFolderFiles) return replaceTrimmed(raw, trimmed, L.folderExceedsFiles(mFolderFiles[1], mFolderFiles[2]));
+        const mFolderSize = trimmed.match(RE_FOLDER_EXCEEDS_SIZE);
+        if (mFolderSize) return replaceTrimmed(raw, trimmed, L.folderExceedsSize(mFolderSize[1], mFolderSize[2].trim()));
+        const mFolderDepth = trimmed.match(RE_FOLDER_NESTED_DEEPER);
+        if (mFolderDepth) return replaceTrimmed(raw, trimmed, L.folderNestedDeeper(mFolderDepth[1], mFolderDepth[2]));
+        const mHookTools = trimmed.match(RE_HOOK_TOOLS_LIST);
+        if (
+          mHookTools &&
+          contextEl &&
+          contextEl.closest &&
+          contextEl.closest('[data-testid="customization-hooks-badge"], [data-testid="plugin-hooks-caution-list"]')
+        ) {
+          return replaceTrimmed(raw, trimmed, L.hookToolsList(mHookTools[1].trim()));
+        }
         const mThought = trimmed.match(RE_THOUGHT_FOR);
         if (mThought) return raw.replace(trimmed, () => L.thoughtFor(mThought[1]));
         const mThinking = trimmed.match(RE_THINKING_FOR);
@@ -2009,6 +2287,8 @@
           if (mLoadEarlier) return replaceTrimmed(raw, trimmed, L.swarmLoadingEarlier(mLoadEarlier[1]));
         }
         if (firstUpper === 'R') {
+          const mReorderMsg = trimmed.match(RE_REORDER_MSG);
+          if (mReorderMsg) return replaceTrimmed(raw, trimmed, L.reorderMsg(mReorderMsg[1].trim()));
           const mRemoteProject = trimmed.match(RE_SURFACE_PROJECT_BRANCH);
           if (mRemoteProject) return replaceTrimmed(raw, trimmed, L.surfaceProject(mRemoteProject[1], mRemoteProject[2].trim()));
           const mRenderFile = trimmed.match(RE_SWARM_RENDERING_FILE);
@@ -2040,6 +2320,14 @@
           }
         }
       } else if (firstUpper === 'D') {
+        const mDirectLimits = trimmed.match(RE_DIRECT_UPLOAD_LIMITS);
+        if (mDirectLimits) {
+          return replaceTrimmed(
+            raw,
+            trimmed,
+            L.directUploadLimits(mDirectLimits[1], mDirectLimits[2].trim(), mDirectLimits[3])
+          );
+        }
         const mDet = trimmed.match(RE_DETAILS_FOR_X);
         if (mDet) return raw.replace(trimmed, () => L.dynDetailsFor(mDet[1].trim()));
         const mDelEnt = trimmed.match(RE_DELETE_ENTITY);
@@ -2070,6 +2358,8 @@
         const mZip = trimmed.match(RE_ZIPPING_FOLDER);
         if (mZip) return raw.replace(trimmed, () => L.zipping(mZip[1]));
       } else if (firstUpper === 'Y') {
+        const mAttachUpTo = trimmed.match(RE_ATTACH_UP_TO_FILES);
+        if (mAttachUpTo) return replaceTrimmed(raw, trimmed, L.attachUpToFiles(mAttachUpTo[1]));
         const mPlan = trimmed.match(RE_YOUR_PLAN);
         if (mPlan) return raw.replace(trimmed, () => L.yourPlan + mPlan[1].trim());
         const mUsed = trimmed.match(RE_USED_LIMIT);
@@ -2263,19 +2553,34 @@
       }
     }
 
+    const I18N_ATTR_MISS_SEQ = (window.__ag_i18n_boot_seq = (window.__ag_i18n_boot_seq || 0) + 1);
+    const ATTR_ORIG_MAP = {
+      title: 'data-ag-orig-title',
+      placeholder: 'data-ag-orig-placeholder',
+      'aria-label': 'data-ag-orig-aria-label',
+      'data-tooltip-content': 'data-ag-orig-tooltip'
+    };
+
     function translateSingleAttr(el, attrName, origDataAttr, customResolver) {
       const verProp = '__ag_attr_ver_' + attrName;
+      const missValProp = '__ag_attr_miss_val_' + attrName;
+      const missSeqProp = '__ag_attr_miss_seq_' + attrName;
       const lastDataAttr = origDataAttr + '-last';
       const cur = el.getAttribute(attrName);
       if (!cur) {
         if (el.hasAttribute(origDataAttr)) el.removeAttribute(origDataAttr);
         if (el.hasAttribute(lastDataAttr)) el.removeAttribute(lastDataAttr);
         delete el[verProp];
+        delete el[missValProp];
+        delete el[missSeqProp];
         return;
       }
       const savedOrig = el.getAttribute(origDataAttr);
       const savedLast = el.getAttribute(lastDataAttr);
       if (savedOrig !== null && savedLast === cur && el[verProp] === PATCH_VERSION) {
+        return;
+      }
+      if (savedOrig === null && el[missSeqProp] === I18N_ATTR_MISS_SEQ && el[missValProp] === cur) {
         return;
       }
       const origVal = savedOrig !== null && savedLast === cur ? savedOrig : cur;
@@ -2292,6 +2597,8 @@
         if (savedOrig !== origVal) el.setAttribute(origDataAttr, origVal);
         if (savedLast !== nextVal) el.setAttribute(lastDataAttr, nextVal);
         el[verProp] = PATCH_VERSION;
+        delete el[missValProp];
+        delete el[missSeqProp];
         if (cur !== nextVal) {
           el.setAttribute(attrName, nextVal);
         }
@@ -2302,6 +2609,8 @@
         if (savedOrig !== null) el.removeAttribute(origDataAttr);
         if (savedLast !== null) el.removeAttribute(lastDataAttr);
         el[verProp] = PATCH_VERSION;
+        el[missValProp] = origVal;
+        el[missSeqProp] = I18N_ATTR_MISS_SEQ;
       }
     }
 
@@ -2558,14 +2867,35 @@
         const m = mutations[i];
         if (m.type === 'characterData') {
           const t = m.target;
-          if (t && t.parentElement && !isExcludedElement(t.parentElement, batchSafeSet)) {
+          if (!t) continue;
+          const rec = origTextMap.get(t);
+          if (rec && rec.lastVal === t.nodeValue && rec.ver === PATCH_VERSION) continue;
+          if (t.parentElement && !isExcludedElement(t.parentElement, batchSafeSet)) {
             dirtyRoots.add(t);
           }
         } else if (m.type === 'attributes') {
           const el = m.target;
-          if (el && el.nodeType === 1 && canTranslateElementAttrs(el, batchSafeSet)) {
+          if (!el || el.nodeType !== 1) continue;
+          const attrName = m.attributeName;
+          const origAttr = attrName ? ATTR_ORIG_MAP[attrName] : null;
+          if (origAttr) {
+            const curVal = el.getAttribute(attrName);
+            if (
+              curVal &&
+              el['__ag_attr_ver_' + attrName] === PATCH_VERSION &&
+              el.getAttribute(origAttr) !== null &&
+              el.getAttribute(origAttr + '-last') === curVal
+            ) {
+              continue;
+            }
+          }
+          if (canTranslateElementAttrs(el, batchSafeSet)) {
             try {
-              translateElementAttrs(el);
+              if (origAttr) {
+                translateSingleAttr(el, attrName, origAttr, resolveAttrTranslation);
+              } else {
+                translateElementAttrs(el);
+              }
             } catch (e) {}
           }
         } else if (m.type === 'childList' && m.addedNodes.length > 0) {

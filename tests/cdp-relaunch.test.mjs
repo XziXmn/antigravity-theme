@@ -11,7 +11,7 @@ import {
   parsePosixEtimeSeconds,
   stripUtf8Bom
 } from '../core/shared.mjs';
-import { evaluateColdStartDecision, isActiveWalForProcess } from '../core/daemon/cdp-relaunch.mjs';
+import { createCdpRelaunchController, evaluateColdStartDecision, isActiveWalForProcess } from '../core/daemon/cdp-relaunch.mjs';
 import { resolveCdpStatus } from '../core/installer/env.mjs';
 import { buildCleanLaunchEnv, cleanupStaleHubFiles, isRunInBackgroundEnabled, runRelaunchWorkerCli } from '../core/installer/relaunch-worker.mjs';
 
@@ -319,5 +319,48 @@ test('isRunInBackgroundEnabled parses boolean and string values from app_storage
     assert.equal(isRunInBackgroundEnabled(p), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createCdpRelaunchController deduplicates in-flight probes and throttles idle cold-start scans', async () => {
+  let nowMs = 100_000;
+  let psCalls = 0;
+  const tmpGuard = path.join(os.tmpdir(), `ag-cdp-relaunch-guard-${Date.now()}.json`);
+  try {
+    const ctrl = createCdpRelaunchController({
+      platform: 'darwin',
+      nowMsImpl: () => nowMs,
+      idleProbeIntervalMs: 5000,
+      guardFile: tmpGuard,
+      readPortFromFileImpl: () => 0,
+      execFileAsyncImpl: async () => {
+        psCalls += 1;
+        await new Promise((r) => setTimeout(r, 25));
+        return { status: 0, stdout: '' };
+      }
+    });
+    const activeConfig = {
+      enabled: true,
+      channel: 'stable',
+      endpoints: [{ channel: 'stable', channelInstalled: true, portFile: 'missing' }]
+    };
+
+    // Concurrent calls share the single in-flight probe
+    await Promise.all([
+      ctrl.maybeAutoRelaunchColdStartWithoutCdp({ activeConfig, forceProbe: true }),
+      ctrl.maybeAutoRelaunchColdStartWithoutCdp({ activeConfig, forceProbe: true })
+    ]);
+    assert.equal(psCalls, 1);
+
+    // Non-forced call with idleWatchersActive within idleProbeIntervalMs is throttled
+    await ctrl.maybeAutoRelaunchColdStartWithoutCdp({ activeConfig, idleWatchersActive: true, forceProbe: false });
+    assert.equal(psCalls, 1);
+
+    // Advancing past idleProbeIntervalMs triggers next probe
+    nowMs += 6000;
+    await ctrl.maybeAutoRelaunchColdStartWithoutCdp({ activeConfig, idleWatchersActive: true, forceProbe: false });
+    assert.equal(psCalls, 2);
+  } finally {
+    fs.rmSync(tmpGuard, { force: true });
   }
 });

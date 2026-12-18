@@ -25,11 +25,23 @@ const HOOK_PROMPT_STATE_PATH = path.join(ROOT_DIR, 'user', '.hook-prompt-state.j
 const HOOK_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 let resolveModeAutoPresets = () => ({ presetIds: [], text: '' });
+let getBuiltinDefaultPersona = (lang = 'zh-CN') => ({
+  id: '__builtin__',
+  name: '夜枭 (Nyx)',
+  note: '',
+  content: '',
+  head: '',
+  charCount: 0,
+  lang
+});
 if (fs.existsSync(path.join(__dirname, '..', 'flow', 'presets-loader.mjs'))) {
   try {
     const plMod = await import('../flow/presets-loader.mjs');
     if (typeof plMod.resolveModeAutoPresets === 'function') {
       resolveModeAutoPresets = plMod.resolveModeAutoPresets;
+    }
+    if (typeof plMod.getBuiltinDefaultPersona === 'function') {
+      getBuiltinDefaultPersona = plMod.getBuiltinDefaultPersona;
     }
   } catch {}
 }
@@ -50,6 +62,19 @@ if (fs.existsSync(path.join(__dirname, '..', 'flow', 'subagent-routing.mjs'))) {
     const srMod = await import('../flow/subagent-routing.mjs');
     if (typeof srMod.buildSubagentRoutingPrompt === 'function') {
       buildSubagentRoutingPrompt = srMod.buildSubagentRoutingPrompt;
+    }
+  } catch {}
+}
+
+let sanitizeBuiltinPromptText = (text) => String(text || '');
+if (fs.existsSync(path.join(__dirname, '..', 'flow', 'purify.mjs'))) {
+  try {
+    const pfMod = await import('../flow/purify.mjs');
+    if (typeof pfMod.sanitizeBuiltinPromptText === 'function') {
+      sanitizeBuiltinPromptText = (text) => {
+        const res = pfMod.sanitizeBuiltinPromptText(text);
+        return res && typeof res.text === 'string' ? res.text : String(text || '');
+      };
     }
   } catch {}
 }
@@ -131,12 +156,19 @@ function extractHookConversationMeta(payload = {}) {
   return { cid, parentId, isSubagent };
 }
 
-function getFlowModePromptText(mode, flowCfg) {
+function getFlowModePromptText(mode, flowCfg, opts = {}) {
   if (!flowCfg || typeof flowCfg !== 'object') return '';
   const core = String(flowCfg.coreSeat || '').trim();
-  const persona = String(flowCfg.personaFull || flowCfg.writingSeat || '').trim();
+  const rawPersona = String(flowCfg.personaFull || flowCfg.writingSeat || '').trim();
   const eng = String(flowCfg.engineeringSeat || '').trim();
   const redteam = String(flowCfg.redteamSeat || '').trim();
+  const personaScope = flowCfg.personaScope || 'writing-only';
+  const personaOff = personaScope === 'off';
+  const persona = personaOff ? '' : rawPersona;
+  const builtinPersona =
+    !persona && !personaOff && !opts.isSubagent && flowCfg.defaultPersonaEnabled !== false
+      ? getBuiltinDefaultPersona('zh-CN')
+      : null;
   const joinUnique = (...items) => {
     const list = [];
     for (const item of items) {
@@ -145,25 +177,51 @@ function getFlowModePromptText(mode, flowCfg) {
     }
     return list.join('\n\n');
   };
+  const modeDefaults = flowCfg.modeDefaultPresets || null;
+  const sanitizeOn = flowCfg.sanitizeBuiltinPrompts !== false;
+  const autoPresetText = (modeKey) => {
+    const txt = resolveModeAutoPresets({ mode: modeKey, modelFamily: 'generic', modeDefaultPresets: modeDefaults }).text;
+    return sanitizeOn && txt ? sanitizeBuiltinPromptText(txt) : txt;
+  };
   if (mode === 'writing') {
-    const explicit = joinUnique(core, persona);
-    return explicit || resolveModeAutoPresets({ mode: 'writing', modelFamily: 'generic' }).text;
+    if (persona) return joinUnique(core, persona);
+    if (builtinPersona) return joinUnique(core, builtinPersona.content, autoPresetText('writing'));
+    const explicit = joinUnique(core);
+    return explicit || autoPresetText('writing');
   }
   if (mode === 'engineering') {
     const explicit = joinUnique(core, eng);
-    return explicit || resolveModeAutoPresets({ mode: 'engineering', modelFamily: 'generic' }).text;
+    if (persona) return joinUnique(explicit, persona);
+    if (builtinPersona) {
+      const pText = personaScope === 'always' ? builtinPersona.content : builtinPersona.head || builtinPersona.content;
+      return joinUnique(explicit, pText, explicit ? '' : autoPresetText('engineering'));
+    }
+    return explicit || autoPresetText('engineering');
   }
   if (mode === 'redteam') {
     const dir = buildRedteamRoutingDirectory();
+    if (persona) {
+      const base = redteam ? joinUnique(core, redteam) : joinUnique(core, autoPresetText('redteam') || flowCfg.defaultSeat);
+      return joinUnique(base, persona, dir);
+    }
+    if (builtinPersona) {
+      const pText = personaScope === 'always' ? builtinPersona.content : builtinPersona.head || builtinPersona.content;
+      const base = redteam ? joinUnique(core, redteam) : joinUnique(core, autoPresetText('redteam') || flowCfg.defaultSeat);
+      return joinUnique(base, pText, dir);
+    }
     if (redteam) return joinUnique(core, redteam, dir);
-    const autoRt = resolveModeAutoPresets({ mode: 'redteam', modelFamily: 'generic' }).text;
+    const autoRt = autoPresetText('redteam');
     return joinUnique(core, autoRt || flowCfg.defaultSeat, dir);
   }
   if (mode === 'full') {
     const explicitFull = String(flowCfg.fullSeat || '').trim();
     if (explicitFull) return joinUnique(core, explicitFull);
-    const explicit = joinUnique(core, persona, eng);
-    return explicit || resolveModeAutoPresets({ mode: 'full', modelFamily: 'generic' }).text;
+    if (persona) return joinUnique(core, persona, eng);
+    if (builtinPersona) {
+      return joinUnique(core, builtinPersona.content, eng, !core && !eng ? autoPresetText('full') : '');
+    }
+    const explicit = joinUnique(core, eng);
+    return explicit || autoPresetText('full');
   }
   return String(flowCfg.defaultSeat || '').trim();
 }
@@ -216,7 +274,7 @@ export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSession
   }
 
   const parts = [];
-  const modeText = spActive && flowEnabled ? getFlowModePromptText(activeFlowMode, flowCfg) : '';
+  const modeText = spActive && flowEnabled ? getFlowModePromptText(activeFlowMode, flowCfg, { isSubagent }) : '';
   const sessionNote =
     spActive && flowEnabled && activeSessionRec?.seatOverride ? String(activeSessionRec.seatOverride).trim() : '';
   const subRoutingPrompt = !isSubagent && subHookActive ? buildSubagentRoutingPrompt(subRoutingCfg, { mode: activeFlowMode }) : '';

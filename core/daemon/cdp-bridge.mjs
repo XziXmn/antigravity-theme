@@ -463,9 +463,11 @@ export function trimLogFileIfOversized(filePath, maxBytes = 256 * 1024, keepByte
     let tail;
     try {
       const buf = Buffer.allocUnsafe(readLen);
-      fs.readSync(fd, buf, 0, readLen, st.size - readLen);
-      const nlIdx = buf.indexOf(0x0a);
-      tail = nlIdx !== -1 && nlIdx + 1 < buf.length ? buf.subarray(nlIdx + 1) : buf;
+      const bytesRead = fs.readSync(fd, buf, 0, readLen, st.size - readLen);
+      if (bytesRead <= 0) return false;
+      const slice = buf.subarray(0, bytesRead);
+      const nlIdx = slice.indexOf(0x0a);
+      tail = nlIdx !== -1 && nlIdx + 1 < slice.length ? slice.subarray(nlIdx + 1) : slice;
     } finally {
       fs.closeSync(fd);
     }
@@ -504,11 +506,14 @@ export function createCdpManager({
   taskWatchdogCtrl = null,
   onContextLimitAction = null,
   getSessionContextLimit = null,
-  getMagpieCatalogSig = null
+  getMagpieCatalogSig = null,
+  attachTimeoutMs = 6000
 }) {
   const attachedTargets = new Map();
   const targetCascadeIds = new Map();
   const fallbackBackoffUntil = new Map();
+  const endpointConsecutiveEmpty = new Map();
+  const ATTACH_TIMEOUT_MS = Number.isFinite(attachTimeoutMs) && attachTimeoutMs >= 10 ? attachTimeoutMs : 6000;
   let lastFocusedCascadeId = '';
 
   function syncFlowActiveMainSessions() {
@@ -538,6 +543,25 @@ export function createCdpManager({
       try {
         await entry.send('Runtime.evaluate', {
           expression: `if (typeof window.__ag_on_flow_event === 'function') { window.__ag_on_flow_event(${payloadJson}); }`,
+          returnByValue: false
+        });
+      } catch {}
+    }
+  }
+
+  async function broadcastModelBudgets(budgets) {
+    if (!budgets || typeof budgets !== 'object') return;
+    let payloadJson = '{}';
+    try {
+      payloadJson = JSON.stringify(budgets)
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+    } catch {}
+    for (const entry of attachedTargets.values()) {
+      if (!entry.hostConfirmed || entry.isSwarmIframe || entry.ws?.readyState !== WebSocket.OPEN) continue;
+      try {
+        await entry.send('Runtime.evaluate', {
+          expression: `if (window.__ag_ctx_limit && typeof window.__ag_ctx_limit.setModelBudgets === 'function') { window.__ag_ctx_limit.setModelBudgets(${payloadJson}); }`,
           returnByValue: false
         });
       } catch {}
@@ -666,13 +690,17 @@ export function createCdpManager({
 
     return new Promise((resolveAttach) => {
       let settled = false;
+      let attachTimeout = null;
       const finishAttach = (ok) => {
         if (!settled) {
           settled = true;
+          if (attachTimeout) {
+            clearTimeout(attachTimeout);
+            attachTimeout = null;
+          }
           resolveAttach(ok);
         }
       };
-      const attachTimeout = setTimeout(() => finishAttach(false), 3000);
 
       try {
         const ws = new WebSocket(wsUrl);
@@ -680,11 +708,33 @@ export function createCdpManager({
         let activeCascadeIds = [];
         const pushedSessions = new Map();
         let evalScriptId = null;
-        let hostConfirmed = isSwarmIframe;
+        let hostConfirmed = false;
         let currentTargetUrl = target.url || '';
         const pendingCallbacks = new Map();
         // Recent dashboard digests (bounded LRU) powering the "unchanged" fast path.
         const analyticsDataVersions = new Map();
+
+        const cleanupUnconfirmedSocket = () => {
+          if (hostConfirmed) return;
+          if (attachedTargets.get(target.id)?.ws === ws) {
+            attachedTargets.delete(target.id);
+            targetCascadeIds.delete(target.id);
+            targetThemeModes.delete(target.id);
+          }
+          for (const [, cb] of pendingCallbacks) cb(null);
+          pendingCallbacks.clear();
+          try {
+            ws.close();
+          } catch {}
+        };
+
+        attachTimeout = setTimeout(() => {
+          attachTimeout = null;
+          if (settled) return;
+          cleanupUnconfirmedSocket();
+          finishAttach(false);
+        }, ATTACH_TIMEOUT_MS);
+        attachTimeout.unref?.();
 
         const parseCascadeIdList = (raw) => {
           const out = [];
@@ -719,11 +769,18 @@ export function createCdpManager({
               pendingCallbacks.delete(id);
               resolve(null);
             }, 2500);
+            timer.unref?.();
             pendingCallbacks.set(id, (msg) => {
               clearTimeout(timer);
               resolve(msg);
             });
-            ws.send(JSON.stringify({ id, method, params }));
+            try {
+              ws.send(JSON.stringify({ id, method, params }));
+            } catch {
+              clearTimeout(timer);
+              pendingCallbacks.delete(id);
+              resolve(null);
+            }
           });
 
         const buildEffectiveScript = () => {
@@ -757,19 +814,46 @@ export function createCdpManager({
           return { isHost: probe?.result?.result?.value === true, timedOut: false };
         };
 
-        const updateNewDocScript = async () => {
-          if (!hostConfirmed) return;
+        let newDocUpdateInFlight = null;
+        let newDocUpdatePending = false;
+        const runSingleNewDocUpdate = async () => {
+          if (!hostConfirmed || ws.readyState !== WebSocket.OPEN) return;
           const { activeConfig } = bundleCtrl.getState();
           if (evalScriptId) {
-            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: evalScriptId });
+            const oldId = evalScriptId;
             evalScriptId = null;
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: oldId });
           }
-          if (activeConfig.enabled) {
+          if (activeConfig.enabled && ws.readyState === WebSocket.OPEN) {
             const addRes = await send('Page.addScriptToEvaluateOnNewDocument', { source: buildEffectiveScript() });
             if (addRes?.result?.identifier) {
-              evalScriptId = addRes.result.identifier;
+              if (ws.readyState === WebSocket.OPEN && bundleCtrl.getState().activeConfig.enabled) {
+                evalScriptId = addRes.result.identifier;
+              } else {
+                await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: addRes.result.identifier });
+              }
             }
           }
+        };
+
+        const updateNewDocScript = async () => {
+          if (!hostConfirmed) return;
+          if (newDocUpdateInFlight) {
+            newDocUpdatePending = true;
+            await newDocUpdateInFlight;
+            return;
+          }
+          newDocUpdateInFlight = (async () => {
+            try {
+              do {
+                newDocUpdatePending = false;
+                await runSingleNewDocUpdate();
+              } while (newDocUpdatePending && hostConfirmed && ws.readyState === WebSocket.OPEN);
+            } finally {
+              newDocUpdateInFlight = null;
+            }
+          })();
+          await newDocUpdateInFlight;
         };
 
         const inject = async () => {
@@ -796,7 +880,7 @@ export function createCdpManager({
           return true;
         };
 
-        const syncMetricsForSession = async (force = false) => {
+        const syncMetricsForSessionInner = async (force = false) => {
           if (isSwarmIframe || !hostConfirmed) return;
           const { activeConfig } = bundleCtrl.getState();
           if (!hasSqlite() || !activeConfig.modules.metrics || !activeConfig.enabled) return;
@@ -933,6 +1017,7 @@ export function createCdpManager({
             }
           }
         };
+        const syncMetricsForSession = (force = false) => syncMetricsForSessionInner(force).catch(() => {});
 
         const syncPatchVersion = async (nextVersion) => {
           if (!hostConfirmed || !checkLockOwnership() || !nextVersion) return false;
@@ -951,7 +1036,7 @@ export function createCdpManager({
         };
 
         const checkAndInject = async () => {
-          if (!hostConfirmed || !checkLockOwnership()) return;
+          if (!hostConfirmed || !checkLockOwnership()) return false;
           try {
             const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
             const checkRes = await send('Runtime.evaluate', {
@@ -964,23 +1049,36 @@ export function createCdpManager({
               returnByValue: true
             });
             if (!checkRes || !checkRes.result || !checkRes.result.result) {
-              return;
+              return false;
             }
             if (checkRes.result.result.value !== true) {
               await inject();
               await syncMetricsForSession(true);
+              return true;
             }
-          } catch {}
+            return false;
+          } catch {
+            return false;
+          }
         };
 
         let initialAttachDone = false;
         let navDebounceTimer = null;
 
-        ws.addEventListener('open', async () => {
-          await send('Page.enable');
-          await send('Runtime.enable');
+        const handleWsOpen = async () => {
+          await Promise.all([send('Page.enable'), send('Runtime.enable')]);
+          if (settled || closed || ws.readyState !== WebSocket.OPEN) {
+            cleanupUnconfirmedSocket();
+            finishAttach(false);
+            return;
+          }
 
           const { isHost, timedOut } = await verifyHostTarget();
+          if (settled || closed || ws.readyState !== WebSocket.OPEN) {
+            cleanupUnconfirmedSocket();
+            finishAttach(false);
+            return;
+          }
           if (!isHost) {
             const origin = getTargetOriginKey(currentTargetUrl);
             skippedNonHostTargets.set(
@@ -991,17 +1089,14 @@ export function createCdpManager({
                 timedOut
               })
             );
-            try {
-              ws.close();
-            } catch {}
-            clearTimeout(attachTimeout);
+            cleanupUnconfirmedSocket();
             finishAttach(false);
             return;
           }
           skippedNonHostTargets.delete(target.id);
           hostConfirmed = true;
           const entryRef = attachedTargets.get(target.id);
-          if (entryRef) entryRef.hostConfirmed = true;
+          if (entryRef && entryRef.ws === ws) entryRef.hostConfirmed = true;
           hadAttachedTarget = true;
           fastWatchUntilMs = 0;
           if (!isSwarmIframe && typeof cdpRelaunchCtrl.markCdpAttached === 'function') {
@@ -1012,31 +1107,34 @@ export function createCdpManager({
             `[Daemon] Attached ${isSwarmIframe ? 'swarm iframe' : 'target'}: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`
           );
           if (!isSwarmIframe) {
-            await send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
-            await send('Runtime.addBinding', { name: '__agRequestMetrics' });
-            await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
-            await send('Runtime.addBinding', { name: '__agRequestPromptSuggestion' });
-            await send('Runtime.addBinding', { name: '__agGetSettingsState' });
-            await send('Runtime.addBinding', { name: '__agUpdateSettings' });
-            await send('Runtime.addBinding', { name: '__agOpenExternalUrl' });
-            await send('Runtime.addBinding', { name: '__agCheckPluginUpdate' });
-            await send('Runtime.addBinding', { name: '__agApplyPluginUpdate' });
-            await send('Runtime.addBinding', { name: '__agFlowGetState' });
-            await send('Runtime.addBinding', { name: '__agFlowSetSessionMode' });
-            await send('Runtime.addBinding', { name: '__agFlowAsarAction' });
-            await send('Runtime.addBinding', { name: '__agFlowScanHotWords' });
-            await send('Runtime.addBinding', { name: '__agFlowListPresets' });
-            await send('Runtime.addBinding', { name: '__agFlowReadPreset' });
-            await send('Runtime.addBinding', { name: '__agFlowPersonaAction' });
-            await send('Runtime.addBinding', { name: '__agFlowDoctor' });
-            await send('Runtime.addBinding', { name: '__agGetQuotaStatus' });
-            await send('Runtime.addBinding', { name: '__agRefreshConversationTitle' });
-            await send('Runtime.addBinding', { name: '__agAccountsAction' });
-            await send('Runtime.addBinding', { name: '__agUsageAnalytics' });
-            await send('Runtime.addBinding', { name: '__agMagpieAction' });
-            await send('Runtime.addBinding', { name: '__agQuotaResumeAction' });
-            await send('Runtime.addBinding', { name: '__agTaskWatchdogAction' });
-            await send('Runtime.addBinding', { name: '__agContextLimitAction' });
+            await Promise.all([
+              send('Target.setDiscoverTargets', { discover: true }).catch(() => {}),
+              send('Runtime.addBinding', { name: '__agRequestMetrics' }),
+              send('Runtime.addBinding', { name: '__agSyncHostThemeMode' }),
+              send('Runtime.addBinding', { name: '__agRequestPromptSuggestion' }),
+              send('Runtime.addBinding', { name: '__agGetSettingsState' }),
+              send('Runtime.addBinding', { name: '__agUpdateSettings' }),
+              send('Runtime.addBinding', { name: '__agOpenExternalUrl' }),
+              send('Runtime.addBinding', { name: '__agCheckPluginUpdate' }),
+              send('Runtime.addBinding', { name: '__agApplyPluginUpdate' }),
+              send('Runtime.addBinding', { name: '__agFlowGetState' }),
+              send('Runtime.addBinding', { name: '__agFlowSetSessionMode' }),
+              send('Runtime.addBinding', { name: '__agFlowAsarAction' }),
+              send('Runtime.addBinding', { name: '__agFlowScanHotWords' }),
+              send('Runtime.addBinding', { name: '__agFlowListPresets' }),
+              send('Runtime.addBinding', { name: '__agFlowReadPreset' }),
+              send('Runtime.addBinding', { name: '__agFlowPersonaAction' }),
+              send('Runtime.addBinding', { name: '__agFlowDoctor' }),
+              send('Runtime.addBinding', { name: '__agFlowSetModeDefaultPreset' }),
+              send('Runtime.addBinding', { name: '__agGetQuotaStatus' }),
+              send('Runtime.addBinding', { name: '__agRefreshConversationTitle' }),
+              send('Runtime.addBinding', { name: '__agAccountsAction' }),
+              send('Runtime.addBinding', { name: '__agUsageAnalytics' }),
+              send('Runtime.addBinding', { name: '__agMagpieAction' }),
+              send('Runtime.addBinding', { name: '__agQuotaResumeAction' }),
+              send('Runtime.addBinding', { name: '__agTaskWatchdogAction' }),
+              send('Runtime.addBinding', { name: '__agContextLimitAction' })
+            ]);
           }
           await updateNewDocScript();
           const ok = await inject();
@@ -1065,8 +1163,14 @@ export function createCdpManager({
               .catch(() => {});
           }
           initialAttachDone = true;
-          clearTimeout(attachTimeout);
           finishAttach(ok);
+        };
+
+        ws.addEventListener('open', () => {
+          void handleWsOpen().catch(() => {
+            cleanupUnconfirmedSocket();
+            finishAttach(false);
+          });
         });
 
         ws.addEventListener('message', (event) => {
@@ -1491,6 +1595,33 @@ export function createCdpManager({
                   : { ok: false, error: 'flow module unavailable' };
               } catch (err) {
                 out = { ok: false, error: err?.message || String(err || 'doctor failed') };
+              }
+              if (ws.readyState === WebSocket.OPEN) {
+                const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                void send('Runtime.evaluate', {
+                  expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                  returnByValue: false
+                }).catch(() => {});
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowSetModeDefaultPreset') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              let out;
+              try {
+                out = flowController && typeof flowController.setModeDefaultPreset === 'function'
+                  ? flowController.setModeDefaultPreset({
+                      mode: String(req?.mode || ''),
+                      presetId: String(req?.presetId || '')
+                    })
+                  : { ok: false, error: 'flow module unavailable' };
+              } catch (err) {
+                out = { ok: false, error: err?.message || String(err || 'set mode default failed') };
               }
               if (ws.readyState === WebSocket.OPEN) {
                 const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
@@ -2103,26 +2234,33 @@ export function createCdpManager({
                 if (navDebounceTimer) clearTimeout(navDebounceTimer);
                 navDebounceTimer = setTimeout(() => {
                   navDebounceTimer = null;
-                  checkAndInject();
+                  void checkAndInject().catch(() => {});
                 }, 120);
+                navDebounceTimer.unref?.();
               }
             }
           } catch {}
         });
 
         const closeHandler = () => {
-          clearTimeout(attachTimeout);
+          if (attachTimeout) {
+            clearTimeout(attachTimeout);
+            attachTimeout = null;
+          }
           if (navDebounceTimer) {
             clearTimeout(navDebounceTimer);
             navDebounceTimer = null;
           }
           for (const [, cb] of pendingCallbacks) cb(null);
           pendingCallbacks.clear();
-          const wasAttached = attachedTargets.delete(target.id);
-          targetCascadeIds.delete(target.id);
-          syncFlowActiveMainSessions();
-          targetThemeModes.delete(target.id);
-          if (wasAttached && hadAttachedTarget && attachedTargets.size === 0 && !runOnce && !superseded) {
+          const isCurrent = attachedTargets.get(target.id)?.ws === ws;
+          if (isCurrent) {
+            attachedTargets.delete(target.id);
+            targetCascadeIds.delete(target.id);
+            syncFlowActiveMainSessions();
+            targetThemeModes.delete(target.id);
+          }
+          if (isCurrent && hadAttachedTarget && attachedTargets.size === 0 && !runOnce && !superseded && !closed) {
             triggerFastWatch(30000);
           }
           finishAttach(false);
@@ -2147,7 +2285,10 @@ export function createCdpManager({
           }
         });
       } catch {
-        clearTimeout(attachTimeout);
+        if (attachTimeout) {
+          clearTimeout(attachTimeout);
+          attachTimeout = null;
+        }
         finishAttach(false);
       }
     });
@@ -2247,11 +2388,16 @@ export function createCdpManager({
         nowMs - lastTargetDiscoveryMs >= TARGET_DISCOVERY_INTERVAL_MS;
 
       if (!shouldDiscoverTargets) {
-        for (const entry of attachedTargets.values()) {
-          if (!entry.hostConfirmed) continue;
-          if (shouldHeartbeatCheck && entry.checkAndInject) await entry.checkAndInject();
-          if (entry.syncMetricsForSession) await entry.syncMetricsForSession(false);
-        }
+        await Promise.allSettled(
+          Array.from(attachedTargets.values()).map(async (entry) => {
+            if (!entry.hostConfirmed) return;
+            let didReinject = false;
+            if (shouldHeartbeatCheck && entry.checkAndInject) {
+              didReinject = Boolean(await entry.checkAndInject());
+            }
+            if (!didReinject && entry.syncMetricsForSession) await entry.syncMetricsForSession(false);
+          })
+        );
         return;
       }
 
@@ -2261,6 +2407,11 @@ export function createCdpManager({
       const activeTargetIds = new Set();
       const seenRawTargetIds = new Set();
       const reachableChannels = new Set();
+      const succeededChannels = new Set();
+      const configuredChannels = new Set((activeConfig.endpoints || []).map((ep) => ep?.channel).filter(Boolean));
+      for (const ch of endpointConsecutiveEmpty.keys()) {
+        if (!configuredChannels.has(ch)) endpointConsecutiveEmpty.delete(ch);
+      }
       const fallbackProbedEndpoints = [];
       const pendingPages = [];
       const pendingIframes = [];
@@ -2290,7 +2441,12 @@ export function createCdpManager({
             fallbackProbedEndpoints.push(endpoint);
           }
         }
-        if (targets.length === 0) continue;
+        if (targets.length === 0) {
+          endpointConsecutiveEmpty.set(endpoint.channel, (endpointConsecutiveEmpty.get(endpoint.channel) || 0) + 1);
+          continue;
+        }
+        endpointConsecutiveEmpty.delete(endpoint.channel);
+        succeededChannels.add(endpoint.channel);
         if (!usedFallback) reachableChannels.add(endpoint.channel);
 
         for (const t of targets) {
@@ -2328,26 +2484,35 @@ export function createCdpManager({
       }
 
       const syncTargetBatch = async (items) => {
-        const attachPromises = [];
+        const tasks = [];
         for (const { page, endpoint } of items) {
           if (!attachedTargets.has(page.id)) {
-            attachPromises.push(attachTarget(page, endpoint));
+            tasks.push(attachTarget(page, endpoint));
           } else {
             const entry = attachedTargets.get(page.id);
             entry.endpoint = endpoint;
             entry.parentId = page.parentId || entry.parentId || null;
             entry.updateTargetUrl?.(page.url);
             if (entry.hostConfirmed) {
-              if (bundleChanged && entry.updateNewDocScript) {
-                await entry.updateNewDocScript();
-              }
-              if (shouldHeartbeatCheck && entry.checkAndInject) await entry.checkAndInject();
-              if (entry.syncMetricsForSession) await entry.syncMetricsForSession(bundleChanged);
+              tasks.push(
+                (async () => {
+                  if (bundleChanged && entry.updateNewDocScript) {
+                    await entry.updateNewDocScript();
+                  }
+                  let didReinject = false;
+                  if (shouldHeartbeatCheck && entry.checkAndInject) {
+                    didReinject = Boolean(await entry.checkAndInject());
+                  }
+                  if (!didReinject && entry.syncMetricsForSession) {
+                    await entry.syncMetricsForSession(bundleChanged);
+                  }
+                })()
+              );
             }
           }
         }
-        if (attachPromises.length > 0) {
-          await Promise.allSettled(attachPromises);
+        if (tasks.length > 0) {
+          await Promise.allSettled(tasks);
         }
       };
 
@@ -2355,13 +2520,20 @@ export function createCdpManager({
       await syncTargetBatch(pendingIframes);
 
       for (const [id, entry] of attachedTargets.entries()) {
-        if (!activeTargetIds.has(id)) {
-          try {
-            entry.ws.close();
-          } catch {}
-          attachedTargets.delete(id);
-          targetThemeModes.delete(id);
+        if (activeTargetIds.has(id)) continue;
+        const ch = entry.endpoint?.channel || '';
+        const endpointFailedThisTick = !succeededChannels.has(ch);
+        const wsIsOpen = Boolean(entry.ws && entry.ws.readyState === WebSocket.OPEN);
+        const missCount = endpointConsecutiveEmpty.get(ch) || 0;
+        if (configuredChannels.has(ch) && endpointFailedThisTick && wsIsOpen && missCount < 3) {
+          continue;
         }
+        try {
+          entry.ws.close();
+        } catch {}
+        attachedTargets.delete(id);
+        targetCascadeIds.delete(id);
+        targetThemeModes.delete(id);
       }
 
       for (const endpoint of fallbackProbedEndpoints) {
@@ -2373,7 +2545,7 @@ export function createCdpManager({
         }
       }
       if (!hasConfirmedHost()) {
-        const relaunched = cdpRelaunchCtrl.maybeAutoRelaunchColdStartWithoutCdp({
+        const relaunched = await cdpRelaunchCtrl.maybeAutoRelaunchColdStartWithoutCdp({
           activeConfig,
           safeMode,
           runOnce,
@@ -2419,6 +2591,7 @@ export function createCdpManager({
   function closeAll() {
     closed = true;
     pendingImmediateDiscovery = false;
+    endpointConsecutiveEmpty.clear();
     clearImmediateDiscoveryTimer();
     try {
       quotaAutoResumeCtrl?.stop?.();
@@ -2490,5 +2663,5 @@ export function createCdpManager({
     return last;
   }
 
-  return { sync, closeAll, getNextSyncDelayMs, hasConfirmedHost, sendResumeToSession };
+  return { sync, closeAll, getNextSyncDelayMs, hasConfirmedHost, sendResumeToSession, broadcastModelBudgets };
 }

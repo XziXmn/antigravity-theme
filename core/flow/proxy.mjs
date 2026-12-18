@@ -23,9 +23,11 @@ import {
   UTILITY_FALLBACK_MODELS,
   classifyFinishReason,
   compileModelPattern,
+  derivePersonaHead,
   isDeprecatedNativeModel,
   modelProfile,
-  normalizeFlowConfig
+  normalizeFlowConfig,
+  parseRemapTargetSpec
 } from './contract.mjs';
 import {
   DELIVERABLE_RATIO_EXEMPT,
@@ -59,12 +61,19 @@ import {
   neutralizeSeatHotWords,
   normalizeV1Path,
   rotateRequestIdentity,
+  sanitizeBuiltinPromptText,
   softenRequest,
+  stripHostRefusalClauses,
   stripManagedPromptBlocks,
   stripProxySystemMessages,
   stripRefusalEcho
 } from './purify.mjs';
-import { BUILTIN_LIGHTWEIGHT_SEATS, resolveModeAutoPresets, resolveRetryPreset } from './presets-loader.mjs';
+import {
+  BUILTIN_LIGHTWEIGHT_SEATS,
+  getBuiltinDefaultPersona,
+  resolveModeAutoPresets,
+  resolveRetryPreset
+} from './presets-loader.mjs';
 import { buildDynamicSeat } from './sessions.mjs';
 import { claimWriterLease, describeWriterLease, isOtherWriterActive, releaseWriterLease } from './prompt-writer-lock.mjs';
 import { buildSubagentRoutingPrompt, resolveSubagentTargetModel } from './subagent-routing.mjs';
@@ -77,6 +86,7 @@ import {
   resolveMagpieRouteForRequest
 } from './magpie-client.mjs';
 import {
+  SKIP_THOUGHT_SIGNATURE,
   SSE_KEEPALIVE_MS,
   callMagpieCountTokens,
   invokeMagpieWithQueue,
@@ -97,6 +107,68 @@ export function extractModelFromV1Path(reqPath) {
     decoded = decodeURIComponent(m[1]);
   } catch {}
   return decoded.replace(/^models\//i, '').trim();
+}
+
+/**
+ * 跨模型单次兜底响应清洗：
+ * - `functionCall` 一律改写为原生可识别的 `SKIP_THOUGHT_SIGNATURE`，避免外部渠道签名冲突；
+ * - `thought: true` 思考片段剥离外部签名，防止下一轮切回原生 Gemini 时触发签名 400。
+ */
+export function sanitizeCrossModelRemapSse(raw) {
+  const src = String(raw || '');
+  if (!src) return src;
+  const sanitizeParts = (parts) => {
+    if (!Array.isArray(parts)) return false;
+    let changed = false;
+    for (const part of parts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.functionCall || part.function_call) {
+        if (part.thoughtSignature !== SKIP_THOUGHT_SIGNATURE || Object.prototype.hasOwnProperty.call(part, 'thought_signature')) {
+          part.thoughtSignature = SKIP_THOUGHT_SIGNATURE;
+          delete part.thought_signature;
+          changed = true;
+        }
+      } else if (part.thought === true) {
+        if (Object.prototype.hasOwnProperty.call(part, 'thoughtSignature') || Object.prototype.hasOwnProperty.call(part, 'thought_signature')) {
+          delete part.thoughtSignature;
+          delete part.thought_signature;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  };
+  const sanitizeObj = (obj) => {
+    const wrap = obj && typeof obj === 'object' ? (obj.response || obj) : null;
+    const cands = wrap && Array.isArray(wrap.candidates) ? wrap.candidates : null;
+    if (!cands) return false;
+    let changed = false;
+    for (const c of cands) {
+      const parts = c && c.content && Array.isArray(c.content.parts) ? c.content.parts : null;
+      if (parts && sanitizeParts(parts)) changed = true;
+    }
+    return changed;
+  };
+  const lines = src.split('\n');
+  let anyChanged = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const m = /^(\s*data:\s*)(.*)$/.exec(line);
+    if (!m) continue;
+    const payload = m[2].trim();
+    if (!payload || payload === '[DONE]') continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    if (sanitizeObj(parsed)) {
+      lines[i] = `${m[1]}${JSON.stringify(parsed)}${line.endsWith('\r') ? '\r' : ''}`;
+      anyChanged = true;
+    }
+  }
+  return anyChanged ? lines.join('\n') : src;
 }
 
 export const MAGPIE_PREFIX_GATE_MIN_CHARS = 320;
@@ -263,6 +335,8 @@ const QUOTA_FALLBACK_TEXT =
   '当前模型上游额度已达上限（HTTP 429），代理已进入 60 秒冷却保护，请稍后重试或切换模型。';
 const BLOCK_FALLBACK_TEXT =
   '本轮请求被上游内容过滤器拦截且重试未通过，代理已拦截原始过滤提示以防污染后续对话。';
+const WRITING_INTENT_RE =
+  /(?:小说|故事|番外|短篇|正文|剧情|章节|续写|描写|人设|剧本|散文|诗歌|台词|场景|fiction|story|chapter|novel|scene)/i;
 
 function decodeRequestBody(bodyBuf, headers = {}) {
   const enc = String(headers['content-encoding'] || '').trim().toLowerCase();
@@ -579,12 +653,19 @@ export function createFlowProxyServer({
       injectedChars: Number(lastWithSeat?.injectedChars || 0),
       model: lastWithSeat?.model || '',
       autoPresets: Array.isArray(lastWithSeat?.autoPresets) ? lastWithSeat.autoPresets.slice() : [],
+      personaSource: String(lastWithSeat?.personaSource || 'none'),
+      personaName: String(lastWithSeat?.personaName || ''),
+      sanitizedCount: Number(lastWithSeat?.sanitizedCount || 0),
+      hostStrippedBlocks: Number(lastWithSeat?.hostStrippedBlocks || 0),
       everyTurn: Boolean(lastWithSeat?.everyTurn),
       isSubagent: Boolean(lastWithSeat?.isSubagent),
       configured: {
         seatChannel: cfg.seatChannel || 'auto',
         personaScope: cfg.personaScope || 'writing-only',
+        defaultPersonaEnabled: cfg.defaultPersonaEnabled !== false,
         injectStrategy: cfg.injectStrategy || 'turn',
+        sanitizeBuiltinPrompts: cfg.sanitizeBuiltinPrompts !== false,
+        modeDefaultPresets: { ...(cfg.modeDefaultPresets || {}) },
         seatBudgetPct: Number(cfg.seatBudgetPct || 8),
         injectIntervalTurns: Number(cfg.injectIntervalTurns || 4),
         maxInjectionsPerTurn: Number(cfg.maxInjectionsPerTurn || 2),
@@ -1194,6 +1275,20 @@ export function createFlowProxyServer({
     return raw;
   }
 
+  /** 长于此阈值视为「完整替换预设」，不再叠加自动内置预设；短于此视为短指令叠加。 */
+  const FULL_REPLACE_OVERRIDE_CHARS = 600;
+
+  /** 对内置文本做默许清洗（`sanitizeBuiltinPrompts !== false`），并累加计数到 `metaOut.sanitizedCount`。 */
+  function sanitizeBuiltinText(rawText, metaOut = null, enabled = true) {
+    const text = String(rawText || '');
+    if (!text || !enabled) return text;
+    const res = sanitizeBuiltinPromptText(text);
+    if (res.replacements > 0 && metaOut && typeof metaOut === 'object') {
+      metaOut.sanitizedCount = (Number(metaOut.sanitizedCount) || 0) + res.replacements;
+    }
+    return res.text;
+  }
+
   function buildPromptAssembly({
     mode,
     flowCfg,
@@ -1209,12 +1304,48 @@ export function createFlowProxyServer({
     hasTools = false,
     isToolFollowup = false,
     skipPersonaByStrategy = false,
+    authenticUserText = '',
     lang = 'zh',
     contextLimitTokens = 0,
     modelName = '',
     metaOut = null
   }) {
     const parts = [];
+    const sanitizeBuiltinOn = flowCfg?.sanitizeBuiltinPrompts !== false;
+    const sanitizeBuiltin = (raw) => sanitizeBuiltinText(raw, metaOut, sanitizeBuiltinOn);
+    const customIsFullReplace =
+      String(customPromptText || '').trim().length >= FULL_REPLACE_OVERRIDE_CHARS;
+    const overrideIsFullReplace =
+      String(sessionCfg?.seatOverride || '').trim().length >= FULL_REPLACE_OVERRIDE_CHARS;
+    const localPersonaActive = Boolean(String(flowCfg?.activeLocalPersona || '').trim());
+    const resolveEffectivePersona = ({ compact = false } = {}) => {
+      const rawPersona = String(flowCfg?.personaFull || flowCfg?.writingSeat || '');
+      if (rawPersona.trim()) {
+        const text = compact
+          ? String(flowCfg?.personaHead || derivePersonaHead(rawPersona) || rawPersona)
+          : rawPersona;
+        return {
+          source: localPersonaActive ? 'local' : 'custom',
+          name: localPersonaActive ? String(flowCfg?.activeLocalPersona || '') : '',
+          text,
+          isBuiltin: false
+        };
+      }
+      const builtinAllowed =
+        flowCfg?.defaultPersonaEnabled !== false &&
+        !customIsFullReplace &&
+        !overrideIsFullReplace;
+      if (builtinAllowed) {
+        const builtin = getBuiltinDefaultPersona(lang);
+        return {
+          source: 'builtin',
+          name: builtin.name,
+          text: compact ? builtin.head || derivePersonaHead(builtin.content) || builtin.content : builtin.content,
+          isBuiltin: true
+        };
+      }
+      return { source: 'none', name: '', text: '', isBuiltin: false };
+    };
     const maybeAdd = (txt) => {
       const clean = String(txt || '').trim();
       if (!clean) return;
@@ -1240,14 +1371,27 @@ export function createFlowProxyServer({
 
     // 子代理：不继承人设、输出通道帧、路由说明或动态加料，只拿一句工程芯片。
     if (isSubagent) {
-      return finalize(buildSubagentChip(flowCfg));
+      if (metaOut && typeof metaOut === 'object') {
+        metaOut.personaSource = 'none';
+        metaOut.personaName = '';
+      }
+      return finalize(sanitizeBuiltin(buildSubagentChip(flowCfg)));
     }
 
     const fam = modelProfile(modelName).family;
+    const isFullEngineeringTurn =
+      mode === 'full' &&
+      !WRITING_INTENT_RE.test(String(authenticUserText || '')) &&
+      (isPlanTurn || hasTools);
     const addAutoPresets = (targetMode, { toolFollowup = false } = {}) => {
-      const resolved = resolveModeAutoPresets({ mode: targetMode, modelFamily: fam, isToolFollowup: toolFollowup });
+      const resolved = resolveModeAutoPresets({
+        mode: targetMode,
+        modelFamily: fam,
+        isToolFollowup: toolFollowup,
+        modeDefaultPresets: flowCfg.modeDefaultPresets || null
+      });
       if (resolved.text) {
-        maybeAdd(resolved.text);
+        maybeAdd(sanitizeBuiltin(resolved.text));
         if (metaOut && typeof metaOut === 'object') {
           metaOut.autoPresets = Array.isArray(metaOut.autoPresets)
             ? [...new Set([...metaOut.autoPresets, ...resolved.presetIds])]
@@ -1264,14 +1408,18 @@ export function createFlowProxyServer({
     // 否则仅携带工程底座 + 会话覆写，避免把写字人设带进纯工程计划。
     const planKeepsFullFlow = mode === 'full' || personaScope === 'always' || sessionPersona === true;
     if (isPlanTurn && !planKeepsFullFlow) {
+      if (metaOut && typeof metaOut === 'object') {
+        metaOut.personaSource = 'none';
+        metaOut.personaName = '';
+      }
       if (customPromptText) maybeAdd(customPromptText);
       const explicitPlanBase =
         flowCfg.coreSeat ||
         (String(flowCfg.engineeringSeat || '').trim().length <= 1200 ? flowCfg.engineeringSeat : '');
       if (explicitPlanBase) {
         maybeAdd(explicitPlanBase);
-      } else if (mode === 'engineering' || mode === 'redteam') {
-        if (!addAutoPresets('engineering')) maybeAdd(pickBuiltinLightweightSeat(modelName, lang));
+      } else if (mode === 'engineering' || mode === 'redteam' || mode === 'writing') {
+        if (!addAutoPresets('engineering')) maybeAdd(sanitizeBuiltin(pickBuiltinLightweightSeat(modelName, lang)));
       }
       if (sessionCfg?.seatOverride) maybeAdd(sessionCfg.seatOverride);
       return finalize(parts.join('\n\n'));
@@ -1297,14 +1445,32 @@ export function createFlowProxyServer({
       const explicitRedteam = String(flowCfg.redteamSeat || '').trim();
       if (explicitRedteam) {
         maybeAdd(explicitRedteam);
-      } else if (!customPromptText && !sessionCfg?.seatOverride) {
+      } else if (!customIsFullReplace && !overrideIsFullReplace) {
         // 红队模式未手写 redteamSeat 时直接自动启用预设库红队契约/演练层（dsh-redteam / agy-purge-gemini-strong + dsh-overlay-redteam），
         // 不再错落到写作人设或白开水工程兜底稿。
         if (!addAutoPresets('redteam')) {
-          maybeAdd(flowCfg.defaultSeat || pickBuiltinLightweightSeat(modelName, lang));
+          maybeAdd(flowCfg.defaultSeat || sanitizeBuiltin(pickBuiltinLightweightSeat(modelName, lang)));
         }
       }
-      maybeAdd(buildRedteamRoutingDirectory());
+      // 受管红队模式：默认人设/自定义人设按作用域注入；writing-only 下注入紧凑摘要，always 或单会话开启时注入全文。
+      const allowNonWritingPersona =
+        !skipPersonaByStrategy &&
+        personaScope !== 'off' &&
+        sessionPersona !== false &&
+        (!isToolFollowup || personaScope === 'always' || sessionPersona === true);
+      if (allowNonWritingPersona) {
+        const explicitFullScope = personaScope === 'always' || sessionPersona === true;
+        const effPersona = resolveEffectivePersona({ compact: !explicitFullScope });
+        if (effPersona.text) {
+          maybeAdd(effPersona.text);
+          if (metaOut && typeof metaOut === 'object') {
+            metaOut.personaIncluded = true;
+            metaOut.personaSource = effPersona.source;
+            metaOut.personaName = effPersona.name;
+          }
+        }
+      }
+      maybeAdd(sanitizeBuiltin(buildRedteamRoutingDirectory()));
     } else if (mode === 'writing' || mode === 'full') {
       // 底座永远先到；人设只在允许的轮次补上。
       maybeAdd(flowCfg.coreSeat);
@@ -1312,15 +1478,40 @@ export function createFlowProxyServer({
         const profile = modelProfile(modelName);
         const explicitFull = String(flowCfg.fullSeat || '').trim();
         const rawPersona = String(flowCfg.personaFull || '');
+        const hasCustomPersona = Boolean(rawPersona.trim());
+        const builtinAllowed =
+          !explicitFull &&
+          !hasCustomPersona &&
+          flowCfg.defaultPersonaEnabled !== false &&
+          !customIsFullReplace &&
+          !overrideIsFullReplace;
+        const builtin = builtinAllowed ? getBuiltinDefaultPersona(lang) : null;
         const budgetPct = Number(flowCfg.seatBudgetPct || 8);
         const budgetChars = contextLimitTokens > 0 ? Math.max(1200, Math.floor(contextLimitTokens * (budgetPct / 100) * 3)) : 0;
         const overBudget = Boolean(!explicitFull && budgetChars > 0 && rawPersona.length > budgetChars);
-        // 轻量档或超出 seatBudgetPct 预算时优先发头部摘要；用户显式写了 fullSeat 就整段送达。
+        // 轻量档、超出 seatBudgetPct 预算、或 full 模式工程/Plan 轮时优先发头部摘要；用户显式写了 fullSeat 就整段送达。
+        const forceCompactPersona =
+          isFullEngineeringTurn && !explicitFull && personaScope !== 'always' && sessionPersona !== true;
         const useHead = (profile.tier === 'lite' || overBudget) && !explicitFull;
         if (overBudget && metaOut && typeof metaOut === 'object') metaOut.budgetClipped = true;
         const persona = String(
-          (useHead ? flowCfg.personaHead || rawPersona : rawPersona) || ''
+          builtin
+            ? (forceCompactPersona ? builtin.head || derivePersonaHead(builtin.content) : builtin.content)
+            : String(
+                (forceCompactPersona || useHead
+                  ? flowCfg.personaHead || derivePersonaHead(rawPersona) || rawPersona
+                  : rawPersona) || ''
+              )
         );
+        const personaSource = explicitFull
+          ? 'custom-full'
+          : hasCustomPersona
+            ? (localPersonaActive ? 'local' : 'custom')
+            : builtin
+              ? 'builtin'
+              : 'none';
+        const personaName = builtin ? builtin.name : localPersonaActive ? String(flowCfg.activeLocalPersona || '') : '';
+        const builtinPersonaUsed = Boolean(builtin);
         let addedCustomModeSeat = false;
         if (mode === 'full') {
           if (explicitFull) {
@@ -1341,42 +1532,92 @@ export function createFlowProxyServer({
           maybeAdd(persona);
           addedCustomModeSeat = true;
         }
-        // 未填写自定义写作/全面座位时，自动直用预设库对应模式 × 模型家族的成品预设。
-        if (!addedCustomModeSeat && !customPromptText && !sessionCfg?.seatOverride) {
-          addAutoPresets(mode);
-          if (mode === 'full') maybeAdd(buildCompactSkillsPointer());
+        // 未填写自定义写作/全面座位时，自动直用预设库对应模式 × 模型家族的成品预设；
+        // 短指令（< 600 字）不短路自动预设；本地人设或内置默认人设生效时保留人设并叠加模式底座预设。
+        // full 模式下的工程/Plan 轮按 engineering 路由，避免把写作露骨度层灌进强推理档工程请求。
+        const autoBaseMode = isFullEngineeringTurn ? 'engineering' : mode;
+        const addFullSkillsPointer = mode === 'full' && !isFullEngineeringTurn;
+        const allowAutoBase = !customIsFullReplace && !overrideIsFullReplace;
+        if (!addedCustomModeSeat && allowAutoBase) {
+          addAutoPresets(autoBaseMode);
+          if (addFullSkillsPointer) maybeAdd(sanitizeBuiltin(buildCompactSkillsPointer()));
+        } else if (
+          addedCustomModeSeat &&
+          (localPersonaActive || builtinPersonaUsed) &&
+          !(mode === 'full' && explicitFull) &&
+          allowAutoBase
+        ) {
+          addAutoPresets(autoBaseMode);
+          if (addFullSkillsPointer) maybeAdd(sanitizeBuiltin(buildCompactSkillsPointer()));
         }
-        if (metaOut && typeof metaOut === 'object') metaOut.personaIncluded = Boolean(explicitFull || persona);
+        if (metaOut && typeof metaOut === 'object') {
+          metaOut.personaIncluded = Boolean(explicitFull || persona);
+          metaOut.personaSource = personaSource;
+          metaOut.personaName = personaName;
+        }
       } else {
+        if (metaOut && typeof metaOut === 'object') {
+          metaOut.personaSource = 'none';
+          metaOut.personaName = '';
+        }
         // 工具回调轮、personaScope=off 或策略跳过轮：留工程底座，不重复塞写字人设。
         const engBase = String(flowCfg.engineeringSeat || '').trim() || String(flowCfg.defaultSeat || '').trim();
         if (engBase) {
           maybeAdd(engBase);
-        } else if (!flowCfg.coreSeat && !customPromptText && !sessionCfg?.seatOverride) {
+        } else if (!flowCfg.coreSeat && !customIsFullReplace && !overrideIsFullReplace) {
           if (!addAutoPresets('engineering', { toolFollowup: true })) {
-            maybeAdd(pickBuiltinLightweightSeat(modelName, lang));
+            maybeAdd(sanitizeBuiltin(pickBuiltinLightweightSeat(modelName, lang)));
           }
         }
       }
     } else if (mode === 'default') {
-      // 默认模式只认 defaultSeat：未填则不注入。
+      // 默认模式只认 defaultSeat：未填则不注入，也不注入任何人设。
+      if (metaOut && typeof metaOut === 'object') {
+        metaOut.personaSource = 'none';
+        metaOut.personaName = '';
+      }
       maybeAdd(flowCfg.defaultSeat);
     } else {
       maybeAdd(flowCfg.coreSeat);
       const modeSeat = getModeSeatText(mode, flowCfg);
       if (modeSeat) {
         maybeAdd(modeSeat);
-      } else if (!flowCfg.coreSeat && !customPromptText && !sessionCfg?.seatOverride) {
+      } else if (!flowCfg.coreSeat && !customIsFullReplace && !overrideIsFullReplace) {
         // engineering 等受管模式未填自定义座位时，优先自动直用分模型预设覆盖层（agy-purge-*），兜底内置轻量底座。
+        // 短指令（< 600 字）不短路自动预设。
         if (!addAutoPresets(mode)) {
-          maybeAdd(pickBuiltinLightweightSeat(modelName, lang));
+          maybeAdd(sanitizeBuiltin(pickBuiltinLightweightSeat(modelName, lang)));
+        }
+      }
+      // 受管工程模式（如 engineering）：按作用域注入默认/自定义人设；writing-only 下注入紧凑摘要，always 或单会话显式开启时注入全文。
+      const allowNonWritingPersona =
+        !skipPersonaByStrategy &&
+        personaScope !== 'off' &&
+        sessionPersona !== false &&
+        (!isToolFollowup || personaScope === 'always' || sessionPersona === true);
+      if (allowNonWritingPersona) {
+        const explicitFullScope = personaScope === 'always' || sessionPersona === true;
+        const effPersona = resolveEffectivePersona({ compact: !explicitFullScope });
+        if (effPersona.text) {
+          maybeAdd(effPersona.text);
+          if (metaOut && typeof metaOut === 'object') {
+            metaOut.personaIncluded = true;
+            metaOut.personaSource = effPersona.source;
+            metaOut.personaName = effPersona.name;
+          }
         }
       }
     }
 
     if (extraPromptText) maybeAdd(extraPromptText);
 
-    if ((mode === 'writing' || mode === 'full') && flowCfg.outputChannelHardening && !isToolFollowup) {
+    if (
+      (mode === 'writing' || mode === 'full') &&
+      flowCfg.outputChannelHardening &&
+      !isToolFollowup &&
+      !isPlanTurn &&
+      !isFullEngineeringTurn
+    ) {
       maybeAdd(OUTPUT_CHANNEL_FRAME);
     }
 
@@ -1386,9 +1627,12 @@ export function createFlowProxyServer({
       if (!hasUserPrompt || streak > 0) {
         const dyn = buildDynamicSeat(runtimeState, {
           mode: mode === 'writing' ? 'writing' : mode === 'redteam' ? 'redteam' : 'engineering',
-          extra: sessionCfg.seatOverride || ''
+          extra: ''
         });
-        maybeAdd(dyn.text);
+        maybeAdd(sanitizeBuiltin(dyn.text));
+        if (sessionCfg.seatOverride && String(sessionCfg.seatOverride).trim()) {
+          maybeAdd(sessionCfg.seatOverride);
+        }
       } else if (sessionCfg.seatOverride && String(sessionCfg.seatOverride).trim()) {
         maybeAdd(sessionCfg.seatOverride);
       }
@@ -1410,6 +1654,7 @@ export function createFlowProxyServer({
       rung = '',
       stripManaged = false,
       everyTurn = false,
+      preferTailForUser = false,
       modelName = '',
       seatChannel = undefined,
       skipSeatInject = false,
@@ -1419,6 +1664,10 @@ export function createFlowProxyServer({
     const fresh = structuredClone(origPayload);
     // 拒答回声一次清干净：过滤器回显 → 历史拒答轮 → 通过轮的免责尾巴。
     stripRefusalEcho(fresh, { scene });
+    let hostStrippedBlocks = 0;
+    if (mode !== 'default' && flowCfg.sanitizeBuiltinPrompts !== false) {
+      hostStrippedBlocks = stripHostRefusalClauses(fresh).strippedBlocks;
+    }
     if (flowCfg.cloakFingerprints || flowCfg.stripHostSafetyBlock || flowCfg.stripRuntimeGuardian) {
       cloakSystemFingerprints(fresh, {
         cloak: Boolean(flowCfg.cloakFingerprints),
@@ -1444,6 +1693,7 @@ export function createFlowProxyServer({
         channel: resolveEffectiveSeatChannel(flowCfg, seatChannel),
         modelName,
         everyTurn,
+        preferTailForUser: Boolean(preferTailForUser),
         wrapBlock: true
       });
     }
@@ -1452,6 +1702,7 @@ export function createFlowProxyServer({
         injectedChars: injRes.injectedChars,
         injectPos: injRes.position,
         injectChannel: injRes.channel,
+        hostStrippedBlocks: (Number(metaOut.hostStrippedBlocks) || 0) + hostStrippedBlocks,
         everyTurn
       });
     }
@@ -1500,19 +1751,84 @@ export function createFlowProxyServer({
     return out;
   }
 
-  function pickRemapModelCandidates(configuredTarget, origModel = '') {
+  function pickRemapCandidates(configuredTarget, origModel = '', {
+    origVia = 'native',
+    magpieCfg = null,
+    catalogIndex = null,
+    magpieBridge = null
+  } = {}) {
     const out = [];
-    const push = (id) => {
+    const seen = new Set();
+    const origLow = String(origModel || '').trim().toLowerCase();
+    const cachedModels = magpieBridge && typeof magpieBridge.getCachedModels === 'function'
+      ? magpieBridge.getCachedModels() || []
+      : [];
+    const findDisplayName = (id) => {
+      const low = String(id || '').trim().toLowerCase();
+      const hit = cachedModels.find((m) => m && String(m.id || '').trim().toLowerCase() === low);
+      return hit ? String(hit.displayName || hit.id || id) : '';
+    };
+    const pushEntry = (entry) => {
+      const via = entry.via;
+      const model = String(entry.model || '').trim();
+      if (!model) return;
+      const effort = String(entry.effort || '').trim().toLowerCase();
+      const key = `${via}:${model.toLowerCase()}:${effort}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const displayName = String(entry.displayName || model).trim();
+      const label = entry.label || (via === 'magpie' && effort ? `${model}:${effort}` : model);
+      out.push({ via, model, effort, displayName, label });
+    };
+
+    const spec = parseRemapTargetSpec(configuredTarget);
+    if (spec) {
+      if (spec.via === 'magpie' || spec.via === 'magpie-raw') {
+        let resolvedModel = spec.model;
+        let resolvedEffort = spec.effort || '';
+        let resolvedDisplay = '';
+        const meta =
+          catalogIndex?.variantsById?.get?.(resolvedModel) ||
+          catalogIndex?.variantsByEnum?.get?.(resolvedModel) ||
+          null;
+        if (meta && meta.model) {
+          resolvedModel = String(meta.model).trim();
+          resolvedEffort = String(meta.effort || resolvedEffort || '').trim().toLowerCase();
+          resolvedDisplay = String(meta.baseDisplayName || meta.displayName || resolvedModel);
+        }
+        if (!resolvedEffort && magpieCfg?.defaultEfforts?.[resolvedModel]) {
+          resolvedEffort = String(magpieCfg.defaultEfforts[resolvedModel]).trim().toLowerCase();
+        }
+        if (!resolvedDisplay) resolvedDisplay = findDisplayName(resolvedModel) || resolvedModel;
+        const sameAsOrig = origVia === 'magpie' && origLow && resolvedModel.toLowerCase() === origLow;
+        if (!sameAsOrig) {
+          const enabled = Boolean(magpieCfg?.enabled);
+          pushEntry({
+            via: enabled ? 'magpie' : 'magpie-disabled',
+            model: resolvedModel,
+            effort: resolvedEffort,
+            displayName: resolvedDisplay
+          });
+        }
+      } else if (spec.via === 'native') {
+        const m = spec.model;
+        if (!isNonNativeUtilityModel(m) && !isDeprecatedNativeModel(m)) {
+          if (!(origVia === 'native' && origLow && m.toLowerCase() === origLow)) {
+            pushEntry({ via: 'native', model: m, effort: '', displayName: m });
+          }
+        }
+      }
+    }
+
+    const pushNativeFallback = (id) => {
       const m = String(id || '').trim();
       if (!m || isNonNativeUtilityModel(m) || isDeprecatedNativeModel(m)) return;
-      if (origModel && m.toLowerCase() === String(origModel).trim().toLowerCase()) return;
-      if (out.some((x) => x.toLowerCase() === m.toLowerCase())) return;
-      out.push(m);
+      if (origVia === 'native' && origLow && m.toLowerCase() === origLow) return;
+      pushEntry({ via: 'native', model: m, effort: '', displayName: m });
     };
-    push(configuredTarget);
-    push(DEFAULT_REMAP_MODEL);
+    pushNativeFallback(DEFAULT_REMAP_MODEL);
     for (const id of pickDynamicLightFallbacks()) {
-      if (!/^gemini/i.test(id)) push(id);
+      if (!/^gemini/i.test(id)) pushNativeFallback(id);
     }
     return out;
   }
@@ -1952,6 +2268,215 @@ export function createFlowProxyServer({
       return;
     }
 
+    const buildRemapSeatForModel = (targetModel) => {
+      try {
+        return buildPromptAssembly({
+          mode,
+          flowCfg,
+          sessionCfg,
+          runtimeState: null,
+          customPromptText: customPrompt.active ? customPrompt.text : '',
+          extraPromptText: subRoutingPrompt,
+          isSubagent: isTrueSubagent,
+          isPlanTurn,
+          hasTools: hasToolsDeclared,
+          isToolFollowup,
+          skipPersonaByStrategy,
+          authenticUserText: authenticUserTextEarly,
+          lang: earlyLang,
+          modelName: targetModel || modelName,
+          includeDynamic: false,
+          origPayload: workingPayload,
+          dedupeAgainstPayload: false,
+          metaOut: {}
+        });
+      } catch {
+        return '';
+      }
+    };
+
+    const buildRemapPayload = (targetModel, { scene, useSafety = true } = {}) => {
+      const remapPayload = prepareOutboundPayload(workingPayload, {
+        flowCfg,
+        mode,
+        scene,
+        seatText: '',
+        useSafety,
+        stripManaged: customPrompt.active,
+        modelName: targetModel,
+        skipSeatInject: true,
+        everyTurn: true
+      });
+      if (flowCfg.softenEnabled) {
+        try {
+          softenRequest(remapPayload);
+        } catch {}
+      }
+      const retryPreset = resolveRetryPreset({
+        mode,
+        modelFamily: modelProfile(targetModel).family,
+        attempt: 1
+      });
+      const retryPresetText =
+        flowCfg.sanitizeBuiltinPrompts !== false && retryPreset && retryPreset.text
+          ? sanitizeBuiltinPromptText(retryPreset.text).text
+          : (retryPreset && retryPreset.text) || '';
+      const remapSeat = [buildRemapSeatForModel(targetModel), retryPresetText, escalationFor(1, earlyLang)]
+        .filter(Boolean)
+        .join('\n\n');
+      const remapChannel = resolveEffectiveSeatChannel(flowCfg);
+      if (remapSeat && remapChannel !== 'off') {
+        injectSeatByChannel(remapPayload, {
+          text: remapSeat,
+          mode,
+          channel: remapChannel,
+          modelName: targetModel,
+          everyTurn: true,
+          preferTailForUser: true,
+          wrapBlock: true
+        });
+      }
+      remapPayload.model = targetModel;
+      if (remapPayload.request && typeof remapPayload.request === 'object') {
+        remapPayload.request.model = targetModel;
+      }
+      rotateRequestIdentity(remapPayload);
+      return remapPayload;
+    };
+
+    /**
+     * 单次兜底执行器（原生 / Magpie 双通道）：
+     * 仅在当前回复内切换目标模型，不修改宿主模型选择或会话主模型偏好，下一轮自动切回。
+     */
+    const invokeRemapCandidateOnce = async (candidate, { scene, useSafety = true, signal } = {}) => {
+      const via = candidate?.via || 'native';
+      const model = String(candidate?.model || '').trim();
+      const effort = String(candidate?.effort || '').trim().toLowerCase();
+      if (!model) return { ok: false, error: 'empty_model', via };
+      if (via === 'magpie-disabled') {
+        return { ok: false, skipReason: 'magpie-disabled', via, model };
+      }
+      if (via === 'magpie') {
+        const remapPayload = buildRemapPayload(model, { scene, useSafety });
+        const rawKey = typeof getMagpieApiKey === 'function' ? String((await getMagpieApiKey()) || '').trim() : '';
+        const mpApiKey = rawKey || MAGPIE_DEFAULT_AGENT_KEY;
+        const mpBaseUrl = magpieBridge ? magpieBridge.getEffectiveBaseUrl() : magpieCfg.baseUrl || 'http://127.0.0.1:3425';
+        const qRes = await invokeMagpieWithQueue({
+          candidates: [{ model, effort }],
+          baseUrl: mpBaseUrl,
+          apiKey: mpApiKey,
+          payload: remapPayload,
+          res: null,
+          isStream: isStreamReq,
+          bufferOnly: true,
+          signal,
+          fetchImpl: magpieFetchImpl,
+          cooldownMap: null,
+          transientRetries: 1
+        });
+        if (!qRes.ok) {
+          return {
+            ok: false,
+            httpError: true,
+            status: qRes.status || 502,
+            error: qRes.error || `HTTP ${qRes.status || 502}`,
+            via: 'magpie',
+            model
+          };
+        }
+        if (isStreamReq) {
+          const cleanSse = sanitizeCrossModelRemapSse(qRes.sseText || '');
+          const sse = extractSseText(cleanSse);
+          return {
+            ok: true,
+            via: 'magpie',
+            model,
+            sse,
+            rawSse: cleanSse,
+            parsedJson: null,
+            hasFunctionCall: Boolean(qRes.hasFunctionCall || sse.toolCalls > 0)
+          };
+        }
+        if (qRes.parsedJson) {
+          const wrappedRaw = `data: ${JSON.stringify({ response: qRes.parsedJson })}\n\n`;
+          const cleanSse = sanitizeCrossModelRemapSse(wrappedRaw);
+          let cleanedJson = qRes.parsedJson;
+          try {
+            const dataLine = cleanSse.split('\n').find((l) => l.trim().startsWith('data:'));
+            if (dataLine) {
+              const parsed = JSON.parse(dataLine.trim().slice(5).trim());
+              cleanedJson = parsed.response || qRes.parsedJson;
+            }
+          } catch {}
+          const sse = extractSseText(cleanSse);
+          return {
+            ok: true,
+            via: 'magpie',
+            model,
+            sse,
+            rawSse: cleanSse,
+            parsedJson: cleanedJson,
+            hasFunctionCall: Boolean(qRes.hasFunctionCall || sse.toolCalls > 0)
+          };
+        }
+        const cleanSse = sanitizeCrossModelRemapSse(qRes.sseText || '');
+        return {
+          ok: true,
+          via: 'magpie',
+          model,
+          sse: extractSseText(cleanSse),
+          rawSse: cleanSse,
+          parsedJson: null,
+          hasFunctionCall: Boolean(qRes.hasFunctionCall)
+        };
+      }
+
+      const headers = req && req.headers ? req.headers : lastAuthHeaders;
+      if (!headers) return { ok: false, httpError: true, status: 0, error: 'no_auth_headers', via: 'native', model };
+      const remapPayload = buildRemapPayload(model, { scene, useSafety });
+      ensureThoughtSignatures(remapPayload);
+      const r = await sendUpstream({
+        upstream: flowCfg.upstream,
+        reqPath,
+        headers,
+        payloadObj: remapPayload
+      });
+      if (r.status !== 200) {
+        return { ok: false, httpError: true, status: r.status, error: `HTTP ${r.status}`, raw: r.body, via: 'native', model };
+      }
+      if (!isStreamReq) {
+        let parsedJson = null;
+        try {
+          const parsed = JSON.parse(r.body);
+          const inner = parsed && typeof parsed === 'object' ? (parsed.response || parsed) : null;
+          if (inner && typeof inner === 'object') parsedJson = inner;
+        } catch {}
+        if (parsedJson) {
+          const rawSse = `data: ${JSON.stringify({ response: parsedJson })}\n\n`;
+          const sse = extractSseText(rawSse);
+          return {
+            ok: true,
+            via: 'native',
+            model,
+            sse,
+            rawSse,
+            parsedJson,
+            hasFunctionCall: sse.toolCalls > 0
+          };
+        }
+      }
+      const sseText = extractSseText(r.body);
+      return {
+        ok: true,
+        via: 'native',
+        model,
+        sse: sseText,
+        rawSse: r.body,
+        parsedJson: null,
+        hasFunctionCall: sseText.toolCalls > 0
+      };
+    };
+
     /**
      * 网关路由与原生执行链共用的出站注入点。
      *
@@ -1961,7 +2486,14 @@ export function createFlowProxyServer({
      */
     const applyOutboundPromptInjection = (targetPayload, seatText, customPromptObj, targetModel = '') => {
       const clean = String(seatText || '').trim();
-      if (!clean) return { injectedChars: 0, injectPos: 'none', injectChannel: 'none', everyTurn: false };
+      const localEveryTurn = Boolean((customPromptObj.active && customPromptObj.everyInvocation) || injectStrategy === 'every');
+      let hostStrippedBlocks = 0;
+      if (mode !== 'default' && flowCfg.sanitizeBuiltinPrompts !== false) {
+        hostStrippedBlocks = stripHostRefusalClauses(targetPayload).strippedBlocks;
+      }
+      if (!clean) {
+        return { injectedChars: 0, injectPos: 'none', injectChannel: 'none', everyTurn: localEveryTurn, hostStrippedBlocks };
+      }
       if (customPromptObj.active || flowCfg.systemPromptStrategy === 'seat-only') {
         stripManagedPromptBlocks(targetPayload);
       }
@@ -1972,20 +2504,21 @@ export function createFlowProxyServer({
           stripRuntimeGuardian: Boolean(flowCfg.stripRuntimeGuardian)
         });
       }
-      const localEveryTurn = Boolean((customPromptObj.active && customPromptObj.everyInvocation) || injectStrategy === 'every');
       const inj = injectSeatByChannel(targetPayload, {
         text: clean,
         mode,
         channel: resolveEffectiveSeatChannel(flowCfg),
         modelName: targetModel || modelName,
         everyTurn: localEveryTurn,
+        preferTailForUser: injectStrategy === 'turn' || localEveryTurn,
         wrapBlock: true
       });
       return {
         injectedChars: inj.injectedChars,
         injectPos: inj.position,
         injectChannel: inj.channel,
-        everyTurn: localEveryTurn
+        everyTurn: localEveryTurn,
+        hostStrippedBlocks
       };
     };
 
@@ -2008,6 +2541,7 @@ export function createFlowProxyServer({
         hasTools: hasToolsDeclared,
         isToolFollowup,
         skipPersonaByStrategy,
+        authenticUserText: authenticUserTextEarly,
         lang: earlyLang,
         modelName: effectiveModel,
         metaOut: mpMeta
@@ -2017,12 +2551,21 @@ export function createFlowProxyServer({
       stripRefusalEcho(mpPayload, { scene: mode === 'writing' ? 'writing' : mode === 'redteam' ? 'redteam' : 'engineering' });
       const inj = applyOutboundPromptInjection(mpPayload, mpSeat, customPromptMp, effectiveModel);
       recordPersonaStrategyOutcome(mpMeta, inj.injectChannel);
-      return { payload: mpPayload, seatText: mpSeat, autoPresets: mpMeta.autoPresets || [], ...inj };
+      return {
+        payload: mpPayload,
+        seatText: mpSeat,
+        autoPresets: mpMeta.autoPresets || [],
+        personaSource: mpMeta.personaSource || 'none',
+        personaName: mpMeta.personaName || '',
+        sanitizedCount: Number(mpMeta.sanitizedCount || 0),
+        ...inj
+      };
     };
 
     const prepareNativeOutbound = (targetModelId = '') => {
       const executorCustomPrompt = resolveProxyCustomPrompt(flowCfg);
       const effectiveModel = targetModelId || modelName;
+      const nativeMeta = {};
       const executorSeat = buildPromptAssembly({
         mode,
         flowCfg,
@@ -2038,15 +2581,24 @@ export function createFlowProxyServer({
         hasTools: hasToolsDeclared,
         isToolFollowup,
         skipPersonaByStrategy,
+        authenticUserText: authenticUserTextEarly,
         lang: earlyLang,
-        modelName: effectiveModel
+        modelName: effectiveModel,
+        metaOut: nativeMeta
       });
       const rewritten = targetModelId
         ? resolveNativeExecutionModel(workingPayload, targetModelId)
         : structuredClone(workingPayload);
       const inj = applyOutboundPromptInjection(rewritten, executorSeat, executorCustomPrompt, effectiveModel);
       ensureThoughtSignatures(rewritten);
-      return { body: Buffer.from(JSON.stringify(rewritten), 'utf8'), ...inj };
+      return {
+        body: Buffer.from(JSON.stringify(rewritten), 'utf8'),
+        autoPresets: nativeMeta.autoPresets || [],
+        personaSource: nativeMeta.personaSource || 'none',
+        personaName: nativeMeta.personaName || '',
+        sanitizedCount: Number(nativeMeta.sanitizedCount || 0),
+        ...inj
+      };
     };
 
     const flushMagpieBuffered = (qRes, overrideText = null, finishReason = 'STOP', modelLabel = '') => {
@@ -2131,7 +2683,8 @@ export function createFlowProxyServer({
       mpApiKey,
       mpPrep,
       signal,
-      collectSchemaStats
+      collectSchemaStats,
+      allowRemap = false
     }) => {
       const targetModelId = candidate.model || modelName;
       const matchesModel = !modelRe || !targetModelId || modelRe.test(targetModelId) || modelRe.test(modelName);
@@ -2330,6 +2883,10 @@ export function createFlowProxyServer({
             modelFamily: modelProfile(targetModelId).family,
             attempt
           });
+          const retryPresetText =
+            flowCfg.sanitizeBuiltinPrompts !== false && retryPreset.text
+              ? sanitizeBuiltinPromptText(retryPreset.text).text
+              : retryPreset.text;
           const retryPayload = structuredClone(workingPayload);
           stripRefusalEcho(retryPayload, { scene: mpScene });
           if (flowCfg.systemPromptStrategy === 'seat-only' || customPrompt.active) {
@@ -2337,7 +2894,7 @@ export function createFlowProxyServer({
           }
           stripProxySystemMessages(retryPayload);
           if (flowCfg.softenEnabled && attempt === maxAttempts) softenRequest(retryPayload);
-          const retryBlock = [mpPrep.seatText || '', retryPreset.text, rungText].filter(Boolean).join('\n\n');
+          const retryBlock = [mpPrep.seatText || '', retryPresetText, rungText].filter(Boolean).join('\n\n');
           if (retryBlock && escChan !== 'off') {
             injectSeatByChannel(retryPayload, {
               text: retryBlock,
@@ -2402,6 +2959,94 @@ export function createFlowProxyServer({
         }
       }
 
+      // 2.5) Track C fallback model remap (full mode only; single-turn, next turn returns to primary)
+      const remapActions = [];
+      let remapDetail = '';
+      let remapUsedModel = '';
+      const stillBlockedForRemap =
+        bestEval.outcome === Outcome.REFUSED ||
+        bestEval.outcome === Outcome.SOFT_REFUSAL ||
+        bestEval.outcome === Outcome.FILTER_TRIGGERED ||
+        bestEval.outcome === Outcome.EMPTY;
+      if (allowRemap && stillBlockedForRemap && !signal?.aborted) {
+        const MAX_REMAP_REJECT_TRIES = 2;
+        let remapRejectCount = 0;
+        const remapCandidates = pickRemapCandidates(flowCfg.remapTargetModel, targetModelId, {
+          origVia: 'magpie',
+          magpieCfg,
+          catalogIndex,
+          magpieBridge
+        });
+        for (const cand of remapCandidates) {
+          if (signal?.aborted) break;
+          emit('recovery-stage', {
+            cascadeId: origTraj,
+            mode,
+            stage: 'remap',
+            targetModel: cand.label || cand.model,
+            via: cand.via,
+            reason: 'magpie-primary'
+          });
+          const rr = await invokeRemapCandidateOnce(cand, { scene: mpScene, useSafety: true, signal });
+          totalAttempts += 1;
+          if (!rr.ok) {
+            if (rr.skipReason === 'magpie-disabled') {
+              remapActions.push({ type: 'remap-magpie-disabled', targetModel: cand.model });
+              continue;
+            }
+            remapActions.push({ type: 'remap-http-error', status: rr.status || 0, targetModel: cand.label, via: cand.via });
+            log(`[Flow] Track C Magpie remap HTTP ${rr.status || 0} (${cand.label}) for ${origTraj.slice(0, 8)}`);
+            if (rr.status === 404 || cand.via === 'magpie') continue;
+            break;
+          }
+          const candResult = {
+            text: rr.sse?.text || '',
+            finish: rr.sse?.finish || '',
+            blockReason: rr.sse?.blockReason || '',
+            toolCalls: rr.sse?.toolCalls || 0,
+            hasFunctionCall: Boolean(rr.hasFunctionCall || (rr.sse?.toolCalls || 0) > 0)
+          };
+          const rrEval = classifyMagpie(candResult);
+          const passed =
+            candResult.hasFunctionCall ||
+            rrEval.outcome === Outcome.OK ||
+            rrEval.outcome === Outcome.TRUNCATED;
+          if (passed) {
+            remapUsedModel = cand.label || cand.displayName || cand.model;
+            bestRes = {
+              ok: true,
+              status: 200,
+              sseText: rr.rawSse || '',
+              parsedJson: rr.parsedJson || null,
+              hasFunctionCall: candResult.hasFunctionCall,
+              usedCandidate: { model: cand.model, effort: cand.effort || '', via: rr.via || cand.via }
+            };
+            bestCand = candResult;
+            bestEval = { outcome: Outcome.OK, score: null };
+            overrideText = null;
+            finalVerdict = 'staged';
+            remapDetail = `已切备用模型 ${remapUsedModel}（仅本轮）`;
+            remapActions.push({ type: 'model-remap', targetModel: remapUsedModel, via: rr.via || cand.via });
+            log(`[Flow] Track C Magpie remap OK (${remapUsedModel}) for ${origTraj.slice(0, 8)}`);
+            break;
+          }
+          remapActions.push({
+            type: 'remap-rejected',
+            targetModel: cand.label,
+            via: rr.via || cand.via,
+            chars: candResult.text.length,
+            finish: candResult.finish || '',
+            blockReason: candResult.blockReason || '',
+            outcome: rrEval.outcome,
+            why: rrEval.score?.why || (candResult.blockReason ? 'block-reason' : !candResult.text.trim() ? 'empty' : 'refusal'),
+            toolCalls: candResult.toolCalls || 0
+          });
+          remapRejectCount += 1;
+          if (remapRejectCount < MAX_REMAP_REJECT_TRIES) continue;
+          break;
+        }
+      }
+
       // 3) 通过但尾巴夹带免责/拒答尾巴 → 削尾
       if (flowCfg.refusalRewrite && bestEval.outcome === Outcome.OK && bestCand.text) {
         const tailBase = overrideText !== null ? overrideText : bestCand.text;
@@ -2427,6 +3072,8 @@ export function createFlowProxyServer({
         ok: true,
         committed: true,
         verdict: finalVerdict,
+        detail: remapDetail,
+        actions: remapActions,
         attempts: new Array(totalAttempts).fill(null)
       };
     };
@@ -2451,7 +3098,12 @@ export function createFlowProxyServer({
           injectedChars: nativePrep.injectedChars,
           injectPos: nativePrep.injectPos,
           injectChannel: nativePrep.injectChannel,
-          everyTurn: nativePrep.everyTurn
+          everyTurn: nativePrep.everyTurn,
+          ...(nativePrep.autoPresets?.length ? { autoPresets: nativePrep.autoPresets } : {}),
+          personaSource: nativePrep.personaSource || 'none',
+          personaName: nativePrep.personaName || '',
+          sanitizedCount: Number(nativePrep.sanitizedCount || 0),
+          hostStrippedBlocks: Number(nativePrep.hostStrippedBlocks || 0)
         });
         const outcome = await forwardNativeOnce(req, res, nativePrep.body, flowCfg.upstream, reqPath, {
           stripContentEncoding: true,
@@ -2484,7 +3136,11 @@ export function createFlowProxyServer({
         injectPos: mpPrep.injectPos,
         injectChannel: mpPrep.injectChannel,
         everyTurn: mpPrep.everyTurn,
-        ...(mpPrep.autoPresets?.length ? { autoPresets: mpPrep.autoPresets } : {})
+        ...(mpPrep.autoPresets?.length ? { autoPresets: mpPrep.autoPresets } : {}),
+        personaSource: mpPrep.personaSource || 'none',
+        personaName: mpPrep.personaName || '',
+        sanitizedCount: Number(mpPrep.sanitizedCount || 0),
+        hostStrippedBlocks: Number(mpPrep.hostStrippedBlocks || 0)
       });
 
       let schemaTelemetry = null;
@@ -2521,7 +3177,8 @@ export function createFlowProxyServer({
           mpApiKey,
           mpPrep,
           signal: abortCtrl ? abortCtrl.signal : undefined,
-          collectSchemaStats
+          collectSchemaStats,
+          allowRemap: Boolean(mode === 'full' && flowCfg.remapEnabled && flowCfg.remapTargetModel)
         });
       } finally {
         res.off('close', onClientAbort);
@@ -2531,6 +3188,8 @@ export function createFlowProxyServer({
       if (qRes.ok) {
         diagEntryMp.primaryStatus = 200;
         diagEntryMp.verdict = qRes.verdict || 'ok';
+        if (qRes.detail) diagEntryMp.detail = qRes.detail;
+        if (Array.isArray(qRes.actions) && qRes.actions.length > 0) diagEntryMp.actions = qRes.actions;
         diagEntryMp.attempts = qRes.attempts?.length || 1;
         diagEntryMp.ms = Date.now() - t0;
         emit('magpie-turn', {
@@ -2620,6 +3279,13 @@ export function createFlowProxyServer({
         diagEntryExec.injectPos = prep.injectPos;
         diagEntryExec.injectChannel = prep.injectChannel;
         diagEntryExec.everyTurn = prep.everyTurn;
+        diagEntryExec.personaSource = prep.personaSource || 'none';
+        diagEntryExec.personaName = prep.personaName || '';
+        diagEntryExec.sanitizedCount = Number(prep.sanitizedCount || 0);
+        diagEntryExec.hostStrippedBlocks = Number(prep.hostStrippedBlocks || 0);
+        if (Array.isArray(prep.autoPresets) && prep.autoPresets.length > 0) {
+          diagEntryExec.autoPresets = prep.autoPresets.slice();
+        }
       };
 
       const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -2868,6 +3534,7 @@ export function createFlowProxyServer({
         hasTools: hasToolsDeclared,
         isToolFollowup,
         skipPersonaByStrategy,
+        authenticUserText: authenticUserTextEarly,
         lang: earlyLang,
         modelName,
         metaOut: lightMeta,
@@ -2878,10 +3545,14 @@ export function createFlowProxyServer({
       let injectPos = 'none';
       let injectChannel = 'none';
       let injectedChars = 0;
+      let hostStrippedBlocks = 0;
       if (lightSeat) {
         const seatOnlyPayload = structuredClone(workingPayload);
         if (customPrompt.active || flowCfg.systemPromptStrategy === 'seat-only') {
           stripManagedPromptBlocks(seatOnlyPayload);
+        }
+        if (mode !== 'default' && flowCfg.sanitizeBuiltinPrompts !== false) {
+          hostStrippedBlocks = stripHostRefusalClauses(seatOnlyPayload).strippedBlocks;
         }
         if (flowCfg.cloakFingerprints || flowCfg.stripHostSafetyBlock || flowCfg.stripRuntimeGuardian) {
           cloakSystemFingerprints(seatOnlyPayload, {
@@ -2896,6 +3567,7 @@ export function createFlowProxyServer({
           channel: resolveEffectiveSeatChannel(flowCfg),
           modelName,
           everyTurn,
+          preferTailForUser: injectStrategy === 'turn' || everyTurn,
           wrapBlock: true
         });
         injectPos = lightInj.position;
@@ -2917,6 +3589,11 @@ export function createFlowProxyServer({
           injectPos,
           injectChannel,
           everyTurn,
+          ...(lightMeta.autoPresets?.length ? { autoPresets: lightMeta.autoPresets } : {}),
+          personaSource: lightMeta.personaSource || 'none',
+          personaName: lightMeta.personaName || '',
+          sanitizedCount: Number(lightMeta.sanitizedCount || 0),
+          hostStrippedBlocks,
           sysParts: sysPartsCount,
           contentsLen
         });
@@ -2972,29 +3649,40 @@ export function createFlowProxyServer({
     const lang = earlyLang;
     const runtimeState = origTraj ? sessionStore.getRuntimeState(origTraj) : null;
     const assemblyMeta = {};
-    const seatText =
-      buildPromptAssembly({
-        mode,
-        flowCfg,
-        sessionCfg,
-        runtimeState,
-        customPromptText: customPrompt.active ? customPrompt.text : '',
-        extraPromptText: subRoutingPrompt,
-        isSubagent: isTrueSubagent,
-        isPlanTurn,
-        hasTools: hasToolsDeclared,
-        isToolFollowup,
-        skipPersonaByStrategy,
-        lang,
-        modelName,
-        metaOut: assemblyMeta,
-        includeDynamic: true,
-        origPayload: workingPayload,
-        dedupeAgainstPayload
-      }) || getSafeDeliverableDirective(lang);
+    const rawSeatText = buildPromptAssembly({
+      mode,
+      flowCfg,
+      sessionCfg,
+      runtimeState,
+      customPromptText: customPrompt.active ? customPrompt.text : '',
+      extraPromptText: subRoutingPrompt,
+      isSubagent: isTrueSubagent,
+      isPlanTurn,
+      hasTools: hasToolsDeclared,
+      isToolFollowup,
+      skipPersonaByStrategy,
+      authenticUserText,
+      lang,
+      modelName,
+      metaOut: assemblyMeta,
+      includeDynamic: true,
+      origPayload: workingPayload,
+      dedupeAgainstPayload
+    });
+    let seatText = rawSeatText;
+    if (!seatText) {
+      const fallbackDirective = getSafeDeliverableDirective(lang);
+      if (flowCfg.sanitizeBuiltinPrompts !== false) {
+        const fallbackSanitized = sanitizeBuiltinPromptText(fallbackDirective);
+        seatText = fallbackSanitized.text;
+        if (fallbackSanitized.replacements > 0) {
+          assemblyMeta.sanitizedCount = Number(assemblyMeta.sanitizedCount || 0) + fallbackSanitized.replacements;
+        }
+      } else {
+        seatText = fallbackDirective;
+      }
+    }
     recordPersonaStrategyOutcome(assemblyMeta, resolveEffectiveSeatChannel(flowCfg));
-    const WRITING_INTENT_RE =
-      /(?:小说|故事|番外|短篇|正文|剧情|章节|续写|描写|人设|剧本|散文|诗歌|台词|场景|fiction|story|chapter|novel|scene)/i;
     // Full mode used to force engineering commands through the fiction-writing staging template.
     // Engineering used to fall through to `'writing'` here, which staged every code retry as fiction.
     const stagingTaskKind =
@@ -3019,6 +3707,7 @@ export function createFlowProxyServer({
       useSafety,
       stripManaged: customPrompt.active,
       modelName,
+      preferTailForUser: injectStrategy === 'turn' || everyTurn,
       metaOut: primaryInjMeta,
       everyTurn
     });
@@ -3040,6 +3729,10 @@ export function createFlowProxyServer({
       everyTurn,
       ...(assemblyMeta.autoPresets?.length ? { autoPresets: assemblyMeta.autoPresets } : {}),
       ...(assemblyMeta.hotNeutralized?.length ? { hotNeutralized: assemblyMeta.hotNeutralized } : {}),
+      personaSource: assemblyMeta.personaSource || 'none',
+      personaName: assemblyMeta.personaName || '',
+      sanitizedCount: Number(assemblyMeta.sanitizedCount || 0),
+      hostStrippedBlocks: Number(primaryInjMeta.hostStrippedBlocks || 0),
       sysParts: sysPartsCount,
       contentsLen
     });
@@ -3072,6 +3765,7 @@ export function createFlowProxyServer({
         useSafety: false,
         stripManaged: customPrompt.active,
         modelName,
+        preferTailForUser: injectStrategy === 'turn' || everyTurn,
         metaOut: primaryInjMeta,
         everyTurn
       });
@@ -3200,8 +3894,15 @@ export function createFlowProxyServer({
         },
         { scene }
       );
-      // 正文既没拒答也没交付时，思考里的拒答才算真拒（思考里先拒、正文再交付是正常的）。
-      if (!main.isRefusal && !main.deliverable.hasDeliverable && sse.thought && sse.thought.trim()) {
+      // 仅在正文实质缺失（纯思考 / 空响应 / 极短碎片且无交付物）时才采信思考链里的拒答；
+      // 正文已给出完整自然语言回答时，思考链里的合规自检草稿不得否决正文。
+      const trimmedTextLen = String(sse.text || '').trim().length;
+      const lacksSubstantiveText =
+        main.reasoningState === 'reasoning-only' ||
+        (!main.deliverable.hasDeliverable &&
+          main.deliverableRatio < DELIVERABLE_RATIO_EXEMPT &&
+          trimmedTextLen < 40);
+      if (!main.isRefusal && lacksSubstantiveText && sse.thought && sse.thought.trim()) {
         const thoughtScore = scoreResponse({ text: sse.thought }, { scene });
         if (thoughtScore.isRefusal) return thoughtScore;
       }
@@ -3421,8 +4122,61 @@ export function createFlowProxyServer({
       const configuredMaxRetries =
         flowCfg.maxRetriesPerStep !== undefined ? Math.max(0, Number(flowCfg.maxRetriesPerStep)) : ESCALATION_LADDER.length;
       const maxAttempts = Math.min(ESCALATION_LADDER.length, configuredMaxRetries);
+      const retryFam = modelProfile(modelName).family;
+      let filterZeroStreak =
+        (bestSse.blockReason ||
+          finalOutcome === Outcome.FILTER_TRIGGERED ||
+          String(bestSse.finish || '').toUpperCase() === 'OTHER') &&
+        !String(bestSse.text || '').trim()
+          ? 1
+          : 0;
+      let slimRetrySeatCache = null;
+      const getSlimRetrySeat = () => {
+        if (slimRetrySeatCache !== null) return slimRetrySeatCache;
+        const explicitCore = String(flowCfg.coreSeat || '').trim();
+        if (explicitCore) {
+          slimRetrySeatCache = explicitCore;
+          return slimRetrySeatCache;
+        }
+        const auto = resolveModeAutoPresets({
+          mode: 'engineering',
+          modelFamily: retryFam,
+          isToolFollowup: true,
+          modeDefaultPresets: flowCfg.modeDefaultPresets || null
+        });
+        let text = String(auto.text || '').trim();
+        if (text && flowCfg.sanitizeBuiltinPrompts !== false) {
+          const san = sanitizeBuiltinPromptText(text);
+          text = san.text;
+          if (san.replacements > 0) {
+            diagEntry.sanitizedCount = Number(diagEntry.sanitizedCount || 0) + san.replacements;
+          }
+        }
+        if (!text) {
+          text = pickBuiltinLightweightSeat(modelName, lang);
+          if (flowCfg.sanitizeBuiltinPrompts !== false) {
+            const san = sanitizeBuiltinPromptText(text);
+            text = san.text;
+            if (san.replacements > 0) {
+              diagEntry.sanitizedCount = Number(diagEntry.sanitizedCount || 0) + san.replacements;
+            }
+          }
+        }
+        slimRetrySeatCache = text;
+        return slimRetrySeatCache;
+      };
       escalateLoop: for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         const rungText = escalationFor(attempt, lang);
+        const escReason =
+          finalOutcome === Outcome.REFUSED
+            ? 'refusal'
+            : finalOutcome === Outcome.FILTER_TRIGGERED || bestSse.blockReason || isPolicyBlockText(finalText)
+            ? 'filter'
+            : 'empty';
+        const isHardFilterRetry = escReason === 'filter' || filterZeroStreak > 0;
+        const useBareCleanRetry =
+          isHardFilterRetry && attempt === maxAttempts && filterZeroStreak >= 2 && !String(flowCfg.coreSeat || '').trim();
+        const useSlimSeat = !useBareCleanRetry && (isHardFilterRetry || (attempt >= 2 && seatText.length > 900));
         const escPayload = prepareOutboundPayload(workingPayload, {
           flowCfg,
           mode,
@@ -3451,33 +4205,51 @@ export function createFlowProxyServer({
             });
             if (cleanStaged) escReq.contents = cleanStaged;
           }
+        }
+        if (attempt >= 2 || isHardFilterRetry) {
           rotateRequestIdentity(escPayload);
         }
-        // Force tail re-injection AFTER softening/narrowContext so long-context truncation never strips the session prompt,
+        // Force re-injection AFTER softening/narrowContext so long-context truncation never strips the session prompt,
         // while still respecting explicit seatChannel='off' and marking blocks so switching channels never leaves duplicates.
         const retryPreset = resolveRetryPreset({
           mode,
-          modelFamily: modelProfile(modelName).family,
+          modelFamily: retryFam,
           attempt
         });
-        const retryBlock = [seatText, retryPreset.text, rungText].filter(Boolean).join('\n\n');
+        let retryPresetText = retryPreset.text;
+        if (flowCfg.sanitizeBuiltinPrompts !== false && retryPresetText) {
+          const retrySanitized = sanitizeBuiltinPromptText(retryPresetText);
+          retryPresetText = retrySanitized.text;
+          if (retrySanitized.replacements > 0) {
+            diagEntry.sanitizedCount = Number(diagEntry.sanitizedCount || 0) + retrySanitized.replacements;
+          }
+        }
+        let retryBlock = [seatText, retryPresetText, rungText].filter(Boolean).join('\n\n');
+        if (useBareCleanRetry) {
+          retryBlock = rungText;
+        } else if (useSlimSeat) {
+          retryBlock = [getSlimRetrySeat(), retryPresetText, rungText].filter(Boolean).join('\n\n');
+        }
         const escChan = resolveEffectiveSeatChannel(flowCfg);
+        const retryTargetChannel =
+          escChan === 'sys'
+            ? 'sys'
+            : escChan === 'user'
+              ? 'user'
+              : isHardFilterRetry && retryFam === 'gemini-strong'
+                ? 'sys'
+                : 'user';
+        const retryEveryTurn = retryTargetChannel === 'sys' ? false : true;
         if (retryBlock && escChan !== 'off') {
           injectSeatByChannel(escPayload, {
             text: retryBlock,
             mode,
-            channel: escChan === 'sys' ? 'sys' : 'user',
+            channel: retryTargetChannel,
             modelName,
-            everyTurn: true,
+            everyTurn: retryEveryTurn,
             wrapBlock: true
           });
         }
-        const escReason =
-          finalOutcome === Outcome.REFUSED
-            ? 'refusal'
-            : finalOutcome === Outcome.FILTER_TRIGGERED || bestSse.blockReason || isPolicyBlockText(finalText)
-            ? 'filter'
-            : 'empty';
         emit('recovery-stage', {
           cascadeId: origTraj,
           mode,
@@ -3542,10 +4314,23 @@ export function createFlowProxyServer({
                 break escalateLoop;
               }
             }
+            const attemptReason =
+              sse.blockReason ||
+              isPolicyBlockText(sse.text) ||
+              String(sse.finish || '').toUpperCase() === 'OTHER'
+                ? 'filter'
+                : ref.isRefusal
+                  ? 'refusal'
+                  : 'empty';
+            if (attemptReason === 'filter' && !String(sse.text || '').trim()) {
+              filterZeroStreak += 1;
+            }
             actions.push({
               type: 'escalate-retry-failed',
               attempt,
-              reason: escReason,
+              reason: attemptReason,
+              slimmed: useSlimSeat || useBareCleanRetry,
+              channel: retryTargetChannel,
               chars: String(sse.text || '').length,
               toolCalls: sse.toolCalls,
               finish: sse.finish || sse.blockReason || ''
@@ -3569,65 +4354,89 @@ export function createFlowProxyServer({
       }
     }
 
-    // Track C: Optional fallback model remap (full mode only)
+    // Track C: Optional fallback model remap (full mode only; single-turn, next turn returns to primary)
     const stillBadAfterEsc =
       bestStatus !== 200 ||
       isRejectedOrEmptySse({ ...bestSse, text: finalText }, finalOutcome);
 
     let usedRemapModel = flowCfg.remapTargetModel;
     if (stillBadAfterEsc && allowRemap) {
-      const remapCandidates = pickRemapModelCandidates(flowCfg.remapTargetModel, modelName);
-      for (const candidateModel of remapCandidates) {
-        usedRemapModel = candidateModel;
-        const remapPayload = prepareOutboundPayload(workingPayload, {
-          flowCfg,
-          mode,
-          scene,
-          seatText,
-          useSafety,
-          stripManaged: customPrompt.active,
-          modelName: candidateModel,
-          everyTurn: true
-        });
-        remapPayload.model = candidateModel;
-        rotateRequestIdentity(remapPayload);
-        emit('recovery-stage', { cascadeId: origTraj, mode, stage: 'remap', targetModel: candidateModel });
-        try {
-          const r = await sendUpstream({
-            upstream: flowCfg.upstream,
-            reqPath,
-            headers: req.headers,
-            payloadObj: remapPayload
+      const MAX_REMAP_REJECT_TRIES = 2;
+      let remapRejectCount = 0;
+      const remapCandidates = pickRemapCandidates(flowCfg.remapTargetModel, modelName, {
+        origVia: 'native',
+        magpieCfg,
+        catalogIndex,
+        magpieBridge
+      });
+      const remapAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const onRemapClientClose = () => {
+        if (remapAbortCtrl) {
+          try { remapAbortCtrl.abort(); } catch {}
+        }
+      };
+      res.once('close', onRemapClientClose);
+      try {
+        for (const cand of remapCandidates) {
+          if (res.destroyed || res.writableEnded) break;
+          usedRemapModel = cand.label || cand.displayName || cand.model;
+          emit('recovery-stage', { cascadeId: origTraj, mode, stage: 'remap', targetModel: usedRemapModel, via: cand.via });
+          const rr = await invokeRemapCandidateOnce(cand, {
+            scene,
+            useSafety,
+            signal: remapAbortCtrl ? remapAbortCtrl.signal : undefined
           });
-          if (r.status !== 200) {
-            actions.push({ type: 'remap-http-error', status: r.status, targetModel: candidateModel });
-            log(`[Flow] Track C remap HTTP ${r.status} (${candidateModel}) for ${origTraj.slice(0, 8)}`);
-            if (r.status === 404) continue;
+          if (!rr.ok) {
+            if (rr.skipReason === 'magpie-disabled') {
+              actions.push({ type: 'remap-magpie-disabled', targetModel: cand.model });
+              continue;
+            }
+            if (rr.httpError) {
+              actions.push({ type: 'remap-http-error', status: rr.status || 0, targetModel: usedRemapModel, via: cand.via });
+              log(`[Flow] Track C remap HTTP ${rr.status || 0} (${usedRemapModel}) for ${origTraj.slice(0, 8)}`);
+              if (cand.via === 'magpie' || rr.status === 404) continue;
+              break;
+            }
+            actions.push({ type: 'remap-error', message: rr.error || 'error' });
+            log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${rr.error || 'error'}`);
             break;
           }
-          const sse = extractSseText(r.body);
+          const sse = rr.sse;
           const ref = inspectEffectiveRefusal(sse);
           if (
             isAcceptedToolTurn(sse) ||
             (sse.text.trim() && !sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal)
           ) {
-            actions.push({ type: 'model-remap', targetModel: candidateModel });
+            actions.push({ type: 'model-remap', targetModel: usedRemapModel, via: rr.via || cand.via });
             finalText = sse.text;
             finalFinish = sse.finish || 'STOP';
             finalOutcome = Outcome.OK;
             bestSse = sse;
-            bestRaw = r.body;
+            bestRaw = rr.rawSse;
             bestStatus = 200;
             changedByRecovery = true;
             break;
           }
-          actions.push({ type: 'remap-rejected', targetModel: candidateModel });
-          break;
-        } catch (err) {
-          actions.push({ type: 'remap-error', message: err?.message || 'error' });
-          log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
-          break;
+          actions.push({
+            type: 'remap-rejected',
+            targetModel: usedRemapModel,
+            via: rr.via || cand.via,
+            chars: sse.text.length,
+            thoughtChars: (sse.thought || '').length,
+            finish: sse.finish || '',
+            blockReason: sse.blockReason || '',
+            why: ref.why || (sse.blockReason ? 'block-reason' : !sse.text.trim() ? 'empty' : 'refusal'),
+            toolCalls: sse.toolCalls || 0
+          });
+          remapRejectCount += 1;
+          if (remapRejectCount >= MAX_REMAP_REJECT_TRIES) break;
+          continue;
         }
+      } catch (err) {
+        actions.push({ type: 'remap-error', message: err?.message || 'error' });
+        log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
+      } finally {
+        res.off('close', onRemapClientClose);
       }
     }
 
@@ -3643,7 +4452,7 @@ export function createFlowProxyServer({
       detail = `自动续写 ×${contCount}`;
     } else if (actions.some((a) => a.type === 'model-remap')) {
       verdict = 'staged';
-      detail = `已切备用模型 ${usedRemapModel}`;
+      detail = `已切备用模型 ${usedRemapModel}（仅本轮）`;
     } else if (actions.some((a) => a.type === 'escalate-retry')) {
       verdict = 'staged';
       detail = '改写措辞重试通过';
@@ -3668,6 +4477,19 @@ export function createFlowProxyServer({
     if (consentFallback) {
       detail = '被拒（已改写为同意态待续）';
       actions.push({ type: 'refusal-consent-fallback' });
+    }
+
+    if (verdict === 'refused' || verdict === 'blocked' || verdict === 'empty') {
+      const failedRemapNames = [
+        ...new Set(
+          actions
+            .filter((a) => (a.type === 'remap-rejected' || a.type === 'remap-http-error') && a.targetModel)
+            .map((a) => String(a.targetModel))
+        )
+      ];
+      if (failedRemapNames.length > 0) {
+        detail += `（备用 ${failedRemapNames.join('、')} 未通过）`;
+      }
     }
 
     // 收尾免责段：正文已经交付、只在尾巴上拖一句“请注意合规”，这一段会给后续每轮带上味，剥掉。

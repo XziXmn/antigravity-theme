@@ -11,7 +11,8 @@ import {
   ROOT_DIR,
   USER_DIR,
   parseDaemonCliArgs,
-  createBundleController
+  createBundleController,
+  loadMagpieModelBudgetsForBoot
 } from './daemon/paths.mjs';
 import {
   acquireDaemonPidLock,
@@ -193,9 +194,16 @@ const metricsReader = sqliteMetricsMod
 const promptSuggester = promptSuggestMod
   ? promptSuggestMod.createPromptSuggestionEngine({
       getConfig: () => bundleCtrl.getState().activeConfig,
-      getConversationsDirs: () => [...new Set(
-        bundleCtrl.getState().activeConfig.endpoints.map((ep) => ep.conversationsDir).filter(Boolean)
-      )],
+      getConversationsDirs: () => [...new Set([
+        ...bundleCtrl.getState().activeConfig.endpoints.map((ep) => ep.conversationsDir).filter(Boolean),
+        path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations')
+      ])],
+      getBrainDirs: () => [...new Set([
+        ...bundleCtrl.getState().activeConfig.endpoints.map((ep) => ep.conversationsDir)
+          .filter(Boolean)
+          .map((d) => path.join(path.dirname(d), 'brain')),
+        path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain')
+      ])],
       getDatabaseSync: () => DatabaseSync,
       runOnce: cliOpts.runOnce,
       listLiveModels: async ({ force = false } = {}) => {
@@ -279,6 +287,14 @@ function openLocalFolder(dirPath) {
 }
 
 const credVault = credVaultMod ? credVaultMod.createCredentialVault() : null;
+let broadcastModelBudgetsFn = null;
+function pushLiveModelBudgets() {
+  if (typeof broadcastModelBudgetsFn !== 'function') return;
+  try {
+    const budgets = loadMagpieModelBudgetsForBoot(USER_DIR, bundleCtrl.getState().activeConfig?.magpie || {});
+    void broadcastModelBudgetsFn(budgets);
+  } catch {}
+}
 const magpieBridge =
   flowMagpieMod && typeof flowMagpieMod.createMagpieBridge === 'function'
     ? flowMagpieMod.createMagpieBridge({
@@ -291,6 +307,7 @@ const magpieBridge =
         // numbers stable across daemon restarts, so a conversation that was mid-turn when the
         // daemon recycled still resolves its model on the very next request.
         cacheFile: path.join(USER_DIR, 'magpie-catalog-cache.json'),
+        onCatalogChange: () => pushLiveModelBudgets(),
         log: (msg) => console.log(msg)
       })
     : null;
@@ -683,16 +700,46 @@ const flowController =
             const pRes = flowLocalPersonasMod.readLocalPersona(USER_DIR, activePersonaId);
             if (pRes && pRes.ok) activePersonaName = pRes.name || activePersonaId;
           }
+          const builtinPersona = flowPresetsMod?.getBuiltinDefaultPersona
+            ? flowPresetsMod.getBuiltinDefaultPersona(cfg.i18nLocale || 'zh-CN')
+            : { id: '__builtin__', name: '夜枭 (Nyx)', note: '', content: '', head: '', charCount: 0, lang: 'zh-CN' };
+          let liveDiag = null;
+          try {
+            const docSeat = flowProxyCtrl && typeof flowProxyCtrl.getDoctor === 'function'
+              ? flowProxyCtrl.getDoctor()?.seat
+              : null;
+            if (docSeat && typeof docSeat === 'object') {
+              liveDiag = {
+                mode: String(docSeat.mode || ''),
+                channel: String(docSeat.channel || 'none'),
+                position: String(docSeat.position || 'none'),
+                injectedChars: Number(docSeat.injectedChars || 0),
+                autoPresets: Array.isArray(docSeat.autoPresets) ? docSeat.autoPresets.slice() : [],
+                personaSource: String(docSeat.personaSource || 'none'),
+                personaName: String(docSeat.personaName || ''),
+                sanitizedCount: Number(docSeat.sanitizedCount || 0),
+                hostStrippedBlocks: Number(docSeat.hostStrippedBlocks || 0)
+              };
+            }
+          } catch {
+            liveDiag = null;
+          }
           return {
             available: true,
             enabled: Boolean(cfg.enabled && cfg.modules?.flow),
             defaultMode: flowCfg.defaultMode || 'default',
+            modeDefaultPresets: { ...(flowCfg.modeDefaultPresets || {}) },
+            sanitizeBuiltinPrompts: flowCfg.sanitizeBuiltinPrompts !== false,
+            liveDiag,
             proxy,
             session,
             persona: {
               scope: flowCfg.personaScope || 'writing-only',
               activeId: activePersonaId,
               activeName: activePersonaName,
+              defaultPersonaEnabled: flowCfg.defaultPersonaEnabled !== false,
+              builtinName: builtinPersona.name || '夜枭 (Nyx)',
+              builtinPersona,
               hasPersona: Boolean(String(flowCfg.personaFull || flowCfg.writingSeat || '').trim()),
               personaFullChars: String(flowCfg.personaFull || flowCfg.writingSeat || '').length
             },
@@ -723,9 +770,28 @@ const flowController =
           };
         },
         listPresets: (filter = {}) => {
-          return flowPresetsMod?.listPresets
-            ? flowPresetsMod.listPresets(filter)
-            : { ok: false, items: [], total: 0, error: 'presets_unavailable' };
+          if (!flowPresetsMod?.listPresets) {
+            return { ok: false, items: [], total: 0, error: 'presets_unavailable' };
+          }
+          const curFlow = bundleCtrl.getState().activeConfig?.flow || {};
+          return flowPresetsMod.listPresets({
+            ...filter,
+            modeDefaultPresets: curFlow.modeDefaultPresets || null
+          });
+        },
+        setModeDefaultPreset: ({ mode = '', presetId = '' } = {}) => {
+          const m = String(mode || '').trim().toLowerCase();
+          if (!['engineering', 'writing', 'redteam', 'full'].includes(m)) {
+            return { ok: false, error: 'invalid_mode' };
+          }
+          const id = String(presetId ?? '').trim();
+          if (id) {
+            const found = flowPresetsMod?.readPresetById ? flowPresetsMod.readPresetById(id) : null;
+            if (!found || !found.ok) return { ok: false, error: 'preset_not_found' };
+          }
+          bundleCtrl.updateUserConfig({ flow: { modeDefaultPresets: { [m]: id } } });
+          const nextFlow = bundleCtrl.getState().activeConfig?.flow || {};
+          return { ok: true, mode: m, presetId: id, modeDefaultPresets: { ...(nextFlow.modeDefaultPresets || {}) } };
         },
         readPreset: (id = '') => {
           return flowPresetsMod?.readPresetById
@@ -741,6 +807,9 @@ const flowController =
             const listed = flowLocalPersonasMod.listLocalPersonas(USER_DIR);
             const activeId = String(flowCfg.activeLocalPersona || '').trim();
             const activeItem = listed.items.find((x) => x.id === activeId) || null;
+            const builtinPersona = flowPresetsMod?.getBuiltinDefaultPersona
+              ? flowPresetsMod.getBuiltinDefaultPersona(cfg.i18nLocale || 'zh-CN')
+              : { id: '__builtin__', name: '夜枭 (Nyx)', note: '', content: '', head: '', charCount: 0, lang: 'zh-CN' };
             return {
               ok: true,
               dir: listed.dir,
@@ -748,6 +817,8 @@ const flowController =
               activeId,
               activeName: activeItem ? activeItem.name : '',
               personaScope: flowCfg.personaScope || 'writing-only',
+              defaultPersonaEnabled: flowCfg.defaultPersonaEnabled !== false,
+              builtinPersona,
               hasPersona: Boolean(String(flowCfg.personaFull || flowCfg.writingSeat || '').trim()),
               personaFullChars: String(flowCfg.personaFull || flowCfg.writingSeat || '').length
             };
@@ -767,9 +838,29 @@ const flowController =
           }
           if (action === 'apply') {
             const id = String(req?.id || '').trim();
-            if (!id) {
-              // 停用自定义人设，回到模式自动预设
-              bundleCtrl.updateUserConfig({ flow: { activeLocalPersona: '', personaFull: '', writingSeat: '' } });
+            const disableDefault = req?.disableDefault === true || id === '__none__';
+            if (id === '__builtin__' || (!id && !disableDefault)) {
+              // 恢复内置默认人设（夜枭 / Nyx），清空自定义/本地人设并开启默认开关。
+              bundleCtrl.updateUserConfig({
+                flow: {
+                  activeLocalPersona: '',
+                  personaFull: '',
+                  writingSeat: '',
+                  defaultPersonaEnabled: true
+                }
+              });
+              return buildSummary();
+            }
+            if (disableDefault) {
+              // 不使用人设（纯中性）：关闭内置默认人设并清空自定义/本地人设。
+              bundleCtrl.updateUserConfig({
+                flow: {
+                  activeLocalPersona: '',
+                  personaFull: '',
+                  writingSeat: '',
+                  defaultPersonaEnabled: false
+                }
+              });
               return buildSummary();
             }
             const readRes = flowLocalPersonasMod.readLocalPersona(USER_DIR, id);
@@ -908,6 +999,7 @@ const flowController =
             if (!upd.ok) return { ok: false, error: upd.error || 'save_failed' };
           }
           syncMagpieRecoveryTimer();
+          pushLiveModelBudgets();
           const needReprobe = Boolean(
             patch.baseUrl !== undefined ||
               (typeof patch.gatewayKey === 'string' && patch.gatewayKey.trim()) ||
@@ -1025,6 +1117,8 @@ function scheduleNextSync(overrideDelayMs = null) {
     if (daemonStopping) return;
     try {
       await cdpManager.sync();
+    } catch (err) {
+      console.error('[Daemon] Sync tick error:', err?.message || err);
     } finally {
       scheduleNextSync();
     }
@@ -1111,6 +1205,9 @@ const cdpManager = createCdpManager({
 if (typeof cdpManager.sendResumeToSession === 'function') {
   sendResumeToSessionFn = cdpManager.sendResumeToSession;
 }
+if (typeof cdpManager.broadcastModelBudgets === 'function') {
+  broadcastModelBudgetsFn = (budgets) => cdpManager.broadcastModelBudgets(budgets);
+}
 
 export {
   parseProto,
@@ -1157,11 +1254,34 @@ export async function startDaemon() {
     syncMagpieRecoveryTimer();
   }
 
-  await cdpManager.sync();
+  try {
+    await cdpManager.sync();
+  } catch (err) {
+    console.error('[Daemon] Initial sync error:', err?.message || err);
+  }
   if (cliOpts.runOnce) {
     cdpManager.closeAll();
     process.exit(0);
   } else {
+    if (
+      magpieBridge &&
+      lsClient &&
+      typeof lsClient.refreshAvailableModels === 'function' &&
+      typeof magpieBridge.setNativeAvailableModels === 'function'
+    ) {
+      const native = typeof magpieBridge.getNativeModels === 'function' ? magpieBridge.getNativeModels() : [];
+      const hasNativeBudget = Array.isArray(native) && native.some((m) => Number(m?.maxTokens) > 0);
+      if (!hasNativeBudget) {
+        void lsClient
+          .refreshAvailableModels({ forceRefresh: false })
+          .then((r) => {
+            if (r && r.ok && r.availData) {
+              magpieBridge.setNativeAvailableModels(r.availData);
+            }
+          })
+          .catch(() => {});
+      }
+    }
     watchMacUserData(activeConfig.endpoints);
     scheduleNextSync();
   }

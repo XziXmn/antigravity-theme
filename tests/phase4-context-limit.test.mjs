@@ -20,7 +20,14 @@ import { fileURLToPath } from 'node:url';
 
 import { DatabaseSync } from 'node:sqlite';
 
-import { clampMagpieTokenBudget, lookupMagpieModelContextWindow, magpieBaseKeyForModel } from '../core/flow/magpie-client.mjs';
+import {
+  clampMagpieTokenBudget,
+  createMagpieBridge,
+  lookupMagpieModelContextWindow,
+  magpieBaseKeyForModel
+} from '../core/flow/magpie-client.mjs';
+import { extractNativeOrchestratorMeta } from '../core/flow/plan-execute.mjs';
+import { createLanguageServerClient } from '../core/daemon/ls-client.mjs';
 import { loadMagpieModelBudgetsForBoot, sanitizeConfigPatch } from '../core/daemon/paths.mjs';
 import { createMetricsReader, resolveContextLimitWithSource } from '../core/daemon/sqlite-metrics.mjs';
 import { buildTurnSummaries, buildMetricsTooltipHtml, shortModelDisplaySafe } from '../core/daemon/telemetry-renderer.mjs';
@@ -1332,4 +1339,345 @@ test('shortModelDisplaySafe: regex cleans published and gateway model labels', (
   for (const [input, expected] of cases) {
     assert.equal(shortModelDisplaySafe(input), expected, `unexpected clean result for ${JSON.stringify(input)}`);
   }
+});
+
+/* -------------------------------------------------------------------------------------------- */
+/* 9. 原生与 Magpie 上下文预算自动采集                                                            */
+/* -------------------------------------------------------------------------------------------- */
+
+test('orchestrator: extractNativeOrchestratorMeta extracts native context budgets from direct and wrapped payloads', () => {
+  const models = {
+    'gemini-4-neon-xhigh': {
+      model: 'MODEL_PLACEHOLDER_M535',
+      displayName: 'Gemini 4 Neon (Extra High)',
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+      modelExperiments: {
+        experiments: {
+          'plan-execute-config': { stringValue: JSON.stringify({ executionModel: 'MODEL_PLACEHOLDER_M1000' }) }
+        }
+      }
+    },
+    'gemini-2.5-flash': {
+      model: 'MODEL_PLACEHOLDER_M766',
+      displayName: 'Gemini 2.5 Flash',
+      contextWindow: 1048576,
+      outputTokenLimit: 65535
+    },
+    'gemini-3.1-flash-image': {
+      model: 'MODEL_PLACEHOLDER_M800',
+      displayName: 'Gemini 3.1 Flash Image',
+      maxTokens: 65536,
+      maxOutputTokens: 65536
+    }
+  };
+  const direct = extractNativeOrchestratorMeta({
+    models,
+    agentModelSorts: [{ groups: [{ modelIds: ['gemini-4-neon-xhigh'] }] }],
+    defaultAgentModelId: 'gemini-4-neon-xhigh'
+  });
+  const neon = direct.nativeModels.find((m) => m.id === 'gemini-4-neon-xhigh');
+  assert.equal(neon.maxTokens, 1048576);
+  assert.equal(neon.maxOutputTokens, 262144);
+  assert.equal(neon.placeholder, 'MODEL_PLACEHOLDER_M535');
+  const flash = direct.nativeModels.find((m) => m.id === 'gemini-2.5-flash');
+  assert.equal(flash.maxTokens, 1048576);
+  assert.equal(flash.maxOutputTokens, 65535);
+  const image = direct.nativeModels.find((m) => m.id === 'gemini-3.1-flash-image');
+  assert.equal(image.maxTokens, 65536);
+  assert.equal(image.maxOutputTokens, 65536);
+
+  // 真实 LS 响应把 models 包在 response 信封里，行为必须一致。
+  const wrapped = extractNativeOrchestratorMeta({
+    response: { models, defaultAgentModelId: 'gemini-4-neon-xhigh' }
+  });
+  assert.equal(wrapped.nativeModels.find((m) => m.id === 'gemini-4-neon-xhigh').maxTokens, 1048576);
+  assert.equal(wrapped.nativeModels.find((m) => m.id === 'gemini-4-neon-xhigh').placeholder, 'MODEL_PLACEHOLDER_M535');
+  assert.equal(wrapped.defaultPrimary.id, 'gemini-4-neon-xhigh');
+
+  // 未声明预算的模型不得被塞入伪造数值。
+  const bare = extractNativeOrchestratorMeta({
+    models: { 'gemini-4-hydrogen-medium': { model: 'MODEL_PLACEHOLDER_M669' } }
+  });
+  assert.equal('maxTokens' in bare.nativeModels[0], false);
+  assert.equal('maxOutputTokens' in bare.nativeModels[0], false);
+});
+
+test('orchestrator: magpie bridge persists nativeModels with budgets and notifies on budget changes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-native-budget-'));
+  try {
+    const cacheFile = path.join(dir, 'magpie-catalog-cache.json');
+    const cfg = { enabled: true, baseUrl: 'http://127.0.0.1:3425' };
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('/api/hello')) {
+        return { ok: true, json: async () => ({ version: '1.0.0' }) };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          data: [{ id: 'deepseek/v4.1', name: 'DeepSeek V4.1', context_window: 200000, max_output_tokens: 20000 }]
+        })
+      };
+    };
+    let changes = 0;
+    const bridge = createMagpieBridge({
+      cacheFile,
+      getConfig: () => cfg,
+      fetchImpl,
+      onCatalogChange: () => {
+        changes += 1;
+      }
+    });
+    assert.equal(bridge.getNativeModels().length, 0);
+
+    bridge.setNativeAvailableModels({
+      models: {
+        'gemini-4-neon-xhigh': {
+          model: 'MODEL_PLACEHOLDER_M535',
+          displayName: 'Gemini 4 Neon (Extra High)',
+          maxTokens: 1048576,
+          maxOutputTokens: 262144
+        }
+      }
+    });
+    assert.equal(changes, 1, 'first native list notifies');
+    assert.equal(bridge.getNativeModels()[0].maxTokens, 1048576);
+    assert.equal(bridge.getNativeModels()[0].maxOutputTokens, 262144);
+
+    // 模型 id 未变但预算变化也不能被判成无变化。
+    bridge.setNativeAvailableModels({
+      models: {
+        'gemini-4-neon-xhigh': {
+          model: 'MODEL_PLACEHOLDER_M535',
+          displayName: 'Gemini 4 Neon (Extra High)',
+          maxTokens: 2097152,
+          maxOutputTokens: 262144
+        }
+      }
+    });
+    assert.equal(changes, 2, 'budget change notifies');
+    assert.equal(bridge.getNativeModels()[0].maxTokens, 2097152);
+
+    bridge.setNativeAvailableModels({
+      models: {
+        'gemini-4-neon-xhigh': {
+          model: 'MODEL_PLACEHOLDER_M535',
+          displayName: 'Gemini 4 Neon (Extra High)',
+          maxTokens: 2097152,
+          maxOutputTokens: 262144
+        }
+      }
+    });
+    assert.equal(changes, 2, 'identical list stays silent');
+
+    const onDisk = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(onDisk.nativeModels[0].id, 'gemini-4-neon-xhigh');
+    assert.equal(onDisk.nativeModels[0].maxTokens, 2097152);
+
+    let restoredChanges = 0;
+    const restored = createMagpieBridge({
+      cacheFile,
+      getConfig: () => cfg,
+      fetchImpl,
+      onCatalogChange: () => {
+        restoredChanges += 1;
+      }
+    });
+    assert.equal(restored.getNativeModels()[0].id, 'gemini-4-neon-xhigh');
+    assert.equal(restored.getNativeModels()[0].maxOutputTokens, 262144);
+
+    await restored.probe({ force: true });
+    assert.ok(restoredChanges >= 1, 'successful probe notifies the live budget hook');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator: boot budgets merge native and Magpie models with Magpie winning and bad budgets skipped', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-boot-merge-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const magpieModel = {
+    id: 'commandcode-plan/deepseek/deepseek-v4.1-flash',
+    displayName: 'DeepSeek V4.1 Flash · Command Code Plan',
+    contextWindow: 500000,
+    maxOutputTokens: 50000
+  };
+  const baseKey = magpieBaseKeyForModel(magpieModel.id);
+  fs.writeFileSync(
+    path.join(dir, 'magpie-catalog-cache.json'),
+    JSON.stringify({
+      models: [
+        magpieModel,
+        { id: 'gemini-4-neon-xhigh', displayName: 'Gemini 4 Neon (Extra High)', contextWindow: 200000, maxOutputTokens: 20000 }
+      ],
+      slotMap: { [`${baseKey}-max`]: 1018 },
+      nativeModels: [
+        {
+          id: 'gemini-4-neon-xhigh',
+          placeholder: 'MODEL_PLACEHOLDER_M535',
+          displayName: 'Gemini 4 Neon (Extra High)',
+          maxTokens: 1048576,
+          maxOutputTokens: 262144
+        },
+        {
+          id: 'gemini-2.5-flash',
+          placeholder: 'MODEL_PLACEHOLDER_M766',
+          displayName: 'Gemini 2.5 Flash',
+          maxTokens: 1048576,
+          maxOutputTokens: 65535
+        },
+        {
+          id: 'gemini-3.1-flash-image',
+          placeholder: 'MODEL_PLACEHOLDER_M800',
+          displayName: 'Gemini 3.1 Flash Image',
+          maxTokens: 65536,
+          maxOutputTokens: 65536
+        },
+        { id: 'gemini-no-budget', placeholder: 'MODEL_PLACEHOLDER_M801', displayName: 'No Budget' }
+      ]
+    })
+  );
+  const budgets = loadMagpieModelBudgetsForBoot(dir, {});
+  const flashBudget = { maxTokens: 1048576, maxOutputTokens: 65535 };
+  assert.deepEqual(budgets['gemini-2.5-flash'], flashBudget);
+  assert.deepEqual(budgets['Gemini 2.5 Flash'], flashBudget);
+  assert.deepEqual(budgets.MODEL_PLACEHOLDER_M766, flashBudget);
+  assert.deepEqual(budgets[1766], flashBudget);
+  assert.deepEqual(budgets['gemini-4-neon-xhigh'], { maxTokens: 200000, maxOutputTokens: 20000 }, 'Magpie overwrites native key');
+  assert.deepEqual(
+    budgets['Gemini 4 Neon (Extra High)'],
+    { maxTokens: 200000, maxOutputTokens: 20000 },
+    'Magpie overwrites native displayName'
+  );
+  assert.deepEqual(budgets.MODEL_PLACEHOLDER_M535, { maxTokens: 1048576, maxOutputTokens: 262144 });
+  assert.equal(budgets['gemini-3.1-flash-image'], undefined, 'image model with out >= ctx is skipped');
+  assert.equal(budgets[1800], undefined, 'invalid image placeholder must not leak into budgets');
+  assert.equal(budgets['gemini-no-budget'], undefined, 'missing budget is skipped');
+  assert.deepEqual(budgets.MODEL_PLACEHOLDER_M1018, { maxTokens: 500000, maxOutputTokens: 50000 });
+  assert.deepEqual(budgets[2018], { maxTokens: 500000, maxOutputTokens: 50000 });
+});
+
+test('orchestrator: auto mode uses native budgets and enum aliases for dual-model sessions', () => {
+  const { api } = loadContextLimitModule({
+    boot: {
+      magpieModelBudgets: {
+        'gemini-4-neon-xhigh': { maxTokens: 1048576, maxOutputTokens: 262144 },
+        'deepseek/deepseek-v4.1-flash': { maxTokens: 1000000, maxOutputTokens: 128000 },
+        'codex/gpt-6.3-astra': { maxTokens: 200000, maxOutputTokens: 56000 },
+        'gemini-2.5-flash': { maxTokens: 1048576, maxOutputTokens: 65535 }
+      }
+    }
+  });
+  api.setModelEnumAliases({
+    1535: ['gemini-4-neon-xhigh', 'Gemini 4 Neon (Extra High)'],
+    2041: ['deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash · CommandCode (Max)'],
+    2024: ['codex/gpt-6.3-astra', 'GPT-6.3 Astra (Medium)'],
+    42: ['gemini-2.5-flash', 'Gemini 2.5 Flash']
+  });
+  assert.equal(api.getStatus().budgetCount, 4);
+  assert.equal(api.getStatus().aliasCount, 4);
+
+  // 双模型：原生 1535 + Magpie 2041 均通过别名查得真实预算 → 自动挡注入安全输入上限 786432。
+  const dualOk = { plannerConfig: { planModel: 1535, planExecuteConfig: { executionModel: 2041 } } };
+  const patchedDual = api.patchResolveConfig(dualOk, {});
+  assert.equal(patchedDual.checkpointConfig?.maxTokenLimit, 786432);
+  assert.equal(patchedDual.checkpointConfig?.tokenThreshold, 786432);
+
+  // 双模型其中一方预算过小（144000）：自动挡保持不动，手动档按最小安全输入夹取。
+  const dualSmall = { plannerConfig: { planModel: 1535, planExecuteConfig: { executionModel: 2024 } } };
+  assert.equal(api.patchResolveConfig(dualSmall, {}), dualSmall);
+  api.setGlobalLimit(500000, { silent: true });
+  assert.equal(api.patchResolveConfig(dualSmall, {}).checkpointConfig?.maxTokenLimit, 144000);
+  api.setGlobalLimit(0, { silent: true });
+
+  // 单模型：自动挡按该模型预算夹取，手动 1M 同样被夹到 786432。
+  const singleNative = { plannerConfig: { planModel: 1535, planExecuteConfig: { executionModel: '0' } } };
+  assert.equal(api.patchResolveConfig(singleNative, {}).checkpointConfig?.maxTokenLimit, 786432);
+  api.setGlobalLimit(1000000, { silent: true });
+  assert.equal(api.patchResolveConfig(singleNative, {}).checkpointConfig?.maxTokenLimit, 786432);
+  api.setGlobalLimit(0, { silent: true });
+
+  // protobuf-es v2 对象形态的 requestedModel 与 executionModel 均可正确解析。
+  const protoRequested = {
+    plannerConfig: {
+      requestedModel: { model: 42 },
+      planExecuteConfig: { executionModel: '0' }
+    }
+  };
+  assert.equal(api.patchResolveConfig(protoRequested, {}).checkpointConfig?.maxTokenLimit, 983041);
+
+  const protoDual = {
+    plannerConfig: {
+      planModel: 1535,
+      planExecuteConfig: { executionModel: { choice: { case: 'model', value: 2041 } } }
+    }
+  };
+  assert.equal(api.patchResolveConfig(protoDual, {}).checkpointConfig?.maxTokenLimit, 786432);
+});
+
+test('orchestrator: ls-client refreshAvailableModels unwraps response envelope and skips GetUserStatus when non-forced', async () => {
+  const calls = [];
+  const ls = createLanguageServerClient({
+    discoverCandidatesFn: () => [
+      { host: '127.0.0.1', port: 59993, address: '127.0.0.1:59993', csrfToken: 'tok', pid: 2003 }
+    ],
+    fetchImpl: async (url, init) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      if (url.includes('GetAvailableModels')) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              models: {
+                'gemini-4-neon-xhigh': {
+                  model: 'MODEL_PLACEHOLDER_M535',
+                  maxTokens: 1048576,
+                  maxOutputTokens: 262144
+                }
+              }
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+  });
+
+  const r = await ls.refreshAvailableModels({ forceRefresh: false });
+  assert.equal(r.ok, true);
+  assert.equal(r.modelCount, 1);
+  assert.equal(r.availData.models['gemini-4-neon-xhigh'].maxTokens, 1048576);
+  assert.deepEqual(
+    calls.find((c) => c.url.includes('GetAvailableModels')).body,
+    { forceRefresh: false }
+  );
+  assert.equal(
+    calls.filter((c) => c.url.includes('GetUserStatus')).length,
+    0,
+    'non-forced refresh must not trigger an extra GetUserStatus round trip'
+  );
+
+  const forcedCalls = [];
+  const forceLs = createLanguageServerClient({
+    discoverCandidatesFn: () => [
+      { host: '127.0.0.1', port: 59994, address: '127.0.0.1:59994', csrfToken: 'tok', pid: 2004 }
+    ],
+    fetchImpl: async (url, init) => {
+      forcedCalls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      if (url.includes('GetAvailableModels')) {
+        return new Response(JSON.stringify({ response: { models: {} } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+  });
+  await forceLs.refreshAvailableModels();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    forcedCalls.find((c) => c.url.includes('GetAvailableModels')).body,
+    { forceRefresh: true }
+  );
+  assert.ok(
+    forcedCalls.some((c) => c.url.includes('GetUserStatus')),
+    'forced refresh keeps the historical GetUserStatus side effect'
+  );
 });

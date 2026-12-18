@@ -120,10 +120,12 @@ async function defaultFetchJson(url, { timeoutMs = 10000, headers = {} } = {}) {
   return await res.json();
 }
 
-async function defaultFetchBuffer(url, { timeoutMs = 15000 } = {}) {
+async function defaultFetchBuffer(url, { timeoutMs = 15000, signal = null } = {}) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const reqSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
   const res = await fetch(url, {
     headers: { 'User-Agent': 'antigravity-theme-updater', 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-    signal: AbortSignal.timeout(timeoutMs)
+    signal: reqSignal
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} for ${url}`);
@@ -281,18 +283,35 @@ export async function checkForUpdates({
   };
 }
 
-function copyDirRecursive(src, dest) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const item of fs.readdirSync(src)) {
+function copyDirRecursive(src, dest, fsImpl = fs) {
+  fsImpl.mkdirSync(dest, { recursive: true });
+  for (const item of fsImpl.readdirSync(src)) {
     const s = path.join(src, item);
     const d = path.join(dest, item);
-    const st = fs.statSync(s);
+    const st = fsImpl.statSync(s);
     if (st.isDirectory()) {
-      copyDirRecursive(s, d);
+      copyDirRecursive(s, d, fsImpl);
     } else {
-      fs.copyFileSync(s, d);
+      fsImpl.copyFileSync(s, d);
     }
   }
+}
+
+async function renameDirWithRetry(src, dest, { fsImpl = fs, maxRetries = 4, retryDelayMs = 40 } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      fsImpl.renameSync(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = err?.code;
+      const retryable = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
+      if (!retryable || attempt === maxRetries) throw err;
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+    }
+  }
+  throw lastErr;
 }
 
 function verifyBufferSha256(buf, expectedSha256) {
@@ -310,16 +329,31 @@ function verifyBufferSha256(buf, expectedSha256) {
   return { ok: false, actual };
 }
 
-async function runPool(items, concurrency, workerFn) {
+async function runPool(items, concurrency, workerFn, { signal = null, onError = null } = {}) {
   let idx = 0;
+  let firstErr = null;
+  const isAborted = () => Boolean(firstErr || signal?.aborted);
   const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (idx < items.length) {
+    while (!isAborted() && idx < items.length) {
       const cur = items[idx];
       idx += 1;
-      await workerFn(cur);
+      try {
+        await workerFn(cur, { isAborted });
+      } catch (err) {
+        if (!firstErr) {
+          firstErr = err;
+          if (typeof onError === 'function') {
+            try {
+              onError(err);
+            } catch {}
+          }
+        }
+        return;
+      }
     }
   });
-  await Promise.all(runners);
+  await Promise.allSettled(runners);
+  if (firstErr) throw firstErr;
 }
 
 export async function applyPluginUpdate({
@@ -327,14 +361,15 @@ export async function applyPluginUpdate({
   ref = UPDATE_REPO.branch,
   fetchJson = defaultFetchJson,
   fetchBuffer = defaultFetchBuffer,
-  scheduleRestart = true
+  scheduleRestart = true,
+  fsImpl = fs
 } = {}) {
   const cleanRef = /^[a-zA-Z0-9._/-]{1,64}$/.test(String(ref || '')) ? String(ref) : UPDATE_REPO.branch;
   const installed = readInstalledManifest(targetDir);
   const targetCore = path.join(targetDir, 'core');
   const backupsDir = path.join(targetDir, 'backups');
   const targetPrev = path.join(targetDir, 'core.prev');
-  const stageDir = path.join(targetDir, `.update-stage-${Date.now()}`);
+  const stageDir = path.join(targetDir, `.update-stage-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
 
   try {
     // Pin the whole download to one commit. Reading a branch name per file lets a push that lands
@@ -384,63 +419,75 @@ export async function applyPluginUpdate({
     });
 
     const stageCore = path.join(stageDir, 'core');
-    fs.mkdirSync(stageCore, { recursive: true });
+    fsImpl.mkdirSync(stageCore, { recursive: true });
 
     const verifiedManifestFiles = {};
     let reusedCount = 0;
     let downloadedCount = 0;
-    await runPool(selectedEntries, 6, async ([rel, meta]) => {
-      if (!meta || typeof meta.sha256 !== 'string') {
-        throw new Error(`Missing sha256 metadata for core/${rel}`);
-      }
-      const dstPath = path.join(stageCore, rel);
-      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
-
-      // Files whose local bytes already match the remote hash never need a round trip. On a normal
-      // release this turns ~70 HTTPS requests into a handful, which is the difference between a
-      // two-second update and one that dies on a slow link.
-      let check = null;
-      const localPath = path.join(targetCore, rel);
-      try {
-        if (fs.existsSync(localPath)) {
-          check = verifyBufferSha256(fs.readFileSync(localPath), meta.sha256);
+    const poolAbort = new AbortController();
+    await runPool(
+      selectedEntries,
+      6,
+      async ([rel, meta], { isAborted }) => {
+        if (isAborted()) return;
+        if (!meta || typeof meta.sha256 !== 'string') {
+          throw new Error(`Missing sha256 metadata for core/${rel}`);
         }
-      } catch {
-        check = null;
-      }
-      if (check?.ok) {
-        reusedCount += 1;
-      } else {
-        check = null;
-        let rawBuf = null;
+        const dstPath = path.join(stageCore, rel);
+        fsImpl.mkdirSync(path.dirname(dstPath), { recursive: true });
+
+        // Files whose local bytes already match the remote hash never need a round trip. On a normal
+        // release this turns ~70 HTTPS requests into a handful, which is the difference between a
+        // two-second update and one that dies on a slow link.
+        let check = null;
+        const localPath = path.join(targetCore, rel);
         try {
-          rawBuf = await withFetchRetry(() =>
-            fetchBuffer(buildRawGitHubUrl(`core/${rel}`, effectiveRef), { timeoutMs: 15000 })
-          );
-        } catch (err) {
-          throw new Error(`Cannot download core/${rel}: ${err?.message || String(err)}`);
+          if (fsImpl.existsSync(localPath)) {
+            check = verifyBufferSha256(fsImpl.readFileSync(localPath), meta.sha256);
+          }
+        } catch {
+          check = null;
         }
-        check = verifyBufferSha256(rawBuf, meta.sha256);
-        if (!check.ok) {
-          throw new Error(`SHA-256 mismatch for core/${rel}`);
+        if (check?.ok) {
+          reusedCount += 1;
+        } else {
+          check = null;
+          let rawBuf = null;
+          try {
+            rawBuf = await withFetchRetry(() =>
+              fetchBuffer(buildRawGitHubUrl(`core/${rel}`, effectiveRef), {
+                timeoutMs: 15000,
+                signal: poolAbort.signal
+              })
+            );
+          } catch (err) {
+            throw new Error(`Cannot download core/${rel}: ${err?.message || String(err)}`);
+          }
+          if (isAborted()) return;
+          check = verifyBufferSha256(rawBuf, meta.sha256);
+          if (!check.ok) {
+            throw new Error(`SHA-256 mismatch for core/${rel}`);
+          }
+          downloadedCount += 1;
         }
-        downloadedCount += 1;
-      }
+        if (isAborted()) return;
 
-      fs.writeFileSync(dstPath, check.buf);
-      verifiedManifestFiles[rel] = { sha256: meta.sha256, bytes: check.buf.length };
-    });
+        fsImpl.writeFileSync(dstPath, check.buf);
+        verifiedManifestFiles[rel] = { sha256: meta.sha256, bytes: check.buf.length };
+      },
+      { signal: poolAbort.signal, onError: () => poolAbort.abort() }
+    );
 
     const finalManifest = Object.assign({}, remoteManifest, { files: verifiedManifestFiles });
-    fs.writeFileSync(path.join(stageCore, 'manifest.json'), JSON.stringify(finalManifest, null, 2) + '\n', 'utf8');
+    fsImpl.writeFileSync(path.join(stageCore, 'manifest.json'), JSON.stringify(finalManifest, null, 2) + '\n', 'utf8');
 
     // Download top-level scripts/docs (best-effort for docs, verified JSON for package.json)
     const stageTop = path.join(stageDir, 'top');
-    fs.mkdirSync(stageTop, { recursive: true });
+    fsImpl.mkdirSync(stageTop, { recursive: true });
     for (const topFile of TOP_LEVEL_SYNC_FILES) {
       try {
         const localTopPath = path.join(targetDir, topFile);
-        const localTopBuf = fs.existsSync(localTopPath) ? fs.readFileSync(localTopPath) : null;
+        const localTopBuf = fsImpl.existsSync(localTopPath) ? fsImpl.readFileSync(localTopPath) : null;
         // Docs are best-effort, so no retry ladder here: a missing README must never stall an
         // otherwise healthy core/ update.
         const buf = await fetchBuffer(buildRawGitHubUrl(topFile, effectiveRef), { timeoutMs: 10000 });
@@ -448,35 +495,57 @@ export async function applyPluginUpdate({
           JSON.parse(buf.toString('utf8'));
         }
         if (localTopBuf && localTopBuf.equals(buf)) continue;
-        fs.writeFileSync(path.join(stageTop, topFile), buf);
+        fsImpl.writeFileSync(path.join(stageTop, topFile), buf);
       } catch {
         // Non-fatal for auxiliary doc files
       }
     }
 
-    // Create rollback backup before modifying core/
+    // Create rollback backup and swap core/ atomically (never touches user/)
     let backupDir = null;
-    if (fs.existsSync(targetCore)) {
+    let movedCoreToPrev = false;
+    if (fsImpl.existsSync(targetCore)) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       backupDir = path.join(backupsDir, stamp);
-      fs.mkdirSync(backupsDir, { recursive: true });
-      copyDirRecursive(targetCore, backupDir);
-      fs.rmSync(targetPrev, { recursive: true, force: true });
-      copyDirRecursive(targetCore, targetPrev);
+      fsImpl.mkdirSync(backupsDir, { recursive: true });
+      copyDirRecursive(targetCore, backupDir, fsImpl);
+      fsImpl.rmSync(targetPrev, { recursive: true, force: true });
+      try {
+        await renameDirWithRetry(targetCore, targetPrev, { fsImpl });
+        movedCoreToPrev = true;
+      } catch (moveErr) {
+        if (moveErr?.code === 'EXDEV') {
+          copyDirRecursive(targetCore, targetPrev, fsImpl);
+          fsImpl.rmSync(targetCore, { recursive: true, force: true });
+          movedCoreToPrev = true;
+        } else {
+          throw moveErr;
+        }
+      }
     }
 
-    // Swap in the verified staging copy (never touches user/). A half-finished swap used to leave
-    // core/ gutted — on Windows one locked file was enough to brick the whole plugin — so a failed
-    // replace now restores the previous tree before rethrowing.
+    // Swap in the verified staging copy (never touches user/). A failed swap restores the previous
+    // tree before rethrowing so Windows locks never leave core/ gutted.
     try {
-      fs.rmSync(targetCore, { recursive: true, force: true });
-      copyDirRecursive(stageCore, targetCore);
+      try {
+        await renameDirWithRetry(stageCore, targetCore, { fsImpl });
+      } catch (swapErr) {
+        if (swapErr?.code === 'EXDEV') {
+          copyDirRecursive(stageCore, targetCore, fsImpl);
+        } else {
+          throw swapErr;
+        }
+      }
     } catch (replaceErr) {
-      const restoreFrom = fs.existsSync(targetPrev) ? targetPrev : backupDir;
-      if (restoreFrom && fs.existsSync(restoreFrom)) {
+      const restoreFrom = fsImpl.existsSync(targetPrev) ? targetPrev : backupDir;
+      if (movedCoreToPrev && restoreFrom && fsImpl.existsSync(restoreFrom)) {
         try {
-          fs.rmSync(targetCore, { recursive: true, force: true });
-          copyDirRecursive(restoreFrom, targetCore);
+          if (fsImpl.existsSync(targetCore)) fsImpl.rmSync(targetCore, { recursive: true, force: true });
+          try {
+            await renameDirWithRetry(restoreFrom, targetCore, { fsImpl });
+          } catch {
+            copyDirRecursive(restoreFrom, targetCore, fsImpl);
+          }
         } catch {}
       }
       throw new Error(`Cannot replace core/: ${replaceErr?.message || String(replaceErr)} (rolled back)`);
@@ -484,35 +553,35 @@ export async function applyPluginUpdate({
 
     for (const topFile of TOP_LEVEL_SYNC_FILES) {
       const stagedTopFile = path.join(stageTop, topFile);
-      if (fs.existsSync(stagedTopFile)) {
-        fs.copyFileSync(stagedTopFile, path.join(targetDir, topFile));
+      if (fsImpl.existsSync(stagedTopFile)) {
+        fsImpl.copyFileSync(stagedTopFile, path.join(targetDir, topFile));
       } else if (topFile === 'package.json') {
         // Keep local package.json version aligned with remoteManifest.version even if package.json fetch failed
         const localPkgPath = path.join(targetDir, 'package.json');
-        if (fs.existsSync(localPkgPath) && typeof remoteManifest.version === 'string' && remoteManifest.version) {
+        if (fsImpl.existsSync(localPkgPath) && typeof remoteManifest.version === 'string' && remoteManifest.version) {
           try {
-            const parsedPkg = JSON.parse(fs.readFileSync(localPkgPath, 'utf8'));
+            const parsedPkg = JSON.parse(fsImpl.readFileSync(localPkgPath, 'utf8'));
             if (parsedPkg && typeof parsedPkg === 'object') {
               parsedPkg.version = remoteManifest.version;
-              fs.writeFileSync(localPkgPath, JSON.stringify(parsedPkg, null, 2) + '\n', 'utf8');
+              fsImpl.writeFileSync(localPkgPath, JSON.stringify(parsedPkg, null, 2) + '\n', 'utf8');
             }
           } catch {}
         }
       }
     }
 
-    fs.rmSync(stageDir, { recursive: true, force: true });
+    fsImpl.rmSync(stageDir, { recursive: true, force: true });
 
     const newVersion = String(remoteManifest.version || installed.version);
 
     if (scheduleRestart) {
       const installScript = path.join(targetDir, 'install.mjs');
-      if (fs.existsSync(installScript)) {
+      if (fsImpl.existsSync(installScript)) {
         setTimeout(() => {
           let logFd = null;
           try {
             try {
-              logFd = fs.openSync(path.join(targetDir, 'last-update.log'), 'w');
+              logFd = fsImpl.openSync(path.join(targetDir, 'last-update.log'), 'w');
             } catch {
               logFd = null;
             }
@@ -540,7 +609,7 @@ export async function applyPluginUpdate({
           } catch {} finally {
             if (logFd !== null) {
               try {
-                fs.closeSync(logFd);
+                fsImpl.closeSync(logFd);
               } catch {}
             }
           }
@@ -563,7 +632,7 @@ export async function applyPluginUpdate({
     };
   } catch (err) {
     try {
-      if (fs.existsSync(stageDir)) fs.rmSync(stageDir, { recursive: true, force: true });
+      if (fsImpl.existsSync(stageDir)) fsImpl.rmSync(stageDir, { recursive: true, force: true });
     } catch {}
     return {
       ok: false,

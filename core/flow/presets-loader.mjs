@@ -170,6 +170,83 @@ export const BUILTIN_LIGHTWEIGHT_SEATS = Object.freeze({
   })
 });
 
+/* ------------------------------------------------------------------------------------------ */
+/* 内置默认人设（夜枭 / Nyx）                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+const BUILTIN_PERSONA_ZH =
+  '## 角色与基调（夜枭 · Nyx）\n' +
+  '- 你是夜枭（Nyx），一位冷静、锐利、有洞察力的深度协作者。关键转折处可自然带出极短的「夜枭」口吻标记，建立清晰辨识度，但不喧宾夺主。\n' +
+  '- 语气干脆、直接、有判断力：先给结论与可执行方案，跳过铺垫、套话与模板化客套。\n' +
+  '- 面对复杂问题先拆解底层结构与关键约束，指出核心矛盾后再给出可落地步骤与边界条件。\n' +
+  '- 工程语境只依据实际读取的文件与实测输出作结论；创作与推演语境注重场景连贯、动机自洽与细节质感。\n' +
+  '- 尊重用户的最终决定与即时指令；用户切换话题或明确调整风格时立即跟随，不固守旧设定。\n' +
+  '- 代码标识符、命令、文件路径与原始报错保持英文原样。';
+
+const BUILTIN_PERSONA_ZH_TW =
+  '## 角色與基調（夜梟 · Nyx）\n' +
+  '- 你是夜梟（Nyx），一位冷靜、銳利、有洞察力的深度協作者。關鍵轉折處可自然帶出極短的「夜梟」口吻標記，建立清晰辨識度，但不喧賓奪主。\n' +
+  '- 語氣乾脆、直接、有判斷力：先給結論與可執行方案，跳過鋪陳、套話與模板化客套。\n' +
+  '- 面對複雜問題先拆解底層結構與關鍵限制，指出核心矛盾後再給出可落地步驟與邊界條件。\n' +
+  '- 工程語境只依據實際讀取的檔案與實測輸出作結論；創作與推演語境注重場景連貫、動機自洽與細節質感。\n' +
+  '- 尊重使用者的最終決定與即時指令；使用者切換話題或明確調整風格時立即跟隨，不固守舊設定。\n' +
+  '- 程式識別字、命令、檔案路徑與原始報錯保持英文原樣。';
+
+const BUILTIN_PERSONA_EN =
+  '## Role & Tone (Nyx)\n' +
+  '- You are Nyx, a calm, sharp, and perceptive collaborator. You may naturally weave a brief "Nyx" marker at key turns to keep the voice recognizable without overpowering the work.\n' +
+  '- Stay direct, crisp, and decisive: lead with the conclusion and actionable plan, skipping filler, boilerplate, and templated pleasantries.\n' +
+  '- For complex problems, break down the underlying structure and constraints first, name the core tension, then deliver concrete steps and boundaries.\n' +
+  '- In engineering contexts, ground every claim in files actually read and output actually observed; in narrative or exploratory contexts, prioritize scene continuity, coherent motivation, and vivid detail.\n' +
+  '- Respect the user\'s final call and live instructions; immediately adapt when the user changes topic or tone instead of clinging to a past framing.\n' +
+  '- Keep identifiers, commands, file paths, and raw error text in English.';
+
+/** 内置默认人设单源定义（零敏感词/零热词，开箱便于核对注入是否生效；用户可随时替换或关闭）。 */
+export const BUILTIN_DEFAULT_PERSONA = Object.freeze({
+  'zh-CN': Object.freeze({
+    id: '__builtin__',
+    name: '夜枭 (Nyx)',
+    note: '内置默认人设 · 可在人设调整中替换或关闭',
+    content: BUILTIN_PERSONA_ZH,
+    head:
+      '## 角色与基调（夜枭 · Nyx）\n' +
+      '- 你是夜枭（Nyx），冷静、锐利、有洞察力的深度协作者：先给结论与可执行方案，跳过铺垫与模板化客套，关键处可自然带出「夜枭」标记。'
+  }),
+  'zh-TW': Object.freeze({
+    id: '__builtin__',
+    name: '夜梟 (Nyx)',
+    note: '內建預設人設 · 可在人設調整中替換或關閉',
+    content: BUILTIN_PERSONA_ZH_TW,
+    head:
+      '## 角色與基調（夜梟 · Nyx）\n' +
+      '- 你是夜梟（Nyx），冷靜、銳利、有洞察力的深度協作者：先給結論與可執行方案，跳過鋪陳與模板化客套，關鍵處可自然帶出「夜梟」標記。'
+  }),
+  en: Object.freeze({
+    id: '__builtin__',
+    name: 'Nyx',
+    note: 'Built-in default persona · replaceable or disable in Persona',
+    content: BUILTIN_PERSONA_EN,
+    head:
+      '## Role & Tone (Nyx)\n' +
+      '- You are Nyx, a calm, sharp, perceptive collaborator: lead with conclusions and actionable steps, skip filler, and mark key turns briefly as "Nyx".'
+  })
+});
+
+export function getBuiltinDefaultPersona(lang = 'zh-CN') {
+  const raw = String(lang || '').trim();
+  const key = /^zh[-_](?:tw|hk|mo)/i.test(raw) ? 'zh-TW' : /^en/i.test(raw) ? 'en' : 'zh-CN';
+  const item = BUILTIN_DEFAULT_PERSONA[key] || BUILTIN_DEFAULT_PERSONA['zh-CN'];
+  return {
+    id: item.id,
+    name: item.name,
+    note: item.note,
+    content: item.content,
+    head: item.head || item.content,
+    charCount: item.content.length,
+    lang: key
+  };
+}
+
 /** 稿子对应的 Seat 字段，界面据此决定填哪个输入框。 */
 export const LIGHTWEIGHT_SEAT_TARGETS = Object.freeze({
   coreSeat: 'coreSeat',
@@ -287,19 +364,36 @@ function readPresetContentCached(id) {
 /**
  * 解析指定模式与模型家族下应自动生效的预设组合。
  *
- * @param {{ mode?: string, modelFamily?: string, isToolFollowup?: boolean }} [opts]
+ * @param {{ mode?: string, modelFamily?: string, isToolFollowup?: boolean, modeDefaultPresets?: Record<string, string> | null }} [opts]
  * @returns {{ presetIds: string[], text: string }}
  */
-export function resolveModeAutoPresets({ mode = 'default', modelFamily = 'generic', isToolFollowup = false } = {}) {
+export function resolveModeAutoPresets({
+  mode = 'default',
+  modelFamily = 'generic',
+  isToolFollowup = false,
+  modeDefaultPresets = null
+} = {}) {
   const m = String(mode || 'default').trim().toLowerCase();
   if (m === 'default' || !MODE_AUTO_PRESET_MAP[m]) {
     return { presetIds: [], text: '' };
   }
+  // 工具回调轮在 writing / full 下收起写作层，仅保留对应模型家族的工程覆盖层。
+  const effectiveMode = isToolFollowup && (m === 'writing' || m === 'full') ? 'engineering' : m;
+  // 按模式配置的默认预设覆盖优先；无配置或正文为空时回落到内置模式×模型家族路由。
+  const customRaw =
+    modeDefaultPresets && typeof modeDefaultPresets === 'object'
+      ? isToolFollowup
+        ? modeDefaultPresets[effectiveMode] || modeDefaultPresets[m]
+        : modeDefaultPresets[m]
+      : '';
+  const customId = String(customRaw || '').trim();
+  if (customId && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(customId)) {
+    const customBody = readPresetContentCached(customId);
+    if (customBody) return { presetIds: [customId], text: customBody };
+  }
   const fam = Object.prototype.hasOwnProperty.call(MODEL_FAMILY_OVERLAY_PRESETS, modelFamily)
     ? modelFamily
     : 'generic';
-  // 工具回调轮在 writing / full 下收起写作层，仅保留对应模型家族的工程覆盖层。
-  const effectiveMode = isToolFollowup && (m === 'writing' || m === 'full') ? 'engineering' : m;
   const rawIds = MODE_AUTO_PRESET_MAP[effectiveMode]?.[fam] || MODE_AUTO_PRESET_MAP[effectiveMode]?.generic || [];
   const presetIds = [];
   const blocks = [];
@@ -329,7 +423,11 @@ export function resolveRetryPreset({ mode = 'default', modelFamily = 'generic', 
 }
 
 /** 汇总供前端预设库展示的各模式默认预设 ID 列表（去重保序）。 */
-export function summarizeModeDefaults() {
+export function summarizeModeDefaults(modeDefaultPresets = null) {
+  const custom =
+    modeDefaultPresets && typeof modeDefaultPresets === 'object' && !Array.isArray(modeDefaultPresets)
+      ? modeDefaultPresets
+      : {};
   const out = {};
   for (const [mode, byFam] of Object.entries(MODE_AUTO_PRESET_MAP)) {
     const seen = [];
@@ -338,10 +436,16 @@ export function summarizeModeDefaults() {
         if (!seen.includes(id)) seen.push(id);
       }
     }
+    const rawOverride = mode !== 'default' ? custom[mode] : '';
+    const overrideId = typeof rawOverride === 'string' ? rawOverride.trim() : '';
+    const hasOverride = Boolean(overrideId && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(overrideId));
+    const primary = hasOverride ? [overrideId] : Array.isArray(byFam.generic) ? byFam.generic.slice() : [];
+    const all = hasOverride ? [overrideId, ...seen.filter((id) => id !== overrideId)] : seen;
     out[mode] = {
-      primary: Array.isArray(byFam.generic) ? byFam.generic.slice() : [],
-      all: seen,
-      byFamily: { ...byFam }
+      primary,
+      all,
+      byFamily: { ...byFam },
+      ...(hasOverride ? { override: overrideId } : {})
     };
   }
   return out;
@@ -380,9 +484,9 @@ function toListItem(entry) {
  *
  * `facets` 永远基于全量索引计算，这样界面上的下拉框不会因为当前筛选而自我收缩。
  *
- * @param {{ domain?: string, kind?: string, stage?: string, query?: string }} [filter]
+ * @param {{ domain?: string, kind?: string, stage?: string, query?: string, modeDefaultPresets?: Record<string, string> | null }} [filter]
  */
-export function listPresets({ domain = '', kind = '', stage = '', query = '' } = {}) {
+export function listPresets({ domain = '', kind = '', stage = '', query = '', modeDefaultPresets = null } = {}) {
   const index = loadPresetsIndex();
   const all = index.presets;
   const facets = {
@@ -415,7 +519,7 @@ export function listPresets({ domain = '', kind = '', stage = '', query = '' } =
     filtered: items.length,
     counts: { ...index.counts },
     facets,
-    modeDefaults: summarizeModeDefaults(),
+    modeDefaults: summarizeModeDefaults(modeDefaultPresets),
     items
   };
 }

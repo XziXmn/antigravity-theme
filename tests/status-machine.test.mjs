@@ -367,3 +367,23 @@ test('telemetry-renderer removes redundant wait-note banner and proxy emits reco
   assert.equal(flowCompactSnap.visualState, 'running');
   assert.match(flowCompactSnap.chipText, /正在压缩/);
 });
+
+test('loadingRetryMatch still transitions to retrying even when hasProvider is false', () => {
+  const retrySnap = computeStatusSnapshot({
+    now: 1_700_000_000_000,
+    st: { pendingKind: 'llm' },
+    live: {
+      matched: true,
+      hasProvider: false,
+      hasTrajectory: true,
+      aspStatus: 2,
+      effRunStatus: 2,
+      loadingText: 'Retrying in 4s (attempt 2/5)'
+    },
+    waitSec: 3,
+    lastHb: 1_700_000_000_000
+  });
+  assert.equal(retrySnap.isExecuting, true);
+  assert.equal(retrySnap.isRetrying, true);
+  assert.equal(retrySnap.visualState, 'slow');
+});

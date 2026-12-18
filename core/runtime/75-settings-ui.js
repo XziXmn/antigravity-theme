@@ -130,6 +130,8 @@
         });
       }
       let scanTimer = null;
+      let delayedScanTimer = null;
+      let watchUntil = 0;
       let statusPollTimer = null;
       let saveBadgeTimer = null;
       let hoverSwitchTimer = null;
@@ -279,6 +281,7 @@
         coreSeat: '',
         personaFull: '',
         activeLocalPersona: '',
+        defaultPersonaEnabled: true,
         redteamSeat: '',
         // 三个正交控件：注入通道 / 人设作用域 / 注入时机，逐项对齐 contract.mjs 的枚举。
         personaScope: 'writing-only',
@@ -286,7 +289,9 @@
         injectStrategy: 'turn',
         cloakFingerprints: false,
         stripHostSafetyBlock: false,
-        stripRuntimeGuardian: false
+        stripRuntimeGuardian: false,
+        sanitizeBuiltinPrompts: true,
+        modeDefaultPresets: {}
       };
       const DEFAULT_AUTO_TITLE_UI = { enabled: false, turnInterval: 4, minIntervalMin: 5, model: '' };
       const DEFAULT_SUBAGENT_ROUTING_UI = { enabled: false, allowedModels: [] };
@@ -518,7 +523,7 @@
             flowSoftenLbl: '措辭軟化',
             flowSoftenDesc: '',
             flowRemapLbl: '備用模型',
-            flowRemapDesc: '',
+            flowRemapDesc: '僅在全面模式攔截且重試失敗時，單次切換該模型兜底（支援原生與 Magpie 模型），下一輪自動切回主模型',
             foldPromptAdv: '進階注入與範本',
             foldFlowAdv: '進階恢復與淨化',
             foldFlowDoctor: '執行診斷',
@@ -536,6 +541,11 @@
             flowStripSafetyDesc: '轉發前移除宿主附加的安全限制段落',
             flowStripGuardianLbl: '剝離執行守衛',
             flowStripGuardianDesc: '移除宿主注入的執行期守衛指令',
+            flowSanitizeBuiltinLbl: '自動清洗內建提示詞',
+            flowSanitizeBuiltinDesc: '預設去除拒絕、審查、免責與越獄等敏感詞（不改動預設庫原件）',
+            flowDefaultPersonaLbl: '啟用內建預設人設',
+            flowDefaultPersonaDesc: '受管模式自動注入內建預設人設（夜梟 / Nyx），填入自訂人設後自動替換，便於核對注入是否生效',
+            flowDoctorSanitized: '清洗',
             mpTitle: 'Magpie 閘道',
             mpDesc: '',
             mpEnableLbl: '啟用 Magpie 閘道',
@@ -637,6 +647,8 @@
             presetLightGeminiStrong: '輕量強推理',
             presetLightClaude: '輕量 Claude',
             localPersonaBarLbl: '本地人設（不隨發佈）：',
+            localPersonaBuiltinBtn: '預設 · 夜梟',
+            localPersonaOffBtn: '不使用人設',
             localPersonaNoneBtn: '模式預設',
             localPersonaSaveBtn: '存為本地人設',
             localPersonaNamePh: '輸入人設名稱…',
@@ -909,7 +921,7 @@
             flowSoftenLbl: '措辞软化',
             flowSoftenDesc: '',
             flowRemapLbl: '备用模型',
-            flowRemapDesc: '',
+            flowRemapDesc: '仅在全面模式拦截且重试失败时，单次切换该模型兜底（支持原生与 Magpie 模型），下一轮自动切回主模型',
             foldPromptAdv: '高级注入与模板',
             foldFlowAdv: '高级恢复与净化',
             foldFlowDoctor: '运行诊断',
@@ -927,6 +939,11 @@
             flowStripSafetyDesc: '转发前移除宿主附加的安全限制段落',
             flowStripGuardianLbl: '剥离执行守卫',
             flowStripGuardianDesc: '移除宿主注入的执行期守卫指令',
+            flowSanitizeBuiltinLbl: '自动清洗内置提示词',
+            flowSanitizeBuiltinDesc: '默认去除拒绝、审查、免责与越狱等敏感词（不改动预设库原件）',
+            flowDefaultPersonaLbl: '启用内置默认人设',
+            flowDefaultPersonaDesc: '受管模式自动注入内置默认人设（夜枭 / Nyx），填入自定义人设后自动替换，便于核对注入是否生效',
+            flowDoctorSanitized: '清洗',
             mpTitle: 'Magpie 网关',
             mpDesc: '',
             mpEnableLbl: '启用 Magpie 网关',
@@ -1028,6 +1045,8 @@
             presetLightGeminiStrong: '轻量强推理',
             presetLightClaude: '轻量 Claude',
             localPersonaBarLbl: '本地人设（不随发布）：',
+            localPersonaBuiltinBtn: '默认 · 夜枭',
+            localPersonaOffBtn: '不使用人设',
             localPersonaNoneBtn: '模式默认',
             localPersonaSaveBtn: '存为本地人设',
             localPersonaNamePh: '输入人设名称…',
@@ -1297,7 +1316,7 @@
           flowSoftenLbl: 'Soften Retry',
           flowSoftenDesc: '',
           flowRemapLbl: 'Fallback Model',
-          flowRemapDesc: '',
+          flowRemapDesc: 'Single-turn fallback in Full mode after retries fail (supports native & Magpie models); next turn returns to your primary model',
           foldPromptAdv: 'Advanced injection & templates',
           foldFlowAdv: 'Advanced recovery & cloak',
           foldFlowDoctor: 'Diagnostics',
@@ -1317,6 +1336,11 @@
           flowStripSafetyDesc: 'Remove the safety paragraph the host appends before forwarding',
           flowStripGuardianLbl: 'Strip Runtime Guardian',
           flowStripGuardianDesc: 'Remove the execution guard the host injects',
+          flowSanitizeBuiltinLbl: 'Sanitize Built-in Prompts',
+          flowSanitizeBuiltinDesc: 'Strip refusal, disclaimer, censorship and unlock terms at runtime without editing presets',
+          flowDefaultPersonaLbl: 'Enable Built-in Default Persona',
+          flowDefaultPersonaDesc: 'Auto-inject the built-in default persona (Nyx) in managed modes; replaceable with any custom persona to verify injection at a glance',
+          flowDoctorSanitized: 'sanitized',
           mpTitle: 'Magpie Gateway',
           mpDesc: '',
           mpEnableLbl: 'Enable Magpie Gateway',
@@ -1418,6 +1442,8 @@
           presetLightGeminiStrong: 'Light Strong',
           presetLightClaude: 'Light Claude',
           localPersonaBarLbl: 'Local personas (local only):',
+          localPersonaBuiltinBtn: 'Default · Nyx',
+          localPersonaOffBtn: 'No persona',
           localPersonaNoneBtn: 'Mode default',
           localPersonaSaveBtn: 'Save local',
           localPersonaNamePh: 'Persona name...',
@@ -1729,7 +1755,7 @@
         });
       }
 
-      let localPersonasState = { loaded: false, items: [], activeId: '' };
+      let localPersonasState = { loaded: false, items: [], activeId: '', defaultPersonaEnabled: true, builtinPersona: null };
       function refreshLocalPersonasList(force = false) {
         if (!force && localPersonasState.loaded) return;
         void callSettingsFlowBinding('__agFlowPersonaAction', { action: 'list' }).then((res) => {
@@ -1737,10 +1763,15 @@
           localPersonasState = {
             loaded: true,
             items: Array.isArray(res.items) ? res.items : [],
-            activeId: String(res.activeId || '')
+            activeId: String(res.activeId || ''),
+            defaultPersonaEnabled: res.defaultPersonaEnabled !== false,
+            builtinPersona: res.builtinPersona || null
           };
           if (uiState.config && uiState.config.flow) {
             uiState.config.flow.activeLocalPersona = localPersonasState.activeId;
+            if (typeof res.defaultPersonaEnabled === 'boolean') {
+              uiState.config.flow.defaultPersonaEnabled = res.defaultPersonaEnabled;
+            }
           }
           const bar = document.getElementById('ag-s-local-persona-bar');
           if (bar) renderPane();
@@ -2023,6 +2054,41 @@
             if (!orchRolesProv && found.orchRolesProv) orchRolesProv = found.orchRolesProv;
           }
           if (store) window.__ag_orch_roles_store = store;
+          try {
+            const cmc =
+              store && typeof store.getState === 'function'
+                ? store.getState()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || []
+                : [];
+            const aliases = {};
+            if (Array.isArray(cmc)) {
+              for (const item of cmc) {
+                if (!item || typeof item !== 'object') continue;
+                const mid = String(item.modelId || '').trim();
+                const label = String(item.label || '').trim();
+                const mAlias = item.modelOrAlias && typeof item.modelOrAlias === 'object' ? item.modelOrAlias : null;
+                const rawVal = mAlias
+                  ? mAlias.choice && mAlias.choice.value !== undefined
+                    ? mAlias.choice.value
+                    : mAlias.value !== undefined
+                    ? mAlias.value
+                    : mAlias.model
+                  : undefined;
+                const rawVals = (Array.isArray(rawVal) ? rawVal : [rawVal]).filter(
+                  (v) => typeof v === 'string' || typeof v === 'number'
+                );
+                for (const rawKey of rawVals) {
+                  const key = String(rawKey || '').trim();
+                  if (!key) continue;
+                  const list = aliases[key] || (aliases[key] = []);
+                  if (mid && list.indexOf(mid) === -1) list.push(mid);
+                  if (label && list.indexOf(label) === -1) list.push(label);
+                }
+              }
+            }
+            if (window.__ag_ctx_limit && typeof window.__ag_ctx_limit.setModelEnumAliases === 'function') {
+              window.__ag_ctx_limit.setModelEnumAliases(aliases);
+            }
+          } catch {}
           if (!orchRolesProv) return { ok: false, addedCount: 0 };
 
           if (!orchRolesProv.__ag_orig_getState) {
@@ -2944,10 +3010,114 @@
         return AG_SETTINGS_FALLBACK_FAMILIES;
       }
 
+      function buildFlowRemapPickerFamilies() {
+        const nativeFams = (getLivePickerFamilies() || []).map((fam) => {
+          if (!fam || typeof fam !== 'object') return fam;
+          return Object.assign({}, fam, {
+            efforts: Array.isArray(fam.efforts) ? fam.efforts.map((e) => Object.assign({}, e)) : []
+          });
+        });
+        const cfg = magpieState?.config || {};
+        const allModels = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
+        if (!cfg.enabled || allModels.length === 0) return nativeFams;
+        const defaultEfforts = cfg.defaultEfforts && typeof cfg.defaultEfforts === 'object' ? cfg.defaultEfforts : {};
+        const magpieFams = [];
+        for (const m of allModels) {
+          const id = String((m && m.id) || '').trim();
+          if (!id) continue;
+          const displayName = String(m.displayName || id);
+          const levels = Array.isArray(m.reasoningLevels) ? m.reasoningLevels.filter(Boolean) : [];
+          const override = String(defaultEfforts[id] || '').trim().toLowerCase();
+          const defLv =
+            override && levels.includes(override)
+              ? override
+              : levels.includes('medium')
+              ? 'medium'
+              : levels.includes('high')
+              ? 'high'
+              : levels[0] || '';
+          if (levels.length >= 2) {
+            magpieFams.push({
+              key: 'mp:' + id,
+              name: displayName,
+              sourceBadge: 'Magpie',
+              defaultEffort: MP_EFFORT_LABEL[defLv] || defLv,
+              efforts: levels.map((lv) => ({
+                id: 'mp:' + id + '::' + lv,
+                label: MP_EFFORT_LABEL[lv] || lv
+              }))
+            });
+          } else if (levels.length === 1) {
+            magpieFams.push({
+              key: 'mp:' + id,
+              name: displayName,
+              sourceBadge: 'Magpie',
+              singleId: 'mp:' + id + '::' + levels[0],
+              efforts: []
+            });
+          } else {
+            magpieFams.push({
+              key: 'mp:' + id,
+              name: displayName,
+              sourceBadge: 'Magpie',
+              singleId: 'mp:' + id,
+              efforts: []
+            });
+          }
+        }
+        return nativeFams.concat(magpieFams);
+      }
+
+      function resolveFlowRemapSelInfo(modelId) {
+        const id = String(modelId || '').trim();
+        const families = buildFlowRemapPickerFamilies();
+        const info = findSelectedModelInfo(id, families);
+        if (info && info.family && info.family.key) return info;
+        if (/^mp:/i.test(id)) {
+          const body = id.slice(3);
+          const sep = body.lastIndexOf('::');
+          const rawId = (sep >= 0 ? body.slice(0, sep) : body).trim();
+          const rawEff = (sep >= 0 ? body.slice(sep + 2) : '').trim().toLowerCase();
+          if (rawId) {
+            const models = Array.isArray(magpieState?.status?.models) ? magpieState.status.models : [];
+            const hit = models.find((m) => m && String(m.id || '').trim().toLowerCase() === rawId.toLowerCase());
+            const displayName = hit ? String(hit.displayName || hit.id || rawId) : rawId;
+            return {
+              family: { key: 'mp:' + rawId, name: displayName, efforts: [] },
+              effortLabel: rawEff ? MP_EFFORT_LABEL[rawEff] || rawEff : ''
+            };
+          }
+        }
+        if (id) {
+          return {
+            family: { key: '', name: id, efforts: [] },
+            effortLabel: ''
+          };
+        }
+        return {
+          family: { key: '', name: DEFAULT_FLOW_UI.remapTargetModel, efforts: [] },
+          effortLabel: ''
+        };
+      }
+
+      function syncFlowRemapTriggerLabel() {
+        const flowNow = uiState?.config?.flow || {};
+        const info = resolveFlowRemapSelInfo(flowNow.remapTargetModel || DEFAULT_FLOW_UI.remapTargetModel);
+        const nameEl = document.getElementById('ag-s-flow-remap-name');
+        if (nameEl && nameEl.textContent !== info.family.name) nameEl.textContent = info.family.name;
+        const effEl = document.getElementById('ag-s-flow-remap-effort');
+        if (effEl) {
+          const effText = info.effortLabel || '';
+          if (effEl.textContent !== effText) effEl.textContent = effText;
+          effEl.hidden = !effText;
+        }
+      }
+
       function getPickerFamiliesForTarget(targetKey) {
         if (targetKey === 'magpie.primary') return buildNativeRolePickerFamilies('orchestrator');
         if (targetKey === 'magpie.executor') return buildNativeRolePickerFamilies('executor');
         if (targetKey === 'magpie.chainAdd') return buildChainAddPickerFamilies();
+        if (targetKey === 'flow.remapTargetModel') return buildFlowRemapPickerFamilies();
         const base = getLivePickerFamilies();
         if (targetKey === 'autoTitle.model') {
           const s = getStrings();
@@ -3233,6 +3403,21 @@
           if (disposed || !res || !res.ok || !res.state) return;
           magpieState = res.state;
           magpieLoadedFromDaemon = true;
+          syncFlowRemapTriggerLabel();
+          if (
+            activeModelPickerTarget === 'flow.remapTargetModel' &&
+            typeof isPopoverOpen === 'function'
+          ) {
+            const menuEl = document.getElementById('ag-settings-model-menu');
+            if (menuEl && (isPopoverOpen(menuEl) || menuEl.open === true)) {
+              const families = getPickerFamiliesForTarget('flow.remapTargetModel');
+              const selInfo = findSelectedModelInfo(getPickerModelId('flow.remapTargetModel'), families);
+              if (selInfo.family && selInfo.family.key) {
+                hoveredFamilyKey = selInfo.family.key;
+              }
+              renderModelMenuItems();
+            }
+          }
           // Re-arm the Orchestrator injection after every state refresh: a freshly enabled gateway
           // (or a newly selected model) changes which `ag-mp-*` keys the role provider must expose.
           syncFrontendOrchestratorRoles();
@@ -4308,6 +4493,7 @@
               escHtml(fam.name) +
               '</span>' +
               (displayEffort ? '<span class="ag-s-menu-row-effort">' + escHtml(displayEffort) + '</span>' : '') +
+              (fam.sourceBadge ? '<span class="ag-s-menu-badge">' + escHtml(fam.sourceBadge) + '</span>' : '') +
               (showRecBadge && fam.recommended ? '<span class="ag-s-menu-badge">' + escHtml(s.recommendedBadge) + '</span>' : '') +
               '</span>' +
               '<span class="ag-s-menu-row-right" aria-hidden="true">' +
@@ -4499,7 +4685,10 @@
             } else {
               sub.hidden = true;
             }
-            const parentRow = list.querySelector('[data-fam-key="' + hoveredFamilyKey + '"]');
+            const parentRow =
+              Array.from(list.querySelectorAll('[data-fam-key]')).find(
+                (el) => el.getAttribute('data-fam-key') === hoveredFamilyKey
+              ) || null;
             if (parentRow) parentRow.focus();
           } else if (!isSub && ev.key === 'Escape') {
             ev.preventDefault();
@@ -4532,6 +4721,13 @@
         }
         activeModelPickerTarget = nextTarget;
         activeModelPickerTriggerId = nextTriggerId;
+        if (
+          nextTarget === 'flow.remapTargetModel' &&
+          !magpieLoadedFromDaemon &&
+          !magpieFetchInFlight
+        ) {
+          refreshMagpieFromDaemon();
+        }
         const fg = root.firstElementChild;
         if (fg && nextTriggerId) fg.setAttribute('aria-labelledby', nextTriggerId);
 
@@ -4564,7 +4760,10 @@
         triggerBtn.setAttribute('aria-expanded', 'true');
 
         // Preview submenu for currently selected family on open
-        const selectedRow = root.querySelector('[data-fam-key="' + hoveredFamilyKey + '"]');
+        const selectedRow =
+          Array.from(root.querySelectorAll('[data-fam-key]')).find(
+            (el) => el.getAttribute('data-fam-key') === hoveredFamilyKey
+          ) || null;
         const selectedFam = pickerFamilies.find((f) => f.key === hoveredFamilyKey);
         if (selectedRow && selectedFam && selectedFam.efforts && selectedFam.efforts.length > 0) {
           openEffortSubmenu(selectedFam, selectedRow, { focusFirst: false });
@@ -4924,13 +5123,20 @@
             String(Math.round(Number(docLease.msLeft || 0) / 1000)) +
             's'
           : s.flowDoctorNone;
-        const docSeatText = docSeat
-          ? String(docSeat.mode || '-') +
-            ' / ' +
-            String(docSeat.channel || '-') +
-            ' / ' +
-            String(docSeat.injectedChars || 0)
-          : s.flowDoctorNone;
+        const docSeatParts = docSeat
+          ? [
+              String(docSeat.mode || '-'),
+              String(docSeat.channel || '-'),
+              String(docSeat.injectedChars || 0),
+              Array.isArray(docSeat.autoPresets) && docSeat.autoPresets.length > 0 ? docSeat.autoPresets.join(',') : '',
+              docSeat.personaSource && docSeat.personaSource !== 'none'
+                ? String(docSeat.personaName || docSeat.personaSource)
+                : '',
+              Number(docSeat.sanitizedCount || 0) > 0 ? s.flowDoctorSanitized + ' ' + String(docSeat.sanitizedCount) : '',
+              Number(docSeat.hostStrippedBlocks || 0) > 0 ? 'host-' + String(docSeat.hostStrippedBlocks) : ''
+            ].filter(Boolean)
+          : [];
+        const docSeatText = docSeatParts.length > 0 ? docSeatParts.join(' / ') : s.flowDoctorNone;
         const docCompactText = docCompact
           ? String(docCompact.compactedAt || '') +
             (docCompact.trajectoryId ? ' · ' + String(docCompact.trajectoryId).slice(0, 8) : '') +
@@ -4969,7 +5175,7 @@
           '</div>';
         const selInfo = findSelectedModelInfo(cfg.promptSuggestionModel);
         const judgeSelInfo = findSelectedModelInfo(fl.judgeModel);
-        const remapSelInfo = findSelectedModelInfo(fl.remapTargetModel);
+        const remapSelInfo = resolveFlowRemapSelInfo(fl.remapTargetModel);
         const titleSelInfo = findSelectedModelInfo(
           at.model || '__auto__',
           getPickerFamiliesForTarget('autoTitle.model')
@@ -5130,7 +5336,22 @@
           syncSwitch('ag-s-sw-flow-judge', Boolean(fl.judgeEnabled));
           syncSwitch('ag-s-sw-flow-soften', Boolean(fl.softenEnabled));
           syncSwitch('ag-s-sw-flow-remap', Boolean(fl.remapEnabled));
+          syncSwitch('ag-s-sw-flow-cloak', Boolean(fl.cloakFingerprints));
+          syncSwitch('ag-s-sw-flow-strip-safety', Boolean(fl.stripHostSafetyBlock));
+          syncSwitch('ag-s-sw-flow-strip-guardian', Boolean(fl.stripRuntimeGuardian));
+          syncSwitch('ag-s-sw-flow-sanitize', fl.sanitizeBuiltinPrompts !== false);
+          syncSwitch('ag-s-sw-flow-default-persona', fl.defaultPersonaEnabled !== false);
           syncSwitch('ag-s-sw-show-claude', Boolean(cfg.showClaudeQuota));
+
+          const hasCustomP = Boolean(fl.activeLocalPersona || String(fl.personaFull || '').trim());
+          pane.querySelectorAll('#ag-s-local-persona-bar [data-local-persona-apply]').forEach((btn) => {
+            const lpId = String(btn.getAttribute('data-local-persona-apply') || '');
+            let active = false;
+            if (lpId === '__builtin__') active = fl.defaultPersonaEnabled !== false && !hasCustomP;
+            else if (lpId === '__none__') active = fl.defaultPersonaEnabled === false && !hasCustomP;
+            else active = String(fl.activeLocalPersona || '') === lpId;
+            btn.classList.toggle('is-active', active);
+          });
 
           pane.querySelectorAll('.ag-s-seg-btn[data-seg]').forEach((btn) => {
             const field = btn.getAttribute('data-seg');
@@ -5975,9 +6196,14 @@
               escHtml(s.localPersonaBarLbl) +
               '</span>' +
               '<button type="button" class="ag-s-preset-btn' +
-              (!fl.activeLocalPersona && !String(fl.personaFull || '').trim() ? ' is-active' : '') +
-              '" data-local-persona-apply="">' +
-              escHtml(s.localPersonaNoneBtn) +
+              (fl.defaultPersonaEnabled !== false && !fl.activeLocalPersona && !String(fl.personaFull || '').trim() ? ' is-active' : '') +
+              '" data-local-persona-apply="__builtin__">' +
+              escHtml(s.localPersonaBuiltinBtn) +
+              '</button>' +
+              '<button type="button" class="ag-s-preset-btn' +
+              (fl.defaultPersonaEnabled === false && !fl.activeLocalPersona && !String(fl.personaFull || '').trim() ? ' is-active' : '') +
+              '" data-local-persona-apply="__none__">' +
+              escHtml(s.localPersonaOffBtn) +
               '</button>' +
               (localPersonasState.items || [])
                 .map((lp) => {
@@ -6282,6 +6508,8 @@
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-cloak">' + escHtml(s.flowCloakLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowCloakDesc) + '</div></div><input id="ag-s-sw-flow-cloak" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.cloakFingerprints" ' + (fl.cloakFingerprints ? 'checked' : '') + ' /></div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-strip-safety">' + escHtml(s.flowStripSafetyLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowStripSafetyDesc) + '</div></div><input id="ag-s-sw-flow-strip-safety" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.stripHostSafetyBlock" ' + (fl.stripHostSafetyBlock ? 'checked' : '') + ' /></div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-strip-guardian">' + escHtml(s.flowStripGuardianLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowStripGuardianDesc) + '</div></div><input id="ag-s-sw-flow-strip-guardian" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.stripRuntimeGuardian" ' + (fl.stripRuntimeGuardian ? 'checked' : '') + ' /></div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-sanitize">' + escHtml(s.flowSanitizeBuiltinLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowSanitizeBuiltinDesc) + '</div></div><input id="ag-s-sw-flow-sanitize" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.sanitizeBuiltinPrompts" ' + (fl.sanitizeBuiltinPrompts !== false ? 'checked' : '') + ' /></div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-default-persona">' + escHtml(s.flowDefaultPersonaLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowDefaultPersonaDesc) + '</div></div><input id="ag-s-sw-flow-default-persona" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.defaultPersonaEnabled" ' + (fl.defaultPersonaEnabled !== false ? 'checked' : '') + ' /></div></div>' +
           '</div>' +
           '</details>' +
           '</div>' +
@@ -6967,11 +7195,14 @@
               localPersonasState = {
                 loaded: true,
                 items: Array.isArray(res.items) ? res.items : localPersonasState.items,
-                activeId: String(res.activeId || '')
+                activeId: String(res.activeId || ''),
+                defaultPersonaEnabled: res.defaultPersonaEnabled !== false,
+                builtinPersona: res.builtinPersona || localPersonasState.builtinPersona || null
               };
               const appliedText = targetId && res.applied ? String(res.applied.content || '') : '';
               if (uiState.config && uiState.config.flow) {
                 uiState.config.flow.activeLocalPersona = localPersonasState.activeId;
+                uiState.config.flow.defaultPersonaEnabled = localPersonasState.defaultPersonaEnabled;
                 uiState.config.flow.personaFull = appliedText;
                 uiState.config.flow.writingSeat = appliedText;
               }
@@ -7002,10 +7233,13 @@
               localPersonasState = {
                 loaded: true,
                 items: Array.isArray(res.items) ? res.items : localPersonasState.items,
-                activeId: String(res.activeId || '')
+                activeId: String(res.activeId || ''),
+                defaultPersonaEnabled: res.defaultPersonaEnabled !== false,
+                builtinPersona: res.builtinPersona || localPersonasState.builtinPersona || null
               };
               if (uiState.config && uiState.config.flow) {
                 uiState.config.flow.activeLocalPersona = localPersonasState.activeId;
+                uiState.config.flow.defaultPersonaEnabled = localPersonasState.defaultPersonaEnabled;
                 uiState.config.flow.personaFull = bodyVal;
                 uiState.config.flow.writingSeat = bodyVal;
               }
@@ -7654,14 +7888,41 @@
           }
         }
         if (ev.target && ev.target.closest && ev.target.closest('[data-testid="settings-button"]')) {
+          watchUntil = Date.now() + 2000;
           scheduleScan(40);
-          setTimeout(() => { if (!disposed) tryMountInSettingsModal(); }, 160);
+          if (delayedScanTimer) clearTimeout(delayedScanTimer);
+          delayedScanTimer = setTimeout(() => {
+            delayedScanTimer = null;
+            if (!disposed) tryMountInSettingsModal();
+          }, 220);
+        }
+      };
+
+      const onSettingsShortcut = (ev) => {
+        if (disposed || activeDlg || !ev || ev.isComposing || ev.altKey) return;
+        if ((ev.metaKey || ev.ctrlKey) && (ev.key === ',' || ev.code === 'Comma')) {
+          watchUntil = Date.now() + 2000;
+          scheduleScan(80);
+          if (delayedScanTimer) clearTimeout(delayedScanTimer);
+          delayedScanTimer = setTimeout(() => {
+            delayedScanTimer = null;
+            if (!disposed) tryMountInSettingsModal();
+          }, 220);
+        }
+      };
+
+      const onRouteChange = () => {
+        if (disposed || activeDlg) return;
+        if (window.location && window.location.search && window.location.search.includes('settingsOpen=true')) {
+          watchUntil = Date.now() + 2000;
+          scheduleScan(40);
         }
       };
 
       const observer =
         typeof MutationObserver !== 'undefined'
-          ? new MutationObserver(() => {
+          ? new MutationObserver((records) => {
+              if (disposed) return;
               if (activeDlg) {
                 const navOk = document.getElementById('ag-settings-nav-wrap');
                 const paneOk = document.getElementById('ag-settings-pane');
@@ -7670,11 +7931,42 @@
                 }
                 return;
               }
+              if (scanTimer) return;
               if (
-                window.location.search.includes('settingsOpen=true') ||
-                document.querySelector('[data-testid="settings-sidebar"]')
+                Date.now() < watchUntil ||
+                (window.location && window.location.search && window.location.search.includes('settingsOpen=true'))
               ) {
                 scheduleScan(80);
+                return;
+              }
+              if (!Array.isArray(records)) {
+                if (document.querySelector('[data-testid="settings-sidebar"]')) {
+                  scheduleScan(80);
+                }
+                return;
+              }
+              for (let i = 0; i < records.length; i++) {
+                const rec = records[i];
+                const added = rec && rec.addedNodes;
+                if (!added || added.length === 0) continue;
+                const tgt = rec.target;
+                if (tgt === document.body) {
+                  scheduleScan(80);
+                  return;
+                }
+                const isAppRoot = Boolean(tgt && (tgt.id === 'root' || tgt.id === 'app'));
+                for (let j = 0; j < added.length; j++) {
+                  const node = added[j];
+                  if (!node || node.nodeType !== 1) continue;
+                  if (
+                    isAppRoot ||
+                    (typeof node.matches === 'function' &&
+                      node.matches('[data-testid="settings-sidebar"], .settings-modal-container, [role="dialog"], [data-radix-portal]'))
+                  ) {
+                    scheduleScan(80);
+                    return;
+                  }
+                }
               }
             })
           : null;
@@ -7682,6 +7974,9 @@
         observer.observe(document.body, { childList: true, subtree: true });
       }
       listen(document, 'click', onDocClick, true);
+      listen(window, 'keydown', onSettingsShortcut, true);
+      listen(window, 'popstate', onRouteChange);
+      listen(window, 'ag-route-change', onRouteChange);
       listen(document, 'input', (ev) => {
         if (disposed || !window.__ag_settings_tab_open) return;
         const t = ev.target;
@@ -7828,6 +8123,10 @@
           disposed = true;
           for (const t of bootSyncTimers) clearTimeout(t);
           if (scanTimer) clearTimeout(scanTimer);
+          if (delayedScanTimer) {
+            clearTimeout(delayedScanTimer);
+            delayedScanTimer = null;
+          }
           if (statusPollTimer) clearInterval(statusPollTimer);
           if (saveBadgeTimer) clearTimeout(saveBadgeTimer);
           if (hoverSwitchTimer) clearTimeout(hoverSwitchTimer);

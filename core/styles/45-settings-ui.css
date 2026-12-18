@@ -1486,6 +1486,7 @@ html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .ag-s-menu-row[data-selected="true"] .ag-s-menu-row-name,
@@ -1496,6 +1497,7 @@ html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is
 .ag-s-menu-row-effort {
   color: var(--ag-s-fg-3) !important;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ag-s-menu-badge {
@@ -1506,6 +1508,7 @@ html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is
   color: var(--ag-s-fg-2) !important;
   font-size: 11px !important;
   line-height: 15px !important;
+  white-space: nowrap;
 }
 
 .ag-s-menu-row-right {

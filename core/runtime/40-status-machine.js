@@ -148,8 +148,8 @@
     );
     const liveRetrying = Boolean(
       isExecuting &&
-        hasProvider &&
-        (hasLiveRetrySignal || Boolean(loadingRetryMatch))
+        (Boolean(loadingRetryMatch) ||
+          (hasProvider && hasLiveRetrySignal))
     );
     const isRetrying = Boolean(isExecuting && !liveDefinitelyStopped && (stRetrying || liveRetrying));
 

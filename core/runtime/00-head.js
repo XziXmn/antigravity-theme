@@ -12,7 +12,7 @@
   if (window.top !== window && !IS_SWARM_PLUGIN_FRAME) return;
   if (!boot || typeof boot !== 'object') return;
 
-  const PATCH_VERSION = boot.version || '1.6.5';
+  const PATCH_VERSION = boot.version || '1.6.6';
   const COMPACT_AURORA_FX = boot.compactAuroraFx !== false;
   window.__ag_compact_aurora_fx = COMPACT_AURORA_FX;
   const CORE_HASH = String(boot.coreHash || '');
@@ -253,6 +253,8 @@
     }
     window.__ag_zoom_keydown_fn = null;
     window.__ag_settings_click_fn = null;
+    window.__ag_sync_preset_fn = null;
+    window.__ag_set_host_theme_mode = null;
     window.__ag_body_ready = false;
     applyThemeVars({});
     for (const attr of ['data-ag-preset', 'data-ag-theme-mode', 'data-ag-page-type', 'data-ag-os', 'data-ag-custom-font-size']) {

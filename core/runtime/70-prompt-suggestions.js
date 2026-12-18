@@ -26,7 +26,7 @@
       const OVERLAY_CLASS = 'ag-prompt-ghost-overlay';
       const HAS_SUGGESTION_ATTR = 'data-ag-has-suggestion';
       const CANCEL_BTN_SELECTOR =
-        '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
+        '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"], [aria-label^="取消 ("]';
       const SIDE_CONTAINER_SELECTOR = '[data-testid="side-question-tab-content"]';
       const SIDE_COMPOSER_SELECTOR = '[data-testid="side-question-tab-composer"]';
       const SUBAGENT_CONTAINER_SELECTOR = '[data-media-drop-scope="subpane"]';
@@ -234,7 +234,8 @@
 
       function getNodeText(el) {
         if (!el) return '';
-        const raw = el.innerText !== undefined && el.innerText !== null ? el.innerText : el.textContent || '';
+        const rawInner = el.innerText;
+        const raw = rawInner !== undefined && rawInner !== null ? rawInner : el.textContent || '';
         return String(raw).trim();
       }
 
@@ -623,8 +624,8 @@
 
       function isEditorEmpty(editor) {
         if (!editor) return false;
-        const raw =
-          editor.innerText !== undefined && editor.innerText !== null ? editor.innerText : editor.textContent || '';
+        const rawText = editor.textContent;
+        const raw = rawText !== undefined && rawText !== null ? rawText : editor.innerText || '';
         const text = String(raw)
           .replace(/[\u200B-\u200D\uFEFF\n\r]/g, '')
           .trim();
@@ -924,8 +925,8 @@
           }
 
           if (!activeText) {
-            if (overlay) overlay.hidden = true;
-            host.removeAttribute(HAS_SUGGESTION_ATTR);
+            if (overlay && !overlay.hidden) overlay.hidden = true;
+            if (host.getAttribute(HAS_SUGGESTION_ATTR) !== null) host.removeAttribute(HAS_SUGGESTION_ATTR);
             continue;
           }
 
@@ -962,11 +963,16 @@
             if (typeof getComputedStyle === 'function') {
               const cs = getComputedStyle(editor);
               if (cs) {
-                overlay.style.paddingTop = cs.paddingTop;
-                overlay.style.paddingLeft = cs.paddingLeft;
-                overlay.style.paddingRight = cs.paddingRight;
-                overlay.style.fontSize = cs.fontSize;
-                overlay.style.lineHeight = cs.lineHeight;
+                const styleSig =
+                  cs.paddingTop + '|' + cs.paddingLeft + '|' + cs.paddingRight + '|' + cs.fontSize + '|' + cs.lineHeight;
+                if (overlay.__agStyleSig !== styleSig) {
+                  overlay.__agStyleSig = styleSig;
+                  overlay.style.paddingTop = cs.paddingTop;
+                  overlay.style.paddingLeft = cs.paddingLeft;
+                  overlay.style.paddingRight = cs.paddingRight;
+                  overlay.style.fontSize = cs.fontSize;
+                  overlay.style.lineHeight = cs.lineHeight;
+                }
               }
             }
           } catch {}
@@ -976,15 +982,19 @@
             textEl.textContent = activeText;
           }
 
-          overlay.hidden = false;
-          host.setAttribute(HAS_SUGGESTION_ATTR, 'true');
+          if (overlay.hidden) overlay.hidden = false;
+          if (host.getAttribute(HAS_SUGGESTION_ATTR) !== 'true') {
+            host.setAttribute(HAS_SUGGESTION_ATTR, 'true');
+          }
           activeOverlays.add(overlay);
         }
 
         for (const ov of Array.from(createdOverlays)) {
           if (!activeOverlays.has(ov)) {
-            ov.hidden = true;
-            if (ov.parentElement) ov.parentElement.removeAttribute(HAS_SUGGESTION_ATTR);
+            if (!ov.hidden) ov.hidden = true;
+            if (ov.parentElement && ov.parentElement.getAttribute(HAS_SUGGESTION_ATTR) !== null) {
+              ov.parentElement.removeAttribute(HAS_SUGGESTION_ATTR);
+            }
             if (!ov.isConnected) createdOverlays.delete(ov);
           }
         }
@@ -1154,6 +1164,21 @@
           (activeEl && activeEl.closest && activeEl.closest('[data-lexical-editor="true"]')) || null;
         if (!editor || !isEditorEmpty(editor)) return;
 
+        const isAcceptKey =
+          (e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+        const isDismissKey = e.key === 'Escape';
+        if (!isAcceptKey && !isDismissKey) return;
+
+        const cachedState = paneStates.get(editor);
+        if (
+          !cachedState ||
+          !cachedState.currentSuggestion ||
+          !cachedState.currentFingerprint ||
+          dismissedFingerprints.has(cachedState.currentFingerprint)
+        ) {
+          return;
+        }
+
         const panes = discoverPanes();
         prunePaneStates(panes);
         const pane = panes.find((p) => p.editor === editor);
@@ -1180,13 +1205,7 @@
           return;
         }
 
-        if (
-          (e.key === 'Tab' || e.key === 'ArrowRight') &&
-          !e.shiftKey &&
-          !e.ctrlKey &&
-          !e.metaKey &&
-          !e.altKey
-        ) {
+        if (isAcceptKey) {
           if (hasOpenPopupMenu()) return;
           e.preventDefault();
           e.stopPropagation();
@@ -1194,7 +1213,7 @@
           return;
         }
 
-        if (e.key === 'Escape') {
+        if (isDismissKey) {
           markDismissed(state.currentFingerprint);
           state.currentSuggestion = '';
           syncOverlays(panes);
@@ -1254,26 +1273,49 @@
         scheduleTick(120);
       }
 
+      const IGNORED_PLUGIN_ROOT_SELECTOR =
+        '.' +
+        OVERLAY_CLASS +
+        ', .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, .ag-quota, .ag-quota-tt, .ag-live-metrics-pill, .ag-turn-metrics, .ag-task-whisper, [id^="ag-"]';
+
+      function isIgnoredPluginNode(n) {
+        if (!n || n.nodeType !== 1) return false;
+        if (
+          n.classList &&
+          (n.classList.contains(OVERLAY_CLASS) ||
+            n.classList.contains('ag-quota') ||
+            n.classList.contains('ag-live-metrics-pill') ||
+            n.classList.contains('ag-turn-metrics') ||
+            n.classList.contains('ag-task-whisper'))
+        ) {
+          return true;
+        }
+        return Boolean(n.id && String(n.id).startsWith('ag-'));
+      }
+
       function isOwnOverlayMutation(records) {
         if (!Array.isArray(records) || records.length === 0) return false;
         for (let i = 0; i < records.length; i++) {
           const r = records[i];
           if (!r) return false;
           const target = r.target;
-          if (target && target.closest && target.closest('.' + OVERLAY_CLASS)) continue;
+          const targetEl = target && target.nodeType === 1 ? target : target && target.parentElement;
+          if (targetEl && targetEl.closest && targetEl.closest(IGNORED_PLUGIN_ROOT_SELECTOR)) continue;
           if (r.type === 'attributes') return false;
-          const nodes = [];
-          if (r.addedNodes) {
-            for (let j = 0; j < r.addedNodes.length; j++) nodes.push(r.addedNodes[j]);
+          const added = r.addedNodes;
+          const removed = r.removedNodes;
+          const total = (added ? added.length : 0) + (removed ? removed.length : 0);
+          if (total === 0) return false;
+          if (added) {
+            for (let j = 0; j < added.length; j++) {
+              if (!isIgnoredPluginNode(added[j])) return false;
+            }
           }
-          if (r.removedNodes) {
-            for (let j = 0; j < r.removedNodes.length; j++) nodes.push(r.removedNodes[j]);
+          if (removed) {
+            for (let j = 0; j < removed.length; j++) {
+              if (!isIgnoredPluginNode(removed[j])) return false;
+            }
           }
-          if (nodes.length === 0) return false;
-          const allOverlay = nodes.every(
-            (n) => n && n.nodeType === 1 && n.classList && n.classList.contains(OVERLAY_CLASS)
-          );
-          if (!allOverlay) return false;
         }
         return true;
       }

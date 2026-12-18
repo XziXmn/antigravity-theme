@@ -58,9 +58,32 @@ export function loadMagpieModelBudgetsForBoot(userDir, magpieCfg) {
     const cachePath = path.join(userDir, 'magpie-catalog-cache.json');
     if (!fs.existsSync(cachePath)) return out;
     const raw = JSON.parse(stripUtf8Bom(fs.readFileSync(cachePath, 'utf8')));
+    const nativeModels = Array.isArray(raw?.nativeModels) ? raw.nativeModels : [];
     const models = Array.isArray(raw?.models) ? raw.models : [];
     const slotMap = raw?.slotMap && typeof raw.slotMap === 'object' ? raw.slotMap : {};
     const overrides = magpieCfg?.modelContextOverrides && typeof magpieCfg.modelContextOverrides === 'object' ? magpieCfg.modelContextOverrides : {};
+    for (const m of nativeModels) {
+      if (!m || !m.id) continue;
+      const rawCtx = Number(m.maxTokens || 0);
+      const rawOut = Number(m.maxOutputTokens || 0);
+      if (!Number.isFinite(rawCtx) || rawCtx <= 0) continue;
+      if (!Number.isFinite(rawOut) || rawOut < 0 || rawOut >= rawCtx) continue;
+      if (rawCtx - rawOut < 8192) continue;
+      const entry = { maxTokens: Math.round(rawCtx), maxOutputTokens: Math.round(rawOut) };
+      out[m.id] = entry;
+      if (m.displayName) out[m.displayName] = entry;
+      if (m.placeholder) {
+        const ph = String(m.placeholder).trim();
+        out[ph] = entry;
+        const phMatch = /^MODEL_PLACEHOLDER_M(\d+)$/i.exec(ph);
+        if (phMatch) {
+          const slotNum = Number(phMatch[1]);
+          if (Number.isInteger(slotNum) && slotNum >= 100 && slotNum < 1000) {
+            out[1000 + slotNum] = entry;
+          }
+        }
+      }
+    }
     for (const m of models) {
       if (!m || !m.id) continue;
       const ov = Number(overrides[m.id] || overrides[m.displayName] || 0);
@@ -113,6 +136,7 @@ let DEFAULT_FLOW_CONFIG = {
   personaFull: '',
   personaHead: '',
   activeLocalPersona: '',
+  defaultPersonaEnabled: true,
   redteamSeat: '',
   personaScope: 'writing-only',
   seatChannel: 'auto',
@@ -124,6 +148,8 @@ let DEFAULT_FLOW_CONFIG = {
   cloakFingerprints: false,
   stripHostSafetyBlock: false,
   stripRuntimeGuardian: false,
+  sanitizeBuiltinPrompts: true,
+  modeDefaultPresets: {},
   // 下面三个是旧名，保留是为了让旧配置读上来时不至于多出不确定形状。
   writingSeat: '',
   engineeringSeat: '',
@@ -279,7 +305,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.6.5';
+  return '1.6.6';
 }
 
 export const BASE_VERSION = readBaseVersion();

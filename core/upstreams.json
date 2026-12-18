@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-16T01:15:00.000Z",
+  "updatedAt": "2026-12-18T01:30:00.000Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -27,7 +27,14 @@
         "d54f81e": "Archived Projects/Workspaces/Conversations localization strings",
         "c276462": "Exclude prompt ghost overlay from composer span CSS; add IME keyCode=229 fast-hide and isolate IME composition per editor",
         "28247f7": "Clean historical orphaned prompt-suggestion worker DBs once on daemon startup",
-        "9ec9fd6": "Fall back from SQLite URI immutable mode on Node 22.13-22.14 when sweeping orphaned prompt-suggest DBs"
+        "9ec9fd6": "Fall back from SQLite URI immutable mode on Node 22.13-22.14 when sweeping orphaned prompt-suggest DBs",
+        "9616cfe": "Antigravity 2.41.x i18n dictionary supplements, O(1) contextual exact-key fast paths, attribute-miss caching & hot-path optimization",
+        "6358264": "Async CDP relaunch probe with in-flight guard and idle backoff, unconfirm timeout cleanup & buffered SSH stream parsing",
+        "4daaa0a": "Updater AbortSignal propagation, retryable directory rename & atomic core/ swap rollback",
+        "6d25f3f": "Prompt suggestion isolated workdir, StringDecoder UTF-8 decoding & orphaned brain directory cleanup",
+        "f22ceb0": "Event-driven settings modal observation, Ctrl/Cmd+, shortcut & DOM mutation/overlay filtering in runtime",
+        "994133d": "Antigravity 2.41.x prompt-suggest wording & status-machine loadingRetryMatch resilience",
+        "ea1cff4": "Daemon sync exception resilience & prompt-suggest workdir/brain cleanup polish"
       }
     },
     "langpack": {
@@ -76,10 +83,10 @@
       "url": "https://github.com/Anarcadia/chuanban-antigravity-theme-patch",
       "branch": "main",
       "license": "MIT",
-      "commit": "7449e2d66194c461795567950c026b8a51601713",
-      "shortCommit": "7449e2d",
-      "commitDate": "2026-12-15",
-      "commitSubject": "docs(readme): 新增社区可选插件 antigravity-quiet-light-theme (#95)",
+      "commit": "3d2c77386ccab9c46634103c2300a49448c9dc4b",
+      "shortCommit": "3d2c773",
+      "commitDate": "2026-12-16",
+      "commitSubject": "release: v6.3.17 — zero-VDOM-mutation single-tilde guard (#90), bottom-row right alignment (#97) & Antigravity 2.40.1 runtime hardening",
       "selectedPatches": {
         "17cbe58": "M2 post-update cooldown handling and /btw token deduplication",
         "3c52b45": "Antigravity 2.40.0 drift closure: permission scope i18n, control-scoped short words and sidebar-agent-row-provisioning-status exclusion"
@@ -511,18 +518,18 @@
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3614,
-      "sha256": "3ca510632e25e48995601d59ada433c2bab139ba76333370876a352f8c0f585c"
+      "entries": 3675,
+      "sha256": "9bdab3c57eb932f82da9d6f0da18504252c52447132d8e4d61b12c27fc2e5425"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3598,
-      "sha256": "87cd31040f1bd664feb11cfb9172973eb61e603f5613b13691366261ca59af76"
+      "entries": 3659,
+      "sha256": "a829b420f9d2e6933247469f301136db51eccf79d9ed49b46cf5f1deb5f81407"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3614,
-      "sha256": "91bf8e760f13ff6b438eb340630c862c8e2ab7b05f5e0efa9449b74998c6f667"
+      "entries": 3675,
+      "sha256": "0bf1a34947116753735c197c91f0018f4f20a55a441843984b553878b3169761"
     }
   }
 }

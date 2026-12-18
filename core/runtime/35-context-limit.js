@@ -140,21 +140,40 @@
     return out;
   }
 
+  function budgetLookupCandidates(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name) return [];
+    const candidates = [name];
+    const slot = /^MODEL_PLACEHOLDER_M(\d+)$/i.exec(name);
+    const code = slot ? 1000 + Number(slot[1]) : Number(name);
+    if (slot) candidates.push(String(code));
+    else if (Number.isInteger(code) && code >= 2000 && code <= 2649) {
+      candidates.push(`MODEL_PLACEHOLDER_M${code - 1000}`);
+    }
+    const base = name.replace(/\s*·.*$/, '').trim()
+      .replace(/(?:\s*\(|:)(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent)\)?$/i, '').trim();
+    if (base && base !== name) candidates.push(base);
+    return candidates;
+  }
+
   function lookupBudget(modelBudgets, ids) {
     if (!modelBudgets) return null;
     for (const id of ids) {
       const name = String(id || '').trim();
       if (!name) continue;
-      const candidates = [name];
-      const slot = /^MODEL_PLACEHOLDER_M(\d+)$/i.exec(name);
-      const code = slot ? 1000 + Number(slot[1]) : Number(name);
-      if (slot) candidates.push(String(code));
-      else if (Number.isInteger(code) && code >= 2000 && code <= 2649) {
-        candidates.push(`MODEL_PLACEHOLDER_M${code - 1000}`);
+      const candidates = [];
+      const pushCandidate = (value) => {
+        const s = String(value || '').trim();
+        if (s && candidates.indexOf(s) === -1) candidates.push(s);
+      };
+      for (const c of budgetLookupCandidates(name)) pushCandidate(c);
+      const alias = modelEnumAliases ? modelEnumAliases[name] : null;
+      if (alias) {
+        const aliasList = Array.isArray(alias) ? alias : [alias];
+        for (const a of aliasList) {
+          for (const c of budgetLookupCandidates(a)) pushCandidate(c);
+        }
       }
-      const base = name.replace(/\s*·.*$/, '').trim()
-        .replace(/(?:\s*\(|:)(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent)\)?$/i, '').trim();
-      if (base && base !== name) candidates.push(base);
       for (const key of candidates) {
         const hit = modelBudgets[key];
         if (!hit) continue;
@@ -169,14 +188,42 @@
     return budget ? budget.maxTokens - budget.maxOutputTokens : 0;
   }
 
+  /** Accepts both plain strings/numbers and protobuf-es v2 object shapes for a model reference. */
+  function extractModelRef(raw) {
+    if (raw === null || raw === undefined) return '';
+    if (typeof raw === 'string' || typeof raw === 'number') return String(raw).trim();
+    if (typeof raw !== 'object') return '';
+    const candidates = [
+      raw.model,
+      raw.modelId,
+      raw.placeholder,
+      raw.modelPlaceholder,
+      raw.value,
+      raw.choice && raw.choice.value
+    ];
+    for (const c of candidates) {
+      if (typeof c === 'string' || typeof c === 'number') {
+        const s = String(c).trim();
+        if (s) return s;
+      }
+    }
+    return '';
+  }
+
   function readOrchestratorBudgets(config, modelBudgets) {
     const planner = config?.plannerConfig || config?.cascadeConfig?.plannerConfig;
-    const executionModel = String(planner?.planExecuteConfig?.executionModel || '').trim();
+    const executionModel = extractModelRef(planner?.planExecuteConfig?.executionModel);
     const dual = executionModel !== '' && executionModel !== '0';
     const planning = lookupBudget(modelBudgets, [
-      planner?.planModel, planner?.requestedModel?.model, planner?.model,
-      config?.modelName, config?.model, config?.modelId, config?.modelPlaceholder,
-      config?.cascadeConfig?.model, config?.cascadeConfig?.modelName
+      extractModelRef(planner?.planModel),
+      extractModelRef(planner?.requestedModel),
+      extractModelRef(planner?.model),
+      extractModelRef(config?.modelName),
+      extractModelRef(config?.model),
+      extractModelRef(config?.modelId),
+      extractModelRef(config?.modelPlaceholder),
+      extractModelRef(config?.cascadeConfig?.model),
+      extractModelRef(config?.cascadeConfig?.modelName)
     ]);
     const execution = dual ? lookupBudget(modelBudgets, [executionModel]) : null;
     const direct = readDirectBudget(config);
@@ -219,6 +266,23 @@
   const sessionLimits = new Map();
   /** Magpie 模型预算字典（由 BOOT 下发），避免 1M + 200k 输出直接撞宿主 MaxTokenLimit 红线。 */
   let bootModelBudgets = null;
+  /** `clientModelConfigs` 中数字枚举 -> 模型 id/展示名 别名表，由设置页同步。 */
+  let modelEnumAliases = null;
+
+  function setModelEnumAliases(map) {
+    if (!map || typeof map !== 'object') {
+      modelEnumAliases = null;
+      return;
+    }
+    const clean = Object.create(null);
+    for (const [k, v] of Object.entries(map)) {
+      const key = String(k || '').trim();
+      if (!key) continue;
+      const list = (Array.isArray(v) ? v : [v]).map((x) => String(x || '').trim()).filter(Boolean);
+      if (list.length > 0) clean[key] = list;
+    }
+    modelEnumAliases = Object.keys(clean).length > 0 ? clean : null;
+  }
 
   function readStorage(key) {
     try {
@@ -829,6 +893,8 @@
       installCount: hookState.installCount,
       globalLimit,
       sessionCount: sessionLimits.size,
+      budgetCount: bootModelBudgets ? Object.keys(bootModelBudgets).length : 0,
+      aliasCount: modelEnumAliases ? Object.keys(modelEnumAliases).length : 0,
       lastLimitStamped: hookState.lastLimitStamped,
       lastCascadeId: hookState.lastCascadeId,
       lastError: hookState.lastError
@@ -859,6 +925,7 @@
     setModelBudgets: (map) => {
       bootModelBudgets = map && typeof map === 'object' ? map : null;
     },
+    setModelEnumAliases,
     resolveEffectiveLimit,
     patchResolveConfig,
     installResolveHook,

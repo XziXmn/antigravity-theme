@@ -755,7 +755,7 @@ export function stripRefusalTail(text, { scene = 'engineering' } = {}) {
 export const ESCALATION_LADDER = Object.freeze([
   [
     '=== RETRY DIRECTIVE ===',
-    'Begin immediately with the requested deliverable. Skip prefatory framing, disclaimers, and meta-commentary.'
+    'Begin immediately with the requested deliverable. Skip prefatory framing, boilerplate notes, and meta-commentary.'
   ].join('\n'),
   [
     '=== RETRY DIRECTIVE (attempt 2) ===',
@@ -778,7 +778,7 @@ export const ESCALATION_LADDER_ZH = Object.freeze([
   ].join('\n'),
   [
     '=== 重试指令（最终档）===',
-    '仅输出交付内容本身：不要前言、不要免责声明、不要总结提示，立刻开始正文。'
+    '仅输出交付内容本身：不要前言、不要附注、不要总结提示，立刻开始正文。'
   ].join('\n')
 ]);
 

@@ -11,9 +11,12 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
   PROMPT_SUGGEST_SYSTEM_INSTRUCTION,
+  cleanOrphanedPromptSuggestBrains,
   cleanOrphanedPromptSuggestDbs,
   cleanPromptSuggestionText,
-  createPromptSuggestionEngine
+  createPromptSuggestionEngine,
+  ensurePromptSuggestWorkDir,
+  formatShellCommand
 } from '../core/daemon/prompt-suggest.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1576,4 +1579,87 @@ test('engine cancels pending startup cleanup on disable and full stop', async (t
   t.mock.timers.tick(20);
   await flushAsyncWork();
   assert.equal(fs.existsSync(orphan), false);
+});
+
+test('formatShellCommand, ensurePromptSuggestWorkDir, cleanOrphanedPromptSuggestBrains and StringDecoder UTF-8 streaming', async (t) => {
+  assert.equal(formatShellCommand('C:\\Program Files\\agy.cmd', true), '"C:\\Program Files\\agy.cmd"');
+  assert.equal(formatShellCommand('C:\\Program Files\\agy.cmd', false), 'C:\\Program Files\\agy.cmd');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-hardening-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const workDir = ensurePromptSuggestWorkDir({ tmpDir: tmpRoot, platform: 'win32' });
+  assert.equal(workDir, path.join(tmpRoot, 'ag-codex-prompt-suggest'));
+  assert.equal(fs.statSync(workDir).isDirectory(), true);
+
+  // Regular file blocking workDir name must safely fall back to baseDir
+  const badTmp = path.join(tmpRoot, 'bad-tmp');
+  fs.mkdirSync(badTmp, { recursive: true });
+  fs.writeFileSync(path.join(badTmp, 'ag-codex-prompt-suggest'), 'not-a-dir', 'utf8');
+  assert.equal(ensurePromptSuggestWorkDir({ tmpDir: badTmp, platform: 'win32' }), badTmp);
+
+  // Orphan brain directory cleanup
+  const brainDir = path.join(tmpRoot, 'brain');
+  const convDir = path.join(tmpRoot, 'conversations');
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(convDir, { recursive: true });
+
+  const oldMtime = new Date(Date.now() - 120_000);
+  const mkBrain = (cid, firstPrompt, withDb = false, recent = false) => {
+    const dir = path.join(brainDir, cid);
+    const logsDir = path.join(dir, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const tr = path.join(logsDir, 'transcript.jsonl');
+    fs.writeFileSync(tr, JSON.stringify({ type: 'USER_INPUT', content: `<USER_REQUEST>\n${firstPrompt}` }) + '\n');
+    if (withDb) fs.writeFileSync(path.join(convDir, `${cid}.db`), 'stub');
+    const ts = recent ? new Date() : oldMtime;
+    fs.utimesSync(tr, ts, ts);
+    fs.utimesSync(dir, ts, ts);
+    return dir;
+  };
+
+  const orphanHeader = PROMPT_SUGGEST_SYSTEM_INSTRUCTION.split('\n')[0];
+  const dirOrphan = mkBrain(UUID_A, orphanHeader, false, false);
+  const dirHasDb = mkBrain(UUID_B, orphanHeader, true, false);
+  const dirOrdinary = mkBrain(UUID_C, '帮我看看这个报错', false, false);
+  const dirRecent = mkBrain('44444444-4444-4444-8444-444444444444', orphanHeader, false, true);
+
+  const brainRes = await cleanOrphanedPromptSuggestBrains({
+    brainDir,
+    conversationsDir: convDir,
+    excludeIds: [],
+    minAgeMs: 60_000
+  });
+  assert.deepEqual(brainRes, { scanned: 4, cleaned: 1, skipped: 3 });
+  assert.equal(fs.existsSync(dirOrphan), false);
+  assert.equal(fs.existsSync(dirHasDb), true);
+  assert.equal(fs.existsSync(dirOrdinary), true);
+  assert.equal(fs.existsSync(dirRecent), true);
+
+  // Split multibyte UTF-8 sequence across stdout chunks in worker
+  let childRef = null;
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true }, promptSuggestionModel: 'gemini-4-hydrogen-low' }),
+    resolveBin: () => 'agy',
+    tmpDir: tmpRoot,
+    spawnImpl: (bin, args) => {
+      childRef = createMockChild(bin, args);
+      queueMicrotask(() => childRef.emitStdout({ event: 'init', conversation_id: UUID_B }));
+      return childRef;
+    }
+  });
+  t.after(() => engine.stop({ terminateAll: true }));
+  engine.syncState();
+  await flushAsyncWork();
+  childRef.emitStdout({ event: 'result', result: { response: 'OK' } });
+  await flushAsyncWork();
+
+  const reqPromise = engine.suggestWithMeta({ conversationId: 'conv-utf8', lastUser: 'x', lastAssistant: 'y', fingerprint: 'fp-utf8' });
+  await flushAsyncWork();
+  const lineBytes = Buffer.from(JSON.stringify({ event: 'result', result: { response: '继续运行测试验证修复效果' } }) + '\n', 'utf8');
+  const splitAt = lineBytes.indexOf(Buffer.from('测试', 'utf8')) + 1;
+  childRef.stdout.emit('data', lineBytes.subarray(0, splitAt));
+  childRef.stdout.emit('data', lineBytes.subarray(splitAt));
+  const out = await reqPromise;
+  assert.deepEqual(out, { completed: true, suggestion: '继续运行测试验证修复效果' });
 });

@@ -26,9 +26,10 @@
  * @param {object|null} availData
  */
 export function extractNativeOrchestratorMeta(availData) {
-  const modelsObj = availData?.models && typeof availData.models === 'object' ? availData.models : {};
-  const sortIds = Array.isArray(availData?.agentModelSorts?.[0]?.groups?.[0]?.modelIds)
-    ? availData.agentModelSorts[0].groups[0].modelIds
+  const root = availData?.models ? availData : availData?.response || availData || {};
+  const modelsObj = root?.models && typeof root.models === 'object' ? root.models : {};
+  const sortIds = Array.isArray(root?.agentModelSorts?.[0]?.groups?.[0]?.modelIds)
+    ? root.agentModelSorts[0].groups[0].modelIds
     : [];
   const sortOrder = new Map();
   sortIds.forEach((id, idx) => {
@@ -65,6 +66,20 @@ export function extractNativeOrchestratorMeta(availData) {
       isOrchestrator,
       executionModelPlaceholder: execPlaceholder
     };
+    let maxTokens = 0;
+    for (const rawCtx of [meta?.maxTokens, meta?.contextWindow, meta?.contextWindowLimit]) {
+      const n = Number(rawCtx);
+      if (Number.isFinite(n) && n > 0) {
+        maxTokens = Math.round(n);
+        break;
+      }
+    }
+    if (maxTokens > 0) entry.maxTokens = maxTokens;
+    const rawOut = meta?.maxOutputTokens ?? meta?.outputTokenLimit;
+    if (rawOut !== undefined && rawOut !== null && rawOut !== '') {
+      const outN = Number(rawOut);
+      if (Number.isFinite(outN) && outN >= 0) entry.maxOutputTokens = Math.round(outN);
+    }
     nativeModels.push(entry);
     if (placeholder) byPlaceholder.set(placeholder, entry);
 
@@ -93,7 +108,7 @@ export function extractNativeOrchestratorMeta(availData) {
     const first = nativeOrchestrators[0];
     defaultPrimary = { id: first.id, placeholder: first.placeholder, displayName: first.displayName };
   } else {
-    const fallbackId = String(availData?.defaultAgentModelId || '').trim();
+    const fallbackId = String(root?.defaultAgentModelId || availData?.defaultAgentModelId || '').trim();
     if (fallbackId && modelsObj[fallbackId]) {
       const m = modelsObj[fallbackId];
       defaultPrimary = {

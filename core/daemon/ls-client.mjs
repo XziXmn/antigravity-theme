@@ -835,7 +835,7 @@ export function createLanguageServerClient({
     return { ok: true, running, status: rawStatus };
   }
 
-  async function refreshAvailableModels() {
+  async function refreshAvailableModels({ forceRefresh = true } = {}) {
     const candidates = resolveHubCandidates().slice(0, 3);
     if (candidates.length === 0) return { ok: false, error: 'hub not found' };
     let lastErr = 'GetAvailableModels failed';
@@ -843,15 +843,24 @@ export function createLanguageServerClient({
       const r = await postLs(
         hub,
         '/exa.language_server_pb.LanguageServerService/GetAvailableModels',
-        { forceRefresh: true },
+        { forceRefresh: Boolean(forceRefresh) },
         { timeoutMs: 8000 }
       );
       if (r.ok) {
-        void postLs(hub, '/exa.language_server_pb.LanguageServerService/GetUserStatus', {}, { timeoutMs: 4000 }).catch(
-          () => {}
-        );
-        const modelsObj = r.data?.models && typeof r.data.models === 'object' ? r.data.models : {};
-        return { ok: true, status: r.status || 200, hubPid: hub.pid || 0, modelCount: Object.keys(modelsObj).length };
+        if (forceRefresh) {
+          void postLs(hub, '/exa.language_server_pb.LanguageServerService/GetUserStatus', {}, { timeoutMs: 4000 }).catch(
+            () => {}
+          );
+        }
+        const availData = r.data?.response || r.data || {};
+        const modelsObj = availData.models && typeof availData.models === 'object' ? availData.models : {};
+        return {
+          ok: true,
+          status: r.status || 200,
+          hubPid: hub.pid || 0,
+          modelCount: Object.keys(modelsObj).length,
+          availData
+        };
       }
       lastErr = r.error || lastErr;
     }

@@ -34,7 +34,7 @@ function readPackageVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.6.5';
+  return '1.6.6';
 }
 
 export function readHostVersionAndProcesses(channel = 'auto') {

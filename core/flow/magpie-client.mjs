@@ -992,7 +992,8 @@ export function createMagpieBridge({
   customHome = '',
   fetchImpl = globalThis.fetch,
   cacheFile = '',
-  log = () => {}
+  log = () => {},
+  onCatalogChange = null
 } = {}) {
   let lastProbe = null;
   let lastProbeAt = 0;
@@ -1007,6 +1008,57 @@ export function createMagpieBridge({
   let nativeModels = [];
   let nativeMeta = extractNativeOrchestratorMeta(null);
   const cooldownMap = new Map();
+
+  function sanitizeNativeModelRecord(m) {
+    if (!m || typeof m !== 'object') return null;
+    const id = String(m.id || '').trim();
+    if (!id || id.startsWith(MAGPIE_MODEL_PREFIX)) return null;
+    const out = {
+      id,
+      placeholder: String(m.placeholder || '').trim(),
+      displayName: String(m.displayName || id).trim(),
+      isOrchestrator: Boolean(m.isOrchestrator),
+      executionModelPlaceholder: String(m.executionModelPlaceholder || '').trim()
+    };
+    const maxTokens = Number(m.maxTokens);
+    if (Number.isFinite(maxTokens) && maxTokens > 0) out.maxTokens = Math.round(maxTokens);
+    const maxOutputTokens = Number(m.maxOutputTokens);
+    if (out.maxTokens && Number.isFinite(maxOutputTokens) && maxOutputTokens >= 0) {
+      out.maxOutputTokens = Math.round(maxOutputTokens);
+    }
+    return out;
+  }
+
+  function sanitizeNativeModels(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const raw of list) {
+      const rec = sanitizeNativeModelRecord(raw);
+      if (!rec || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      out.push(rec);
+    }
+    return out;
+  }
+
+  function nativeModelsSig(list) {
+    return (Array.isArray(list) ? list : [])
+      .map(
+        (m) =>
+          `${m?.id || ''}|${m?.placeholder || ''}|${m?.displayName || ''}|${Number(m?.maxTokens) || 0}|${Number(m?.maxOutputTokens) || 0}`
+      )
+      .join('\n');
+  }
+
+  function notifyCatalogChange() {
+    if (typeof onCatalogChange !== 'function') return;
+    try {
+      onCatalogChange();
+    } catch (err) {
+      log(`[Magpie] catalog change hook error: ${err?.message || err}`);
+    }
+  }
   /**
    * The last gateway catalogue that actually answered. A probe failure must never erase it: an
    * in-flight agent turn is pinned to a `MODEL_PLACEHOLDER_Mxxxx`, and returning an empty list to
@@ -1027,6 +1079,8 @@ export function createMagpieBridge({
       const models = Array.isArray(raw?.models) ? raw.models.filter((m) => m && m.id) : [];
       if (models.length > 0) lastGoodModels = models;
       if (typeof raw?.baseUrl === 'string' && raw.baseUrl) lastGoodBaseUrl = raw.baseUrl;
+      const restoredNative = sanitizeNativeModels(raw?.nativeModels);
+      if (restoredNative.length > 0) nativeModels = restoredNative;
       const seen = new Set();
       if (raw?.slotMap && typeof raw.slotMap === 'object') {
         for (const [variantId, slot] of Object.entries(raw.slotMap)) {
@@ -1044,13 +1098,14 @@ export function createMagpieBridge({
 
   function persistCatalogCache() {
     if (!cacheFile) return;
-    if (lastGoodModels.length === 0 && Object.keys(slotMap).length === 0) return;
+    if (lastGoodModels.length === 0 && Object.keys(slotMap).length === 0 && nativeModels.length === 0) return;
     const payload = JSON.stringify({
       version: 1,
       savedAt: Date.now(),
       baseUrl: lastGoodBaseUrl,
       models: lastGoodModels,
-      slotMap
+      slotMap,
+      nativeModels
     });
     try {
       const tmp = `${cacheFile}.tmp`;
@@ -1116,7 +1171,10 @@ export function createMagpieBridge({
     const before = Object.keys(slotMap).length;
     cachedCatalogIndex = { ...buildMagpieCatalogIndex(models, cfg, { slotMap }), nativeModels };
     // New variants just claimed numbers; remember them so the next process start reuses them.
-    if (Object.keys(slotMap).length !== before) persistCatalogCache();
+    if (Object.keys(slotMap).length !== before) {
+      persistCatalogCache();
+      notifyCatalogChange();
+    }
     return cachedCatalogIndex;
   }
 
@@ -1131,23 +1189,23 @@ export function createMagpieBridge({
   function setNativeAvailableModels(availData) {
     const meta = extractNativeOrchestratorMeta(availData);
     nativeMeta = meta;
-    const next = meta.nativeModels;
-    const sig = next.map((m) => m.id).join('\n');
-    if (sig === nativeModels.map((m) => m.id).join('\n')) return cachedCatalogIndex;
+    const next = sanitizeNativeModels(meta.nativeModels);
+    if (nativeModelsSig(next) === nativeModelsSig(nativeModels)) return cachedCatalogIndex;
     nativeModels = next;
-    return rebuildCatalogIndex();
+    persistCatalogCache();
+    rebuildCatalogIndex();
+    notifyCatalogChange();
+    return cachedCatalogIndex;
   }
 
   function setNativeModels(list) {
-    const next = Array.isArray(list)
-      ? list
-          .filter((m) => m && m.id && !String(m.id).startsWith(MAGPIE_MODEL_PREFIX))
-          .map((m) => ({ ...m, id: String(m.id) }))
-      : [];
-    const sig = next.map((m) => m.id).join('\n');
-    if (sig === nativeModels.map((m) => m.id).join('\n')) return cachedCatalogIndex;
+    const next = sanitizeNativeModels(list);
+    if (nativeModelsSig(next) === nativeModelsSig(nativeModels)) return cachedCatalogIndex;
     nativeModels = next;
-    return rebuildCatalogIndex();
+    persistCatalogCache();
+    rebuildCatalogIndex();
+    notifyCatalogChange();
+    return cachedCatalogIndex;
   }
 
   async function probe({ force = false, baseUrlOverride = '' } = {}) {
@@ -1177,6 +1235,7 @@ export function createMagpieBridge({
           if (res.baseUrl) lastGoodBaseUrl = res.baseUrl;
           rebuildCatalogIndex();
           persistCatalogCache();
+          notifyCatalogChange();
         } else {
           rebuildCatalogIndex();
         }

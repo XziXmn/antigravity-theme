@@ -36,6 +36,13 @@
         scope: boot.flow?.personaScope || 'writing-only',
         activeId: String(boot.flow?.activeLocalPersona || ''),
         activeName: '',
+        defaultEnabled: boot.flow?.defaultPersonaEnabled !== false,
+        builtinPersona:
+          boot.flow?.builtinPersona && typeof boot.flow.builtinPersona === 'object'
+            ? boot.flow.builtinPersona
+            : boot.flow?.persona?.builtinPersona && typeof boot.flow.persona.builtinPersona === 'object'
+              ? boot.flow.persona.builtinPersona
+              : null,
         hasPersona: Boolean(String(boot.flow?.personaFull || boot.flow?.writingSeat || '').trim()),
         personaFullChars: String(boot.flow?.personaFull || boot.flow?.writingSeat || '').length,
         items: null
@@ -98,6 +105,8 @@
       let proxyInfo = prevFlowCache?.proxy ? Object.assign({}, prevFlowCache.proxy) : { running: false, port: boot.flow?.port || 18100, error: '' };
       let asarInfo = prevFlowCache?.asar ? Object.assign({}, prevFlowCache.asar) : { found: false, patched: false, status: 'original' };
       let lastSuccessfulSyncAt = Number(prevFlowCache?.updatedAt || 0);
+      let liveDiag = boot.flow?.liveDiag && typeof boot.flow.liveDiag === 'object' ? boot.flow.liveDiag : null;
+      let modeDefaultPresets = boot.flow?.modeDefaultPresets && typeof boot.flow.modeDefaultPresets === 'object' ? Object.assign({}, boot.flow.modeDefaultPresets) : {};
 
       function publishFlowStatusCache() {
         try {
@@ -164,6 +173,11 @@
             personaLocalHint: 'Saved in user/personas/ (excluded from releases)',
             personaNoneTitle: 'Mode default',
             personaNoneSub: '',
+            personaDefaultMetaPrefix: 'Default · ',
+            personaBuiltinBadge: 'Built-in',
+            personaDisabledTitle: 'No persona (neutral)',
+            personaDisabledTag: 'None',
+            personaCloneReplaceTip: 'Clone & replace with custom persona',
             personaCustomActive: 'Custom',
             personaModeDefaultTag: 'Default',
             personaLoading: 'Loading...',
@@ -202,7 +216,12 @@
             presetRestoreBtn: 'Reset',
             back: 'Back',
             warnLastFail: 'Last blocked',
-            warnLastWarn: 'Last partial'
+            warnLastWarn: 'Last partial',
+            needRestartBadge: 'Restart IDE',
+            presetSetModeDefault: 'Set default',
+            presetClearModeDefault: 'Reset',
+            liveInjectPrefix: 'Last inject',
+            liveSanitizedUnit: 'sanitized'
           };
         }
         if (loc === 'zh-TW') {
@@ -244,6 +263,11 @@
             personaLocalHint: '儲存於 user/personas/，發佈不跟隨',
             personaNoneTitle: '模式預設',
             personaNoneSub: '',
+            personaDefaultMetaPrefix: '預設 · ',
+            personaBuiltinBadge: '內建',
+            personaDisabledTitle: '不使用人設（純中性）',
+            personaDisabledTag: '無',
+            personaCloneReplaceTip: '複製並替換為自訂人設',
             personaCustomActive: '自訂',
             personaModeDefaultTag: '預設',
             personaLoading: '載入中…',
@@ -282,7 +306,12 @@
             presetRestoreBtn: '恢復',
             back: '返回',
             warnLastFail: '上輪未通過',
-            warnLastWarn: '上輪截斷'
+            warnLastWarn: '上輪截斷',
+            needRestartBadge: '需重啟',
+            presetSetModeDefault: '設為預設',
+            presetClearModeDefault: '還原預設',
+            liveInjectPrefix: '上次注入',
+            liveSanitizedUnit: '項清洗'
           };
         }
         return {
@@ -323,6 +352,11 @@
           personaLocalHint: '保存于 user/personas/，发布不跟随',
           personaNoneTitle: '模式默认',
           personaNoneSub: '',
+          personaDefaultMetaPrefix: '默认 · ',
+          personaBuiltinBadge: '内置',
+          personaDisabledTitle: '不使用人设（纯中性）',
+          personaDisabledTag: '无',
+          personaCloneReplaceTip: '复制并替换为自定义人设',
           personaCustomActive: '自定义',
           personaModeDefaultTag: '默认',
           personaLoading: '加载中…',
@@ -361,7 +395,12 @@
           presetRestoreBtn: '恢复',
           back: '返回',
           warnLastFail: '上轮未通过',
-          warnLastWarn: '上轮截断'
+          warnLastWarn: '上轮截断',
+          needRestartBadge: '需重启',
+          presetSetModeDefault: '设为默认',
+          presetClearModeDefault: '还原默认',
+          liveInjectPrefix: '上次注入',
+          liveSanitizedUnit: '处清洗'
         };
       }
 
@@ -920,6 +959,7 @@
         const curModeMeta = getModeMeta(st.mode);
         const curModeDef = modeDefaultsMap[st.mode] || { primary: [], all: [] };
         const modeDefaultSet = new Set(Array.isArray(curModeDef.all) ? curModeDef.all : []);
+        const curOverrideId = String(curModeDef.override || modeDefaultPresets[st.mode] || '');
 
         // 单行极轻状态行（去双行说教与厚框）
         const banner = document.createElement('div');
@@ -1203,12 +1243,14 @@
           shown.forEach((it) => {
             const isApplied = Boolean(st.activePresetId && it.id === st.activePresetId && String(st.seatOverride || '').trim());
             const isModeDefault = modeDefaultSet.has(it.id);
-            const row = document.createElement('button');
-            row.type = 'button';
+            const isCurOverride = Boolean(curOverrideId && curOverrideId === String(it.id || ''));
+            const row = document.createElement('div');
             row.className =
               'ag-flow-preset-item' +
               (it.oversized ? ' ag-flow-preset-over' : '') +
               (isApplied ? ' is-applied' : '');
+            row.setAttribute('role', 'button');
+            row.tabIndex = 0;
             const slotPct =
               it.slotPct !== undefined && it.slotPct !== null
                 ? Number(it.slotPct)
@@ -1249,6 +1291,8 @@
             }
             top.appendChild(tags);
 
+            const metaRow = document.createElement('div');
+            metaRow.className = 'ag-flow-preset-meta-row';
             const meta = document.createElement('span');
             meta.className = 'ag-flow-preset-meta';
             meta.textContent =
@@ -1256,10 +1300,39 @@
               ' · ' +
               formatCompactChars(it.charCount) +
               (it.oversized ? ' · ' + copy.presetOver : '');
+            metaRow.appendChild(meta);
+            if (st.mode !== 'default') {
+              const miniBtn = document.createElement('button');
+              miniBtn.type = 'button';
+              miniBtn.className = 'ag-flow-preset-mini-btn' + (isCurOverride ? ' is-active' : '');
+              miniBtn.textContent = isCurOverride ? copy.presetClearModeDefault : copy.presetSetModeDefault;
+              miniBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const nextId = isCurOverride ? '' : String(it.id || '');
+                void callFlowBinding('__agFlowSetModeDefaultPreset', {
+                  mode: st.mode,
+                  presetId: nextId
+                }).then((res) => {
+                  if (!res || !res.ok) return;
+                  if (res.modeDefaultPresets && typeof res.modeDefaultPresets === 'object') {
+                    modeDefaultPresets = Object.assign({}, res.modeDefaultPresets);
+                  } else if (nextId) {
+                    modeDefaultPresets = Object.assign({}, modeDefaultPresets, { [st.mode]: nextId });
+                  } else {
+                    const copyMap = Object.assign({}, modeDefaultPresets);
+                    delete copyMap[st.mode];
+                    modeDefaultPresets = copyMap;
+                  }
+                  if (!disposed && openPaneKey === pk && presetPickerOpen) {
+                    fetchPresetsForPicker(pk);
+                  }
+                });
+              });
+              metaRow.appendChild(miniBtn);
+            }
             row.appendChild(top);
-            row.appendChild(meta);
-            row.addEventListener('click', (e) => {
-              e.stopPropagation();
+            row.appendChild(metaRow);
+            const applyPreset = () => {
               closeAllDropdowns();
               void callFlowBinding('__agFlowReadPreset', { id: String(it.id || '') }).then((res) => {
                 if (!res || !res.ok) return;
@@ -1279,6 +1352,17 @@
                   renderPresetItems();
                 }
               });
+            };
+            row.addEventListener('click', (e) => {
+              e.stopPropagation();
+              applyPreset();
+            });
+            row.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                applyPreset();
+              }
             });
             list.appendChild(row);
           });
@@ -1416,6 +1500,17 @@
         menu.appendChild(box);
       }
 
+      function getBuiltinPersonaInfo() {
+        const bp =
+          personaState.builtinPersona && typeof personaState.builtinPersona === 'object'
+            ? personaState.builtinPersona
+            : null;
+        if (bp && bp.name) return bp;
+        const loc = getLocale();
+        const fallbackName = loc === 'en' ? 'Nyx' : loc === 'zh-TW' ? '夜梟 (Nyx)' : '夜枭 (Nyx)';
+        return { id: '__builtin__', name: fallbackName, note: '', content: '', head: '', charCount: 0 };
+      }
+
       function syncPersonaSummary(res) {
         if (!res || !res.ok) return;
         if (Array.isArray(res.items)) personaState.items = res.items;
@@ -1423,6 +1518,10 @@
         if (typeof res.activeName === 'string') personaState.activeName = res.activeName;
         if (typeof res.personaScope === 'string') personaState.scope = res.personaScope;
         if (typeof res.hasPersona === 'boolean') personaState.hasPersona = res.hasPersona;
+        if (typeof res.defaultPersonaEnabled === 'boolean') personaState.defaultEnabled = res.defaultPersonaEnabled;
+        if (res.builtinPersona && typeof res.builtinPersona === 'object') {
+          personaState.builtinPersona = res.builtinPersona;
+        }
         if (res.personaFullChars !== undefined) personaState.personaFullChars = Number(res.personaFullChars) || 0;
       }
 
@@ -1645,8 +1744,75 @@
           return;
         }
 
-        // 首项：单行极简「模式默认」
-        const noneActive = !personaState.activeId && !personaState.hasPersona;
+        // 首项：内置默认人设（夜枭 / Nyx），允许一键替换或关闭
+        const builtinInfo = getBuiltinPersonaInfo();
+        const hasCustomPersona = Boolean(personaState.activeId || personaState.hasPersona);
+        const builtinActive = personaState.defaultEnabled !== false && !hasCustomPersona;
+        const builtinRow = document.createElement('div');
+        builtinRow.className = 'ag-flow-persona-card' + (builtinActive ? ' is-applied' : '');
+        const builtinMain = document.createElement('button');
+        builtinMain.type = 'button';
+        builtinMain.className = 'ag-flow-persona-card-main';
+        builtinMain.title =
+          String(builtinInfo.name || '') +
+          (builtinInfo.note ? ' · ' + builtinInfo.note : '') +
+          (Number(builtinInfo.charCount) > 0 ? ' · ' + Number(builtinInfo.charCount) + ' / 20,000' : '');
+        const builtinTitle = document.createElement('span');
+        builtinTitle.className = 'ag-flow-preset-id';
+        builtinTitle.textContent = String(builtinInfo.name || '');
+        const builtinTag = document.createElement('span');
+        builtinTag.className = 'ag-flow-persona-size';
+        builtinTag.textContent = copy.personaBuiltinBadge;
+        builtinMain.appendChild(builtinTitle);
+        builtinMain.appendChild(builtinTag);
+        if (builtinActive) {
+          const chk = document.createElement('span');
+          chk.className = 'ag-flow-item-check-wrap';
+          chk.innerHTML = CHECK_ICON_SVG;
+          builtinMain.appendChild(chk);
+        }
+        builtinMain.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void callFlowBinding('__agFlowPersonaAction', { action: 'apply', id: '__builtin__' }).then((res) => {
+            syncPersonaSummary(res);
+            if (!disposed && openPaneKey === pk && personaPanelOpen) {
+              renderMenuContent(pk);
+              repositionMenu(pk);
+            }
+          });
+        });
+        const builtinOps = document.createElement('div');
+        builtinOps.className = 'ag-flow-persona-card-ops';
+        const cloneBtn = document.createElement('button');
+        cloneBtn.type = 'button';
+        cloneBtn.className = 'ag-flow-icon-op';
+        cloneBtn.id = 'ag-flow-persona-clone-builtin';
+        cloneBtn.setAttribute('data-ag-flow-clone-builtin', '1');
+        cloneBtn.title = copy.personaCloneReplaceTip;
+        cloneBtn.setAttribute('aria-label', copy.personaCloneReplaceTip);
+        cloneBtn.innerHTML = EDIT_ICON_SVG;
+        cloneBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const info = getBuiltinPersonaInfo();
+          personaForm = {
+            id: '',
+            name: String(info.name || ''),
+            note: '',
+            content: String(info.content || ''),
+            isNew: true
+          };
+          if (!disposed && openPaneKey === pk && personaPanelOpen) {
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          }
+        });
+        builtinOps.appendChild(cloneBtn);
+        builtinRow.appendChild(builtinMain);
+        builtinRow.appendChild(builtinOps);
+        list.appendChild(builtinRow);
+
+        // 次项：不使用人设（纯中性）
+        const noneActive = personaState.defaultEnabled === false && !hasCustomPersona;
         const noneRow = document.createElement('div');
         noneRow.className = 'ag-flow-persona-card' + (noneActive ? ' is-applied' : '');
         const noneMain = document.createElement('button');
@@ -1654,7 +1820,7 @@
         noneMain.className = 'ag-flow-persona-card-main';
         const noneTitle = document.createElement('span');
         noneTitle.className = 'ag-flow-preset-id';
-        noneTitle.textContent = copy.personaNoneTitle;
+        noneTitle.textContent = copy.personaDisabledTitle;
         noneMain.appendChild(noneTitle);
         if (noneActive) {
           const chk = document.createElement('span');
@@ -1664,7 +1830,7 @@
         }
         noneMain.addEventListener('click', (e) => {
           e.stopPropagation();
-          void callFlowBinding('__agFlowPersonaAction', { action: 'apply', id: '' }).then((res) => {
+          void callFlowBinding('__agFlowPersonaAction', { action: 'apply', id: '__none__' }).then((res) => {
             syncPersonaSummary(res);
             if (!disposed && openPaneKey === pk && personaPanelOpen) {
               renderMenuContent(pk);
@@ -1822,6 +1988,11 @@
           warnBadge.className = 'ag-flow-menu-badge-warn';
           warnBadge.textContent = !proxyInfo.running ? copy.proxyOff : copy.asarUnpatched;
           head.appendChild(warnBadge);
+        } else if (asarInfo.needsRestart) {
+          const rstBadge = document.createElement('span');
+          rstBadge.className = 'ag-flow-menu-badge-warn';
+          rstBadge.textContent = copy.needRestartBadge;
+          head.appendChild(rstBadge);
         } else if (outcome === 'fail' || outcome === 'warn') {
           const outBadge = document.createElement('span');
           outBadge.className = outcome === 'fail' ? 'ag-flow-menu-badge-fail' : 'ag-flow-menu-badge-warn';
@@ -1934,7 +2105,9 @@
             ? personaState.activeId
             : personaState.hasPersona
               ? copy.personaCustomActive
-              : copy.personaModeDefaultTag;
+              : personaState.defaultEnabled !== false
+                ? copy.personaDefaultMetaPrefix + getBuiltinPersonaInfo().name
+                : copy.personaDisabledTag;
         btnPersona.innerHTML =
           PERSONA_ICON_SVG +
           '<span class="ag-flow-link-text">' +
@@ -2012,6 +2185,34 @@
         footer.appendChild(btnSeat);
         footer.appendChild(btnPreset);
         menu.appendChild(footer);
+
+        if (
+          liveDiag &&
+          (Number(liveDiag.injectedChars || 0) > 0 ||
+            (Array.isArray(liveDiag.autoPresets) && liveDiag.autoPresets.length > 0))
+        ) {
+          const diagLine = document.createElement('div');
+          diagLine.className = 'ag-flow-live-diag';
+          const presetIds = Array.isArray(liveDiag.autoPresets) ? liveDiag.autoPresets.filter(Boolean) : [];
+          const sanitizedCount = Number(liveDiag.sanitizedCount || 0);
+          const diagText = [
+            copy.liveInjectPrefix +
+              ' ' +
+              formatCompactChars(liveDiag.injectedChars) +
+              (getLocale() === 'en' ? ' ' : '') +
+              copy.presetChars,
+            presetIds.length > 0 ? presetIds.join(', ') : '',
+            liveDiag.personaSource && liveDiag.personaSource !== 'none'
+              ? String(liveDiag.personaName || liveDiag.personaSource)
+              : '',
+            sanitizedCount > 0 ? String(sanitizedCount) + ' ' + copy.liveSanitizedUnit : ''
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          diagLine.textContent = diagText;
+          diagLine.title = diagText;
+          menu.appendChild(diagLine);
+        }
       }
 
       function applyFlowStateResponse(pk, res) {
@@ -2019,10 +2220,22 @@
         lastSuccessfulSyncAt = Date.now();
         if (res.proxy) proxyInfo = res.proxy;
         if (res.asar) asarInfo = res.asar;
+        if (res.modeDefaultPresets && typeof res.modeDefaultPresets === 'object') {
+          modeDefaultPresets = Object.assign({}, res.modeDefaultPresets);
+        }
+        if ('liveDiag' in res) {
+          liveDiag = res.liveDiag && typeof res.liveDiag === 'object' ? res.liveDiag : null;
+        }
         if (res.persona && typeof res.persona === 'object') {
           if (typeof res.persona.scope === 'string') personaState.scope = res.persona.scope;
           if (typeof res.persona.activeId === 'string') personaState.activeId = res.persona.activeId;
           if (typeof res.persona.activeName === 'string') personaState.activeName = res.persona.activeName;
+          if (typeof res.persona.defaultPersonaEnabled === 'boolean') {
+            personaState.defaultEnabled = res.persona.defaultPersonaEnabled;
+          }
+          if (res.persona.builtinPersona && typeof res.persona.builtinPersona === 'object') {
+            personaState.builtinPersona = res.persona.builtinPersona;
+          }
           if (typeof res.persona.hasPersona === 'boolean') personaState.hasPersona = res.persona.hasPersona;
           if (res.persona.personaFullChars !== undefined) personaState.personaFullChars = Number(res.persona.personaFullChars) || 0;
         }

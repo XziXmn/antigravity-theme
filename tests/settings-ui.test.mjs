@@ -2718,3 +2718,234 @@ test('60-i18n-engine disambiguates nested Type hint, guards short control labels
   assert.equal(quotaNode.nodeValue, '你已消耗部分每周额度，将在 1 天 2 小时 后完全重置。');
   assert.equal(/\s{2,}/.test(quotaNode.nodeValue), false);
 });
+
+test('60-i18n-engine covers Antigravity 2.41.x dictionary entries and dynamic template rules', () => {
+  const i18nDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
+  assert.equal(i18nDict['Add a plugin'], '添加插件');
+  assert.equal(i18nDict['Import complete'], '导入完成');
+
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
+    .join('\n');
+
+  const plain = {
+    nodeType: 1,
+    tagName: 'SPAN',
+    childElementCount: 0,
+    childNodes: [],
+    classList: { contains: () => false },
+    closest: () => null,
+    matches: () => false,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    querySelectorAll: () => []
+  };
+
+  const cases = [
+    ['Show 2 more', '显示另外 2 项', plain],
+    ['3 invites', '3 个邀请', plain],
+    ['4 subagents', '4 个子智能体', plain],
+    ['2 models selected', '已选择 2 个模型', plain],
+    ['Added foo to sidebar', '已将 foo 添加到侧边栏', plain],
+    ['Cloud Project (main)', '云端项目 (main)', plain],
+    ['Sign in to GitHub (Remote)', '登录 GitHub（远程）', plain]
+  ];
+  const textNodes = cases.map(([src, , parentElement]) => ({ nodeType: 3, nodeValue: src, parentElement }));
+
+  let walkIdx = -1;
+  const headChildren = [];
+  const headEl = {
+    appendChild(el) {
+      el.parentNode = headEl;
+      headChildren.push(el);
+    }
+  };
+  const fakeDoc = {
+    head: headEl,
+    body: {
+      nodeType: 1,
+      tagName: 'BODY',
+      classList: { contains: () => false },
+      style: { removeProperty() {} },
+      closest: () => null,
+      matches: () => false,
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      querySelectorAll: () => []
+    },
+    hidden: false,
+    documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
+    getElementById: (id) => headChildren.find((e) => e.id === id) || null,
+    getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: '',
+      textContent: '',
+      style: {},
+      setAttribute() {},
+      removeAttribute() {},
+      remove() {}
+    }),
+    createTreeWalker: (_root, _what, filter) => ({
+      currentNode: null,
+      nextNode() {
+        while (walkIdx + 1 < textNodes.length) {
+          walkIdx += 1;
+          const n = textNodes[walkIdx];
+          if (!filter || filter.acceptNode(n) === 1) {
+            this.currentNode = n;
+            return true;
+          }
+        }
+        return false;
+      }
+    }),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const sandbox = {
+    location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+    navigator: { platform: 'Win32', onLine: true },
+    history: { pushState() {}, replaceState() {} },
+    window: null,
+    top: null,
+    document: fakeDoc,
+    Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ fontFamily: '', color: '' }),
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    __AG_BOOT_PAYLOAD__: {
+      version: '1.6.5-test',
+      platform: 'win32',
+      enabled: true,
+      cssText: '',
+      customCss: '',
+      themeVars: {},
+      i18nDict,
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+      selectors: {},
+      userConfig: { modules: { i18n: true }, i18nLocale: 'zh-CN' },
+      customJs: ''
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`,
+    sandbox
+  );
+
+  for (let i = 0; i < cases.length; i++) {
+    assert.equal(textNodes[i].nodeValue, cases[i][1], `Mismatch for "${cases[i][0]}"`);
+  }
+});
+
+test('updater retries EBUSY on renameSync, rolls back on swap failure, and aborts runPool early on first error', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-updater-hardening-'));
+  try {
+    const coreDir = path.join(tmpDir, 'core');
+    fs.mkdirSync(coreDir, { recursive: true });
+    const oldBuf = Buffer.from('// v1\n', 'utf8');
+    const oldHash = crypto.createHash('sha256').update(oldBuf).digest('hex');
+    fs.writeFileSync(path.join(coreDir, 'a.mjs'), oldBuf);
+    fs.writeFileSync(path.join(coreDir, 'b.mjs'), oldBuf);
+    fs.writeFileSync(
+      path.join(coreDir, 'manifest.json'),
+      JSON.stringify({
+        version: '1.0.0',
+        files: {
+          'a.mjs': { sha256: oldHash, bytes: oldBuf.length },
+          'b.mjs': { sha256: oldHash, bytes: oldBuf.length }
+        }
+      })
+    );
+
+    const newA = Buffer.from('// v2 a\n', 'utf8');
+    const newB = Buffer.from('// v2 b\n', 'utf8');
+    const hashA = crypto.createHash('sha256').update(newA).digest('hex');
+    const hashB = crypto.createHash('sha256').update(newB).digest('hex');
+    const remoteManifest = {
+      version: '1.0.1',
+      files: {
+        'a.mjs': { sha256: hashA, bytes: newA.length },
+        'b.mjs': { sha256: hashB, bytes: newB.length }
+      }
+    };
+
+    // 1. Failing one download must abort the AbortSignal passed to sibling fetches immediately
+    let observedAbort = false;
+    const abortedRes = await applyPluginUpdate({
+      targetDir: tmpDir,
+      ref: 'v1.0.1',
+      scheduleRestart: false,
+      fetchJson: async () => remoteManifest,
+      fetchBuffer: async (url, { signal } = {}) => {
+        if (url.endsWith('core/a.mjs')) {
+          await new Promise((r) => setTimeout(r, 15));
+          throw new Error('HTTP 404 for core/a.mjs');
+        }
+        return await new Promise((resolve, reject) => {
+          if (signal?.aborted) {
+            observedAbort = true;
+            reject(new Error('HTTP 499 aborted'));
+            return;
+          }
+          signal?.addEventListener('abort', () => {
+            observedAbort = true;
+            reject(new Error('HTTP 499 aborted'));
+          });
+        });
+      }
+    });
+    assert.equal(abortedRes.ok, false);
+    assert.equal(observedAbort, true, 'sibling fetchBuffer must receive aborted signal on first failure');
+    assert.equal(fs.readFileSync(path.join(coreDir, 'a.mjs'), 'utf8'), '// v1\n');
+
+    // 2. Transient EBUSY retries succeed; swap failure rolls back core/ cleanly
+    let ebusyLeft = 2;
+    const retryFs = {
+      ...fs,
+      renameSync(src, dst) {
+        if (path.basename(dst) === 'core.prev' && ebusyLeft > 0) {
+          ebusyLeft -= 1;
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        }
+        if (path.basename(dst) === 'core' && String(src).includes('.update-stage-')) {
+          throw Object.assign(new Error('non-retryable failure'), { code: 'ENOENT' });
+        }
+        return fs.renameSync(src, dst);
+      }
+    };
+    const rollbackRes = await applyPluginUpdate({
+      targetDir: tmpDir,
+      ref: 'v1.0.1',
+      scheduleRestart: false,
+      fsImpl: retryFs,
+      fetchJson: async () => remoteManifest,
+      fetchBuffer: async (url) => {
+        if (url.endsWith('core/a.mjs')) return newA;
+        if (url.endsWith('core/b.mjs')) return newB;
+        throw new Error('skip doc');
+      }
+    });
+    assert.equal(rollbackRes.ok, false);
+    assert.equal(ebusyLeft, 0, 'renameDirWithRetry must retry transient EBUSY errors');
+    assert.match(rollbackRes.error, /rolled back/);
+    assert.equal(fs.readFileSync(path.join(coreDir, 'a.mjs'), 'utf8'), '// v1\n');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
