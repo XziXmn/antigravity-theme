@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T01:30:00.000Z",
+  "updatedAt": "2026-12-18T05:38:43.868Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -16,6 +16,7 @@
       "syncedUpTo": "v1.4.4 (68d2fa7) base with later selective ports. Activity View (485ad91, PR #20) excluded.",
       "commitSubject": "release: local Usage & Analytics, reorganized Settings UI & streaming TPS spike guard (v1.5.0)",
       "selectedPatches": {
+        "6358264": "Async CDP relaunch probe with in-flight guard and idle backoff, unconfirm timeout cleanup & buffered SSH stream parsing",
         "1a5322e": "Streaming TPS guard and disabled quota windows",
         "b77fd49": "Fork and snapshot usage deduplication, with parent ownership for known child sessions",
         "315b39e": "CDP fallback-port guard from PR #21",
@@ -29,7 +30,6 @@
         "28247f7": "Clean historical orphaned prompt-suggestion worker DBs once on daemon startup",
         "9ec9fd6": "Fall back from SQLite URI immutable mode on Node 22.13-22.14 when sweeping orphaned prompt-suggest DBs",
         "9616cfe": "Antigravity 2.41.x i18n dictionary supplements, O(1) contextual exact-key fast paths, attribute-miss caching & hot-path optimization",
-        "6358264": "Async CDP relaunch probe with in-flight guard and idle backoff, unconfirm timeout cleanup & buffered SSH stream parsing",
         "4daaa0a": "Updater AbortSignal propagation, retryable directory rename & atomic core/ swap rollback",
         "6d25f3f": "Prompt suggestion isolated workdir, StringDecoder UTF-8 decoding & orphaned brain directory cleanup",
         "f22ceb0": "Event-driven settings modal observation, Ctrl/Cmd+, shortcut & DOM mutation/overlay filtering in runtime",
@@ -49,15 +49,17 @@
         "zh-SG": "dict/base.zh-SG.json",
         "zh-TW": "dict/base.zh-TW.json"
       },
-      "commit": "8940711a9b410820dd29c7762e0ca93158e5cf7d",
-      "shortCommit": "8940711",
-      "commitDate": "2026-12-14",
-      "commitSubject": "fix(macos): enforce single-instance daemon, prevent dual-launch & eliminate 1-frame live UI flicker (v1.11.1)",
-      "dictionaryCommit": "344230dfe2d7b4c596317f2bc893c76f20a65643",
+      "commit": "3000e0c4384c90ef2902e0a108d55fc176a7cc2e",
+      "shortCommit": "3000e0c",
+      "commitDate": "2026-12-18",
+      "commitSubject": "feat(v1.13.0): reach 5,232 entries across all 15 locales (+1,506 full UI coverage) & extend control scope locks",
+      "dictionaryCommit": "3000e0c4384c90ef2902e0a108d55fc176a7cc2e",
       "selectedPatches": {
         "196edcf": "Windows shortcut matching and per-PID exemption. Existing loopback and proxy handling retained.",
         "17c5c6b": "macOS user data directory wakeup and faster CDP polling after relaunch",
-        "d7948d3": "Antigravity 2.40.0 UI dictionary sync (+65 zh entries) and dynamic template rules ported to 60-i18n-engine.js"
+        "d7948d3": "Antigravity 2.40.0 UI dictionary sync (+65 zh entries) and dynamic template rules ported to 60-i18n-engine.js",
+        "9203b4d": "Antigravity 2.42.0 & Insiders UI dictionary sync and 37 dynamic template rules ported to 60-i18n-engine.js",
+        "3000e0c": "Full UI dictionary expansion (5,232 upstream / 5,407 merged zh-CN entries) and 37 additional control-scoped short-word locks"
       }
     },
     "zhLauncher": {
@@ -518,18 +520,18 @@
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 3675,
-      "sha256": "9bdab3c57eb932f82da9d6f0da18504252c52447132d8e4d61b12c27fc2e5425"
+      "entries": 5407,
+      "sha256": "98b3804e14c4f04b4247f618dbdb5996bfebe4029ed3fc6e93991df371a77277"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 3659,
-      "sha256": "a829b420f9d2e6933247469f301136db51eccf79d9ed49b46cf5f1deb5f81407"
+      "entries": 5394,
+      "sha256": "26fce66ef1c448d7d55a2038d35db6dd5bd5a947561ea87b4acf3734f9ba485c"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 3675,
-      "sha256": "0bf1a34947116753735c197c91f0018f4f20a55a441843984b553878b3169761"
+      "entries": 5407,
+      "sha256": "98b8895267f7e47000f5f0f35e2e96ac53cce86e06a79598a174cf91fb9f2d2c"
     }
   }
 }

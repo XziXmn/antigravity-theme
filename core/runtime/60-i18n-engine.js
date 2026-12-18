@@ -367,6 +367,43 @@
           startingSubagents: (n) => '正在啟動 ' + n + ' 個子代理程式',
           waitingOnYouCount: (n) => n + ' 項等待你處理',
           modelsSelectedCount: (n) => '已選取 ' + n + ' 個模型',
+          searchingDomainFor: (d, q) => '正在 ' + d + ' 中搜尋「' + q + '」',
+          searchedDomainFor: (d, q) => '已在 ' + d + ' 中搜尋「' + q + '」',
+          zoomResetToFit: (p) => '縮放 ' + p + '，重設為符合視窗',
+          openAutomationDetails: (x) => '開啟「' + x + '」自動化詳細資訊',
+          pluginUpdatesAvailable: (n) => n + ' 個外掛程式有可用更新',
+          updatesAvailableCount: (n) => n + ' 個可用更新',
+          pluginsAutoUpdated: (n) => n + ' 個外掛程式已自動更新',
+          autoUpdatedNeedsSetup: (a, b) => a + ' 個已自動更新 · ' + b + ' 個待設定',
+          autoUpdatedPluginNeedsSetup: (n) => n + ' 個自動更新的外掛程式待設定',
+          autoUpdatedCount: (n) => n + ' 個已自動更新',
+          updateAllPluginsCount: (n) => '全部更新（' + n + ' 個外掛程式）',
+          updatedPluginPausedReview: (a, b) => '已更新 ' + a + ' 個外掛程式；' + b + ' 個已暫停待檢視變更',
+          updatedPluginsCount: (n) => '已更新 ' + n + ' 個外掛程式',
+          updatedToVersion: (x, v) => '已將 ' + x + ' 更新至 ' + v,
+          updatedPausedReviewNamed: (x) => '已更新 ' + x + '；已暫停待檢視變更',
+          setupRequiredUpdatingCount: (n) => '需要完成設定以更新 ' + n + ' 個外掛程式',
+          setupRequiredUpdatingNamed: (x) => '需要完成設定以更新 ' + x,
+          retryUpdatingNamed: (x) => '重試更新 ' + x,
+          reviewSetupFor: (x) => '檢視 ' + x + ' 的設定',
+          newVersionBadge: (v) => '新版本 ' + v,
+          remoteActiveCount: (n) => '遠端連線中（' + n + '）',
+          remoteDevicesConnectedCount: (n) => '已有 ' + n + ' 台遠端裝置連線到此電腦。',
+          connectedAgo: (d) => '於 ' + d + '前連線',
+          expiresInTime: (d) => d + '後過期',
+          unpairDeviceId: (n, id) => '取消配對 ' + n + '（' + id + '）',
+          allowForDuration: (d) => '允許 ' + d,
+          alwaysAllowPattern: (p) => '一律允許「' + p + '」',
+          maxAttachmentsReached: (n) => '最多只能附加 ' + n + ' 個檔案',
+          selectWorkspaceCurrent: (x) => '選擇工作區，目前：' + x,
+          usingComputerSeconds: (d) => '正在操作電腦（' + d + '）',
+          usingComputerThinkingSeconds: (d) => '正在操作電腦 · 思考中（' + d + '）…',
+          clickToLoadAudioFromHost: (h) => '按一下載入來自 ' + h + ' 的音訊',
+          clickToLoadVideoFromHost: (h) => '按一下載入來自 ' + h + ' 的影片',
+          clickToLoadFromHost: (h) => '按一下載入來自 ' + h + ' 的內容',
+          pricePerMillionTokens: (k, p) => k + '：' + p + ' / 百萬 Token',
+          alsoSavedInProject: (x) => '同時儲存於 ' + x,
+          newSurfaceWorkspace: (x) => '新增 ' + x + ' 工作區',
           permActionPrefix: '權限請求：',
           permActionLabels: {
             read_file: '讀取檔案',
@@ -780,6 +817,43 @@
           startingSubagents: (n) => '正在启动 ' + n + (IS_SG ? ' 个 Subagent' : ' 个子智能体'),
           waitingOnYouCount: (n) => n + ' 项等待你处理',
           modelsSelectedCount: (n) => '已选择 ' + n + ' 个模型',
+          searchingDomainFor: (d, q) => '正在 ' + d + ' 中搜索「' + q + '」',
+          searchedDomainFor: (d, q) => '已在 ' + d + ' 中搜索「' + q + '」',
+          zoomResetToFit: (p) => '缩放 ' + p + '，重置为适应窗口',
+          openAutomationDetails: (x) => '打开「' + x + '」自动化详情',
+          pluginUpdatesAvailable: (n) => n + ' 个插件有可用更新',
+          updatesAvailableCount: (n) => n + ' 个可用更新',
+          pluginsAutoUpdated: (n) => n + ' 个插件已自动更新',
+          autoUpdatedNeedsSetup: (a, b) => a + ' 个已自动更新 · ' + b + ' 个待配置',
+          autoUpdatedPluginNeedsSetup: (n) => n + ' 个自动更新的插件待配置',
+          autoUpdatedCount: (n) => n + ' 个已自动更新',
+          updateAllPluginsCount: (n) => '全部更新（' + n + ' 个插件）',
+          updatedPluginPausedReview: (a, b) => '已更新 ' + a + ' 个插件；' + b + ' 个已暂停待审查变更',
+          updatedPluginsCount: (n) => '已更新 ' + n + ' 个插件',
+          updatedToVersion: (x, v) => '已将 ' + x + ' 更新至 ' + v,
+          updatedPausedReviewNamed: (x) => '已更新 ' + x + '；已暂停待审查变更',
+          setupRequiredUpdatingCount: (n) => '需要完成配置以更新 ' + n + ' 个插件',
+          setupRequiredUpdatingNamed: (x) => '需要完成配置以更新 ' + x,
+          retryUpdatingNamed: (x) => '重试更新 ' + x,
+          reviewSetupFor: (x) => '审查 ' + x + ' 的配置',
+          newVersionBadge: (v) => '新版本 ' + v,
+          remoteActiveCount: (n) => '远程连接中（' + n + '）',
+          remoteDevicesConnectedCount: (n) => '已有 ' + n + ' 台远程设备连接到此电脑。',
+          connectedAgo: (d) => '连接于 ' + d + '前',
+          expiresInTime: (d) => d + '后过期',
+          unpairDeviceId: (n, id) => '取消配对 ' + n + '（' + id + '）',
+          allowForDuration: (d) => '允许 ' + d,
+          alwaysAllowPattern: (p) => '始终允许「' + p + '」',
+          maxAttachmentsReached: (n) => '最多只能添加 ' + n + ' 个附件',
+          selectWorkspaceCurrent: (x) => (IS_SG ? '选择 Workspace，当前：' : '选择工作区，当前：') + x,
+          usingComputerSeconds: (d) => '正在操作电脑（' + d + '）',
+          usingComputerThinkingSeconds: (d) => '正在操作电脑 · 思考中（' + d + '）…',
+          clickToLoadAudioFromHost: (h) => '点击加载来自 ' + h + ' 的音频',
+          clickToLoadVideoFromHost: (h) => '点击加载来自 ' + h + ' 的视频',
+          clickToLoadFromHost: (h) => '点击加载来自 ' + h + ' 的内容',
+          pricePerMillionTokens: (k, p) => k + '：' + p + ' / 百万 Token',
+          alsoSavedInProject: (x) => '同时保存在 ' + x,
+          newSurfaceWorkspace: (x) => '新建 ' + x + (IS_SG ? ' Workspace' : ' 工作区'),
           permActionPrefix: '权限请求：',
           permActionLabels: {
             read_file: '读取文件',
@@ -1125,6 +1199,45 @@
     const RE_ALREADY_SAVED_IN = /^Already saved in\s+(.+)$/i;
     const RE_ALLOW_DYN = /^Allow\s+(?!the\s+.+\s+to\s+|this\s+plugin\s+to\s+)(.+)\?$/i;
 
+    /* Antigravity 2.42.0 动态文案（langpack 9203b4d） */
+    const RE_SEARCHING_DOMAIN_FOR = /^Searching\s+(.+?)\s+for\s+"(.+)"$/i;
+    const RE_SEARCHED_DOMAIN_FOR = /^Searched\s+(.+?)\s+for\s+"(.+)"$/i;
+    const RE_ZOOM_RESET_TO_FIT = /^Zoom\s+(\d+%),\s*reset to fit$/i;
+    const RE_OPEN_AUTOMATION_DETAILS = /^Open\s+(.+?)\s+automation details$/i;
+    const RE_PLUGIN_UPDATES_AVAILABLE = /^(\d+)\s+plugin\s+updates?\s+available$/i;
+    const RE_UPDATES_AVAILABLE_COUNT = /^(\d+)\s+updates?\s+available$/i;
+    const RE_PLUGINS_AUTO_UPDATED = /^(\d+)\s+plugins?\s+auto-updated$/i;
+    const RE_AUTO_UPDATED_NEEDS_SETUP = /^(\d+)\s+auto-updated\s*·\s*(\d+)\s+needs?\s+setup$/i;
+    const RE_AUTO_UPDATED_PLUGIN_NEEDS_SETUP = /^(\d+)\s+auto-updated\s+plugins?\s+needs?\s+setup$/i;
+    const RE_AUTO_UPDATED_COUNT = /^(\d+)\s+auto-updated$/i;
+    const RE_UPDATE_ALL_PLUGINS_COUNT = /^Update all\s+(\d+)\s+plugins?$/i;
+    const RE_UPDATED_PLUGINS_PAUSED_REVIEW = /^Updated\s+(\d+)\s+plugins?;\s*(\d+)\s+paused to review changes$/i;
+    const RE_UPDATED_PLUGINS_COUNT = /^Updated\s+(\d+)\s+plugins?$/i;
+    const RE_UPDATED_TO_VERSION = /^Updated\s+(.+?)\s+to\s+(v?\d[\w.+-]*)$/i;
+    const RE_UPDATED_PAUSED_REVIEW_NAMED = /^Updated\s+(.+?);\s*paused to review changes$/i;
+    const RE_SETUP_REQUIRED_UPDATING_COUNT = /^Setup required to finish updating\s+(\d+)\s+plugins?$/i;
+    const RE_SETUP_REQUIRED_UPDATING_NAMED = /^Setup required to finish updating\s+(.+)$/i;
+    const RE_RETRY_UPDATING_NAMED = /^Retry updating\s+(.+)$/i;
+    const RE_REVIEW_SETUP_FOR = /^Review setup for\s+(.+)$/i;
+    const RE_NEW_VERSION_BADGE = /^New version\s+(.+)$/i;
+    const RE_REMOTE_ACTIVE_COUNT = /^Remote active\s*\((\d+)\)$/i;
+    const RE_REMOTE_DEVICES_CONNECTED_COUNT = /^(\d+)\s+remote\s+devices?\s+connected to this computer\.?$/i;
+    const RE_CONNECTED_AGO = /^Connected\s+(\d+\s*(?:min|mins|hr|hrs|m|h))\s+ago$/i;
+    const RE_EXPIRES_IN_TIME = /^Expires in\s+(.+)$/i;
+    const RE_UNPAIR_DEVICE_ID = /^Unpair\s+(.+?)\s+\(([^)]+)\)$/i;
+    const RE_ALLOW_FOR_DURATION = /^Allow for\s+(\d+\s*(?:minute|minutes|hour|hours|min|mins|hr|hrs))$/i;
+    const RE_ALWAYS_ALLOW_PATTERN = /^Always allow\s+'(.+)'$/i;
+    const RE_MAX_ATTACHMENTS_REACHED = /^Maximum\s+(\d+)\s+attachments?\s+reached$/i;
+    const RE_SELECT_WORKSPACE_CURRENT = /^Select workspace,\s*current:\s*(.+)$/i;
+    const RE_USING_COMPUTER_SECONDS = /^Using computer\s*\((\d+s)\)$/i;
+    const RE_USING_COMPUTER_THINKING_SECONDS = /^Using computer\s*·\s*Thinking\s*\((\d+s)\)(?:…|\.\.\.)?$/i;
+    const RE_CLICK_TO_LOAD_AUDIO_FROM_HOST = /^Click to load audio from\s+(.+)$/i;
+    const RE_CLICK_TO_LOAD_VIDEO_FROM_HOST = /^Click to load video from\s+(.+)$/i;
+    const RE_CLICK_TO_LOAD_FROM_HOST = /^Click to load from\s+(.+)$/i;
+    const RE_PRICE_PER_MILLION_TOKENS = /^(Input|Output|Cache):\s*(.+?)\s*\/\s*1M tokens$/i;
+    const RE_ALSO_SAVED_IN_PROJECT = /^Also saved in\s+(.+)$/i;
+    const RE_NEW_SURFACE_WORKSPACE = /^New\s+(.+?)\s+Workspace$/i;
+
     const EN_DURATION_UNITS = {
       d: 'daysCount',
       day: 'daysCount',
@@ -1435,6 +1548,13 @@
         .trim();
     }
 
+    function formatAnyDurationZh(rawDur) {
+      const src = String(rawDur || '').trim();
+      if (!src) return src;
+      const compact = formatCompactDurationZh(src);
+      return compact !== src ? compact : formatEnDuration(src);
+    }
+
     function formatUpdatedAtZh(datePart, timePart) {
       if (!datePart) return L.updatedAt + timePart.trim();
       const mEnDate = datePart.trim().match(/^([A-Za-z]{3})\s+(\d{1,2})$/);
@@ -1514,7 +1634,11 @@
       "' in this conversation", "' globally", "'", 'for this run', 'in this conversation',
       'Weekly', 'System', 'Follow', 'Latest', 'Strong', 'Raw', 'Board', 'Hive', 'New', 'Live',
       'Moving', 'Frames',
-      'Yes', 'Apps', 'Table', 'Reorder', 'Details', 'Arguments', 'Runs', 'Sources', 'Queued'
+      'Yes', 'Apps', 'Table', 'Reorder', 'Details', 'Arguments', 'Runs', 'Sources', 'Queued',
+      'Unpair', 'Authorize', 'Purchase', 'Updated', 'Removed', 'Turn', 'Accept', 'Annotate', 'Apply',
+      'Browse', 'Click', 'Continue', 'Disable', 'Drag', 'Enable', 'Expand', 'Export', 'Fix', 'Install',
+      'Merge', 'Move', 'Play', 'Read', 'Replace', 'Respond', 'Restart', 'Scroll', 'Stage', 'Start',
+      'Trust', 'Untrust', 'Update', 'Upload', 'Verify', 'Wait', 'Write'
     ]);
 
     /** 读取元素在当前翻译写入前的原始文本：优先查原文表，逐层回退到当前 nodeValue。 */
@@ -1805,7 +1929,43 @@
       'New',
       'Live',
       'Moving',
-      'Frames'
+      'Frames',
+      'Unpair',
+      'Authorize',
+      'Purchase',
+      'Updated',
+      'Removed',
+      'Turn',
+      'Accept',
+      'Annotate',
+      'Apply',
+      'Browse',
+      'Click',
+      'Continue',
+      'Disable',
+      'Drag',
+      'Enable',
+      'Expand',
+      'Export',
+      'Fix',
+      'Install',
+      'Merge',
+      'Move',
+      'Play',
+      'Read',
+      'Replace',
+      'Respond',
+      'Restart',
+      'Scroll',
+      'Stage',
+      'Start',
+      'Trust',
+      'Untrust',
+      'Update',
+      'Upload',
+      'Verify',
+      'Wait',
+      'Write'
     ]);
     const ZH_CONTROL_CONTEXT_SELECTOR =
       'button, label, [role="button"], [role="menu"], [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="listbox"], [role="option"], [role="combobox"], [role="tab"], [role="radio"], [role="switch"], [role="tooltip"], [role="heading"], h1, h2, h3, h4, dt, th, legend, [role="dialog"], [role="alertdialog"]';
@@ -1982,6 +2142,20 @@
         if (mItemsSel) return replaceTrimmed(raw, trimmed, L.itemsSelected(mItemsSel[1]));
         const mChatsSkip = trimmed.match(RE_CHATS_ALREADY_IMPORTED);
         if (mChatsSkip) return replaceTrimmed(raw, trimmed, L.chatsAlreadyImported(mChatsSkip[1]));
+        const mPlugUpdAvail = trimmed.match(RE_PLUGIN_UPDATES_AVAILABLE);
+        if (mPlugUpdAvail) return replaceTrimmed(raw, trimmed, L.pluginUpdatesAvailable(mPlugUpdAvail[1]));
+        const mUpdAvailCnt = trimmed.match(RE_UPDATES_AVAILABLE_COUNT);
+        if (mUpdAvailCnt) return replaceTrimmed(raw, trimmed, L.updatesAvailableCount(mUpdAvailCnt[1]));
+        const mPlugAutoUpd = trimmed.match(RE_PLUGINS_AUTO_UPDATED);
+        if (mPlugAutoUpd) return replaceTrimmed(raw, trimmed, L.pluginsAutoUpdated(mPlugAutoUpd[1]));
+        const mAutoUpdSetup = trimmed.match(RE_AUTO_UPDATED_NEEDS_SETUP);
+        if (mAutoUpdSetup) return replaceTrimmed(raw, trimmed, L.autoUpdatedNeedsSetup(mAutoUpdSetup[1], mAutoUpdSetup[2]));
+        const mAutoUpdPlugSetup = trimmed.match(RE_AUTO_UPDATED_PLUGIN_NEEDS_SETUP);
+        if (mAutoUpdPlugSetup) return replaceTrimmed(raw, trimmed, L.autoUpdatedPluginNeedsSetup(mAutoUpdPlugSetup[1]));
+        const mAutoUpdCnt = trimmed.match(RE_AUTO_UPDATED_COUNT);
+        if (mAutoUpdCnt) return replaceTrimmed(raw, trimmed, L.autoUpdatedCount(mAutoUpdCnt[1]));
+        const mRemoteDevCnt = trimmed.match(RE_REMOTE_DEVICES_CONNECTED_COUNT);
+        if (mRemoteDevCnt) return replaceTrimmed(raw, trimmed, L.remoteDevicesConnectedCount(mRemoteDevCnt[1]));
         return null;
       }
 
@@ -2151,6 +2325,16 @@
         if (mG) return raw.replace(trimmed, () => L.searchGoogle(mG[1]));
         const mSysDef = trimmed.match(RE_SYSTEM_DEFAULT_APP);
         if (mSysDef) return replaceTrimmed(raw, trimmed, L.systemDefaultApp(mSysDef[1].trim()));
+        const mSearchDomFor = trimmed.match(RE_SEARCHING_DOMAIN_FOR);
+        if (mSearchDomFor) return replaceTrimmed(raw, trimmed, L.searchingDomainFor(mSearchDomFor[1].trim(), mSearchDomFor[2]));
+        const mSearchedDomFor = trimmed.match(RE_SEARCHED_DOMAIN_FOR);
+        if (mSearchedDomFor) return replaceTrimmed(raw, trimmed, L.searchedDomainFor(mSearchedDomFor[1].trim(), mSearchedDomFor[2]));
+        const mSetupReqCnt = trimmed.match(RE_SETUP_REQUIRED_UPDATING_COUNT);
+        if (mSetupReqCnt) return replaceTrimmed(raw, trimmed, L.setupRequiredUpdatingCount(mSetupReqCnt[1]));
+        const mSetupReqNamed = trimmed.match(RE_SETUP_REQUIRED_UPDATING_NAMED);
+        if (mSetupReqNamed) return replaceTrimmed(raw, trimmed, L.setupRequiredUpdatingNamed(lookupTermOrSelf(mSetupReqNamed[1].trim())));
+        const mSelWsCur = trimmed.match(RE_SELECT_WORKSPACE_CURRENT);
+        if (mSelWsCur) return replaceTrimmed(raw, trimmed, L.selectWorkspaceCurrent(mSelWsCur[1].trim()));
         if (!isInHeaderOrBreadcrumb(contextEl)) {
           const mSearch = trimmed.match(RE_EPHEMERAL_ACTIVE);
           if (mSearch) {
@@ -2188,6 +2372,16 @@
         if (mClearing) return replaceTrimmed(raw, trimmed, L.clearingCookiesFor(mClearing[1]));
         const mDeleteFailed = trimmed.match(RE_COULDNT_DELETE_COOKIES_FOR);
         if (mDeleteFailed) return replaceTrimmed(raw, trimmed, L.couldntDeleteCookiesFor(mDeleteFailed[1]));
+        const mConnectedAgo = trimmed.match(RE_CONNECTED_AGO);
+        if (mConnectedAgo) return replaceTrimmed(raw, trimmed, L.connectedAgo(formatAnyDurationZh(mConnectedAgo[1])));
+        const mClickAudio = trimmed.match(RE_CLICK_TO_LOAD_AUDIO_FROM_HOST);
+        if (mClickAudio) return replaceTrimmed(raw, trimmed, L.clickToLoadAudioFromHost(mClickAudio[1].trim()));
+        const mClickVideo = trimmed.match(RE_CLICK_TO_LOAD_VIDEO_FROM_HOST);
+        if (mClickVideo) return replaceTrimmed(raw, trimmed, L.clickToLoadVideoFromHost(mClickVideo[1].trim()));
+        const mClickLoad = trimmed.match(RE_CLICK_TO_LOAD_FROM_HOST);
+        if (mClickLoad) return replaceTrimmed(raw, trimmed, L.clickToLoadFromHost(mClickLoad[1].trim()));
+        const mPriceTokC = trimmed.match(RE_PRICE_PER_MILLION_TOKENS);
+        if (mPriceTokC) return replaceTrimmed(raw, trimmed, L.pricePerMillionTokens(lookupTermOrSelf(mPriceTokC[1]), mPriceTokC[2].trim()));
       } else if (firstUpper === 'I') {
         const mImpDone = trimmed.match(RE_IMPORTED_N_ITEMS);
         if (mImpDone) return replaceTrimmed(raw, trimmed, L.importedNItems(mImpDone[1]));
@@ -2195,6 +2389,8 @@
         if (mImport) return replaceTrimmed(raw, trimmed, L.importChromeCookies(mImport[1]));
         const mInst = trimmed.match(RE_INSTALL_X);
         if (mInst) return raw.replace(trimmed, () => L.dynInstall(mInst[1].trim()));
+        const mPriceTokI = trimmed.match(RE_PRICE_PER_MILLION_TOKENS);
+        if (mPriceTokI) return replaceTrimmed(raw, trimmed, L.pricePerMillionTokens(lookupTermOrSelf(mPriceTokI[1]), mPriceTokI[2].trim()));
       } else if (firstUpper === 'F') {
         const mFoundComp = trimmed.match(RE_FOUND_ON_COMPUTER);
         if (mFoundComp) return replaceTrimmed(raw, trimmed, L.foundOnComputer(mFoundComp[1].trim()));
@@ -2211,11 +2407,19 @@
         if (mPort) return replaceTrimmed(raw, trimmed, L.noServerPort(mPort[1], mPort[2].toLowerCase() === 'cloud' ? 'Cloud' : 'Remote'));
         const mNoConnectors = trimmed.match(RE_NO_CONNECTORS_MATCH);
         if (mNoConnectors) return replaceTrimmed(raw, trimmed, L.noConnectorsMatch(mNoConnectors[1]));
+        const mNewVerBadge = trimmed.match(RE_NEW_VERSION_BADGE);
+        if (mNewVerBadge) return replaceTrimmed(raw, trimmed, L.newVersionBadge(mNewVerBadge[1].trim()));
+        const mNewSurfWs = trimmed.match(RE_NEW_SURFACE_WORKSPACE);
+        if (mNewSurfWs) return replaceTrimmed(raw, trimmed, L.newSurfaceWorkspace(lookupTermOrSelf(mNewSurfWs[1].trim())));
       } else if (firstUpper === 'O') {
+        const mOpenAutoDet = trimmed.match(RE_OPEN_AUTOMATION_DETAILS);
+        if (mOpenAutoDet) return replaceTrimmed(raw, trimmed, L.openAutomationDetails(lookupTermOrSelf(mOpenAutoDet[1].trim())));
         const mOpenPanel = trimmed.match(RE_OPEN_NAMED_PANEL);
         if (mOpenPanel && contextEl && contextEl.closest && contextEl.closest('button')) {
           return replaceTrimmed(raw, trimmed, L.openNamedPanel(mOpenPanel[1].trim()));
         }
+        const mPriceTokO = trimmed.match(RE_PRICE_PER_MILLION_TOKENS);
+        if (mPriceTokO) return replaceTrimmed(raw, trimmed, L.pricePerMillionTokens(lookupTermOrSelf(mPriceTokO[1]), mPriceTokO[2].trim()));
         const mOpenHandle = trimmed.match(RE_SWARM_OPEN_HANDLE);
         if (mOpenHandle) return replaceTrimmed(raw, trimmed, L.swarmOpenHandle(mOpenHandle[1]));
       } else if (firstUpper === 'G') {
@@ -2225,6 +2429,8 @@
         if (firstUpper === 'M') {
           const mMoveGrp = trimmed.match(RE_MOVE_TO_GROUP_NAMED);
           if (mMoveGrp) return replaceTrimmed(raw, trimmed, L.moveToGroupNamed(mMoveGrp[1].trim()));
+          const mMaxAttach = trimmed.match(RE_MAX_ATTACHMENTS_REACHED);
+          if (mMaxAttach) return replaceTrimmed(raw, trimmed, L.maxAttachmentsReached(mMaxAttach[1]));
         }
         const mNamed = trimmed.match(RE_NAMED_LIMIT_RESETS);
         if (mNamed) {
@@ -2281,6 +2487,8 @@
         if (firstUpper === 'E') {
           const mExportPct = trimmed.match(RE_SWARM_EXPORTING_PCT);
           if (mExportPct) return replaceTrimmed(raw, trimmed, L.swarmExportingPct(mExportPct[1]));
+          const mExpiresIn = trimmed.match(RE_EXPIRES_IN_TIME);
+          if (mExpiresIn) return replaceTrimmed(raw, trimmed, L.expiresInTime(formatAnyDurationZh(mExpiresIn[1].trim())));
         }
         if (firstUpper === 'L') {
           const mLoadEarlier = trimmed.match(RE_SWARM_LOADING_EARLIER_POSTS);
@@ -2295,6 +2503,12 @@
           if (mRenderFile) return replaceTrimmed(raw, trimmed, L.swarmRenderingFile(mRenderFile[1]));
           const mRemRecent = trimmed.match(RE_REMOVE_FROM_RECENT);
           if (mRemRecent) return replaceTrimmed(raw, trimmed, L.removeFromRecent(mRemRecent[1].trim()));
+          const mRemoteAct = trimmed.match(RE_REMOTE_ACTIVE_COUNT);
+          if (mRemoteAct) return replaceTrimmed(raw, trimmed, L.remoteActiveCount(mRemoteAct[1]));
+          const mRetryUpd = trimmed.match(RE_RETRY_UPDATING_NAMED);
+          if (mRetryUpd) return replaceTrimmed(raw, trimmed, L.retryUpdatingNamed(lookupTermOrSelf(mRetryUpd[1].trim())));
+          const mReviewSetup = trimmed.match(RE_REVIEW_SETUP_FOR);
+          if (mReviewSetup) return replaceTrimmed(raw, trimmed, L.reviewSetupFor(lookupTermOrSelf(mReviewSetup[1].trim())));
           const mResets = trimmed.match(RE_RESETS_IN);
           if (mResets) {
             return replaceTrimmed(raw, trimmed, formatCompactDurationZh(mResets[1]) + L.resetsAfter);
@@ -2350,11 +2564,29 @@
       } else if (firstUpper === 'U') {
         const mUpNext = trimmed.match(RE_SWARM_UP_NEXT);
         if (mUpNext) return replaceTrimmed(raw, trimmed, L.swarmUpNext(mUpNext[1].trim()));
+        const mUpdAllPlug = trimmed.match(RE_UPDATE_ALL_PLUGINS_COUNT);
+        if (mUpdAllPlug) return replaceTrimmed(raw, trimmed, L.updateAllPluginsCount(mUpdAllPlug[1]));
+        const mUpdPlugPause = trimmed.match(RE_UPDATED_PLUGINS_PAUSED_REVIEW);
+        if (mUpdPlugPause) return replaceTrimmed(raw, trimmed, L.updatedPluginPausedReview(mUpdPlugPause[1], mUpdPlugPause[2]));
+        const mUpdPlugCnt = trimmed.match(RE_UPDATED_PLUGINS_COUNT);
+        if (mUpdPlugCnt) return replaceTrimmed(raw, trimmed, L.updatedPluginsCount(mUpdPlugCnt[1]));
+        const mUpdToVer = trimmed.match(RE_UPDATED_TO_VERSION);
+        if (mUpdToVer) return replaceTrimmed(raw, trimmed, L.updatedToVersion(lookupTermOrSelf(mUpdToVer[1].trim()), mUpdToVer[2].trim()));
+        const mUpdPauseNamed = trimmed.match(RE_UPDATED_PAUSED_REVIEW_NAMED);
+        if (mUpdPauseNamed) return replaceTrimmed(raw, trimmed, L.updatedPausedReviewNamed(lookupTermOrSelf(mUpdPauseNamed[1].trim())));
+        const mUnpairDev = trimmed.match(RE_UNPAIR_DEVICE_ID);
+        if (mUnpairDev) return replaceTrimmed(raw, trimmed, L.unpairDeviceId(mUnpairDev[1].trim(), mUnpairDev[2].trim()));
+        const mUsingCompThink = trimmed.match(RE_USING_COMPUTER_THINKING_SECONDS);
+        if (mUsingCompThink) return replaceTrimmed(raw, trimmed, L.usingComputerThinkingSeconds(formatAnyDurationZh(mUsingCompThink[1])));
+        const mUsingComp = trimmed.match(RE_USING_COMPUTER_SECONDS);
+        if (mUsingComp) return replaceTrimmed(raw, trimmed, L.usingComputerSeconds(formatAnyDurationZh(mUsingComp[1])));
         const mUpd = trimmed.match(RE_UPDATED_AT);
         if (mUpd) {
           return raw.replace(trimmed, () => formatUpdatedAtZh(mUpd[1], mUpd[2]));
         }
       } else if (firstUpper === 'Z') {
+        const mZoomFit = trimmed.match(RE_ZOOM_RESET_TO_FIT);
+        if (mZoomFit) return replaceTrimmed(raw, trimmed, L.zoomResetToFit(mZoomFit[1]));
         const mZip = trimmed.match(RE_ZIPPING_FOLDER);
         if (mZip) return raw.replace(trimmed, () => L.zipping(mZip[1]));
       } else if (firstUpper === 'Y') {
@@ -2388,6 +2620,12 @@
       } else if (firstUpper === 'A') {
         const mCred = trimmed.match(RE_AVAILABLE_AI_CREDITS);
         if (mCred) return raw.replace(trimmed, () => L.availCredits + mCred[1].trim());
+        const mAllowDur = trimmed.match(RE_ALLOW_FOR_DURATION);
+        if (mAllowDur) return replaceTrimmed(raw, trimmed, L.allowForDuration(formatAnyDurationZh(mAllowDur[1])));
+        const mAlwaysAllowPat = trimmed.match(RE_ALWAYS_ALLOW_PATTERN);
+        if (mAlwaysAllowPat) return replaceTrimmed(raw, trimmed, L.alwaysAllowPattern(mAlwaysAllowPat[1]));
+        const mAlsoSaved = trimmed.match(RE_ALSO_SAVED_IN_PROJECT);
+        if (mAlsoSaved) return replaceTrimmed(raw, trimmed, L.alsoSavedInProject(mAlsoSaved[1].trim()));
       }
 
       // File action verbs (e.g. "Analyzed foo.ts", "Viewing README.md #L10-20")

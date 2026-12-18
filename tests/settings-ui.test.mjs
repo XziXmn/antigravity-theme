@@ -356,7 +356,7 @@ test('60-i18n-engine translates dynamic quota-exhausted banners while preserving
   );
   assert.equal(
     textNodes[3].nodeValue,
-    '该模型的配额已用尽。请切换至其他可用模型继续。'
+    '此模型的额度已用尽，请切换到其他可用模型以继续。'
   );
   assert.equal(textNodes[4].nodeValue, '请求过于频繁，请稍后再试！');
   assert.equal(textNodes[5].nodeValue, '查看套餐');
@@ -448,7 +448,7 @@ test('60-i18n-engine localizes Antigravity labels, connector dialogs and browser
     ['Context Window', '上下文窗口', contextPanel],
     ['Instructions and tools', '指令与工具', contextPanel],
     ['Compacted since the last response; counts update after the next one.', '自上次回复后已压缩上下文，Token 统计将在下一轮回复后更新。', contextPanel],
-    ['Compacting', '正在压缩'],
+    ['Compacting', '正在压缩上下文'],
     ['Free', '剩余', contextPanel],
     ['% used', '% 已用', contextPanel],
     [' of', ' /', contextPanel],
@@ -2948,4 +2948,249 @@ test('updater retries EBUSY on renameSync, rolls back on swap failure, and abort
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('60-i18n-engine covers Antigravity 2.42.0 dynamic templates and v1.13.0 control-scoped short-word locks', () => {
+  const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
+  const twDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-TW.json'), 'utf8'));
+  const sgDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-SG.json'), 'utf8'));
+
+  assert.ok(Object.keys(zhDict).length >= 5200, `zh-CN dict should be >= 5200 entries, got ${Object.keys(zhDict).length}`);
+  for (const key of [
+    'Steer while it works…',
+    'Confirm sensitive action',
+    'Trust folders in this project?',
+    'You have a banked reset — use it now to restore 100%.'
+  ]) {
+    assert.equal(typeof zhDict[key], 'string');
+    assert.ok(zhDict[key].length > 0);
+  }
+
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
+    .join('\n');
+
+  function matchesSimple(el, selector) {
+    const parts = String(selector || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return parts.some((part) => {
+      const tagMatch = part.match(/^([a-zA-Z0-9-]+)/);
+      if (tagMatch && el.tagName === tagMatch[1].toUpperCase()) return true;
+      const attrRe = /\[([a-zA-Z0-9_-]+)(?:(\^?=)["']?([^"'\]]*)["']?)?\]/g;
+      let matchedAttr = false;
+      for (const m of part.matchAll(attrRe)) {
+        const val = el.getAttribute(m[1]);
+        if (val === null || val === undefined) return false;
+        if (m[2] === '=' && val !== m[3]) return false;
+        if (m[2] === '^=' && !String(val).startsWith(m[3])) return false;
+        matchedAttr = true;
+      }
+      if (part.startsWith('[')) return matchedAttr;
+      return false;
+    });
+  }
+
+  function runEngine(locale, dict, cases) {
+    const mkEl = (tagName = 'DIV', attrs = {}, parent = null) => {
+      const map = new Map(Object.entries(attrs));
+      const el = {
+        nodeType: 1,
+        tagName: tagName.toUpperCase(),
+        parentElement: parent,
+        childNodes: [],
+        textContent: '',
+        classList: { contains: () => false },
+        hasAttribute: (k) => map.has(k),
+        getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+        setAttribute: (k, v) => map.set(k, String(v)),
+        removeAttribute: (k) => map.delete(k),
+        matches: (sel) => matchesSimple(el, sel),
+        closest: (sel) => {
+          let cur = el;
+          while (cur) {
+            if (matchesSimple(cur, sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        }
+      };
+      return el;
+    };
+
+    const textNodes = cases.map(([src, , parentTag]) => ({
+      nodeType: 3,
+      nodeValue: src,
+      parentElement: mkEl(parentTag || 'DIV')
+    }));
+    const walkNodes = textNodes;
+
+    const headEl = { appendChild() {} };
+    const fakeDoc = {
+      head: headEl,
+      body: {
+        nodeType: 1,
+        tagName: 'BODY',
+        classList: { contains: () => false },
+        style: { removeProperty() {} },
+        closest: () => null,
+        matches: () => false,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        querySelectorAll: () => []
+      },
+      hidden: false,
+      documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
+      getElementById: () => null,
+      getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: (tag) => mkEl(tag),
+      createTreeWalker: (_root, _what, filter) => {
+        let idx = -1;
+        return {
+          currentNode: null,
+          nextNode() {
+            while (idx + 1 < walkNodes.length) {
+              idx += 1;
+              const n = walkNodes[idx];
+              if (!filter || filter.acceptNode(n) === 1) {
+                this.currentNode = n;
+                return true;
+              }
+            }
+            return false;
+          }
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+
+    const sandbox = {
+      location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+      navigator: { platform: 'Win32', onLine: true },
+      history: { pushState() {}, replaceState() {} },
+      window: null,
+      top: null,
+      document: fakeDoc,
+      Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+      NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      getComputedStyle: () => ({ fontFamily: '', color: '' }),
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      __AG_BOOT_PAYLOAD__: {
+        version: '1.6.6-test',
+        platform: 'win32',
+        enabled: true,
+        i18nLocale: locale,
+        cssText: '',
+        customCss: '',
+        themeVars: {},
+        i18nDict: dict,
+        modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+        selectors: {},
+        userConfig: { modules: { i18n: true }, i18nLocale: locale },
+        customJs: ''
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.top = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(
+      `const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`,
+      sandbox
+    );
+    return textNodes.map((n) => n.nodeValue);
+  }
+
+  // 1. zh-CN dynamic templates (37 rules) & plain-vs-button control locks
+  const zhCases = [
+    ['Searching Docs for "CDP"', '正在 Docs 中搜索「CDP」'],
+    ['Searched GitHub for "auth"', '已在 GitHub 中搜索「auth」'],
+    ['Zoom 125%, reset to fit', '缩放 125%，重置为适应窗口'],
+    ['Open Daily Sync automation details', '打开「Daily Sync」自动化详情'],
+    ['2 plugin updates available', '2 个插件有可用更新'],
+    ['3 updates available', '3 个可用更新'],
+    ['2 plugins auto-updated', '2 个插件已自动更新'],
+    ['2 auto-updated · 1 needs setup', '2 个已自动更新 · 1 个待配置'],
+    ['2 auto-updated plugins need setup', '2 个自动更新的插件待配置'],
+    ['4 auto-updated', '4 个已自动更新'],
+    ['Update all 4 plugins', '全部更新（4 个插件）'],
+    ['Updated 3 plugins; 1 paused to review changes', '已更新 3 个插件；1 个已暂停待审查变更'],
+    ['Updated 3 plugins', '已更新 3 个插件'],
+    ['Updated Figma to v1.2.3', '已将 Figma 更新至 v1.2.3'],
+    ['Updated Linear; paused to review changes', '已更新 Linear；已暂停待审查变更'],
+    ['Setup required to finish updating 2 plugins', '需要完成配置以更新 2 个插件'],
+    ['Setup required to finish updating Linear', '需要完成配置以更新 Linear'],
+    ['Retry updating Linear', '重试更新 Linear'],
+    ['Review setup for Linear', '审查 Linear 的配置'],
+    ['New version v1.2.3', '新版本 v1.2.3'],
+    ['Remote active (2)', '远程连接中（2）'],
+    ['2 remote devices connected to this computer.', '已有 2 台远程设备连接到此电脑。'],
+    ['Connected 5 min ago', '连接于 5 分钟前'],
+    ['Expires in 10 min', '10 分钟后过期'],
+    ['Unpair Pixel 9 (abc123)', '取消配对 Pixel 9（abc123）'],
+    ['Allow for 15 minutes', '允许 15 分钟'],
+    ["Always allow 'npm test'", '始终允许「npm test」'],
+    ['Maximum 10 attachments reached', '最多只能添加 10 个附件'],
+    ['Select workspace, current: demo', '选择工作区，当前：demo'],
+    ['Using computer · Thinking (12s)…', '正在操作电脑 · 思考中（12 秒）…'],
+    ['Using computer (8s)', '正在操作电脑（8 秒）'],
+    ['Click to load audio from example.com', '点击加载来自 example.com 的音频'],
+    ['Click to load video from example.com', '点击加载来自 example.com 的视频'],
+    ['Click to load from example.com', '点击加载来自 example.com 的内容'],
+    ['Input: $1.25 / 1M tokens', '输入：$1.25 / 百万 Token'],
+    ['Output: $5.00 / 1M tokens', '输出：$5.00 / 百万 Token'],
+    ['Cache: $0.10 / 1M tokens', '缓存：$0.10 / 百万 Token'],
+    ['Also saved in my-proj', '同时保存在 my-proj'],
+    ['New Cloud Workspace', '新建 云端对话 工作区'],
+    ['Accept', 'Accept'],
+    ['Stage', 'Stage'],
+    ['Update', 'Update'],
+    ['Continue', 'Continue'],
+    ['Manage', 'Manage']
+  ];
+
+  const zhOut = runEngine('zh-CN', zhDict, zhCases);
+  for (let i = 0; i < zhCases.length - 4; i++) {
+    assert.equal(zhOut[i], zhCases[i][1], `zh-CN template mismatch for "${zhCases[i][0]}"`);
+  }
+  for (let i = zhCases.length - 4; i < zhCases.length - 1; i++) {
+    assert.equal(zhOut[i], zhCases[i][0], `plain ${zhCases[i][0]} must stay English`);
+  }
+  assert.equal(zhOut[zhCases.length - 1], '管理', 'plain Manage keeps legacy translation');
+
+  // Button context translates the same short control words
+  const btnIn = [
+    ['Accept', '', 'BUTTON'],
+    ['Stage', '', 'BUTTON'],
+    ['Update', '', 'BUTTON'],
+    ['Continue', '', 'BUTTON'],
+    ['Manage', '', 'BUTTON']
+  ];
+  const btnOut = runEngine('zh-CN', zhDict, btnIn);
+  assert.deepEqual(btnOut, ['接受', '暂存', '更新', '继续', '管理']);
+
+  // 2. zh-TW & zh-SG locale-specific templates
+  const twOut = runEngine('zh-TW', twDict, [
+    ['Select workspace, current: demo', '選擇工作區，目前：demo'],
+    ['New Cloud Workspace', '新增 雲端對話 工作區'],
+    ['Using computer · Thinking (12s)…', '正在操作電腦 · 思考中（12 秒）…'],
+    ['Click to load audio from example.com', '按一下載入來自 example.com 的音訊'],
+    ['2 auto-updated · 1 needs setup', '2 個已自動更新 · 1 個待設定']
+  ]);
+  assert.deepEqual(twOut, ['選擇工作區，目前：demo', '新增 雲端對話 工作區', '正在操作電腦 · 思考中（12 秒）…', '按一下載入來自 example.com 的音訊', '2 個已自動更新 · 1 個待設定']);
+
+  const sgOut = runEngine('zh-SG', sgDict, [
+    ['Select workspace, current: demo', '选择 Workspace，当前：demo'],
+    ['New Cloud Workspace', '新建 云端对话 Workspace']
+  ]);
+  assert.deepEqual(sgOut, ['选择 Workspace，当前：demo', '新建 云端对话 Workspace']);
 });

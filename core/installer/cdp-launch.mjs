@@ -167,9 +167,11 @@ export function readHostVersionAndProcesses(channel = 'auto') {
       } catch {}
     }
   } else {
-    const desktopOverride = path.join(home, '.local', 'share', 'applications', 'antigravity.desktop');
-    launcherInstalled =
-      fs.existsSync(desktopOverride) && fs.readFileSync(desktopOverride, 'utf8').includes('--remote-debugging-port');
+    const desktopOverride = ['antigravity.desktop', 'antigravity-app.desktop'].some((name) => {
+      const p = path.join(home, '.local', 'share', 'applications', name);
+      return fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('--remote-debugging-port');
+    });
+    launcherInstalled = desktopOverride;
     const pkgCandidates = ['/usr/share/antigravity/resources/app/package.json', '/opt/Antigravity/resources/app/package.json'];
     for (const pkgPath of pkgCandidates) {
       if (fs.existsSync(pkgPath)) {
@@ -389,9 +391,9 @@ export function ensureCdpLaunchers(channel = 'auto', options = {}) {
     const sysApps = '/usr/share/applications';
     const userApps = path.join(home, '.local', 'share', 'applications');
     const names = [
-      allowStable ? 'antigravity.desktop' : null,
-      allowInsiders ? 'antigravity-insiders.desktop' : null
-    ].filter(Boolean);
+      ...(allowStable ? ['antigravity.desktop', 'antigravity-app.desktop'] : []),
+      ...(allowInsiders ? ['antigravity-insiders.desktop'] : [])
+    ];
     for (const name of names) {
       try {
         const srcPath = fs.existsSync(path.join(userApps, name))
@@ -483,7 +485,7 @@ export function removeCdpLaunchers() {
   if (process.platform === 'linux') {
     const removed = [];
     const userApps = path.join(home, '.local', 'share', 'applications');
-    for (const name of ['antigravity.desktop', 'antigravity-insiders.desktop']) {
+    for (const name of ['antigravity.desktop', 'antigravity-app.desktop', 'antigravity-insiders.desktop']) {
       const p = path.join(userApps, name);
       if (!fs.existsSync(p)) continue;
       try {

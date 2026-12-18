@@ -465,15 +465,18 @@ const LOCAL_SUPPLEMENTS = {
 const LOCAL_OVERRIDES = {
   'zh-CN': {
     'When toggled on, Antigravity collects usage data to help Google enhance performance and features.':
-      '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。'
+      '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。',
+    'Side Question Conversation Log': '支线提问对话记录'
   },
   'zh-SG': {
     'When toggled on, Antigravity collects usage data to help Google enhance performance and features.':
-      '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。'
+      '开启后，Antigravity 将收集使用数据，帮助 Google 改进性能与功能。',
+    'Side Question Conversation Log': '支线提问对话记录'
   },
   'zh-TW': {
     'When toggled on, Antigravity collects usage data to help Google enhance performance and features.':
-      '開啟後，Antigravity 將收集使用資料，協助 Google 改進效能與功能。'
+      '開啟後，Antigravity 將收集使用資料，協助 Google 改進效能與功能。',
+    'Side Question Conversation Log': '支線提問對話紀錄'
   }
 };
 

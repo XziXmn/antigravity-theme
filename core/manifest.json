@@ -505,24 +505,24 @@
       "bytes": 50522
     },
     "i18n.json": {
-      "sha256": "9bdab3c57eb932f82da9d6f0da18504252c52447132d8e4d61b12c27fc2e5425",
-      "bytes": 277813
+      "sha256": "98b3804e14c4f04b4247f618dbdb5996bfebe4029ed3fc6e93991df371a77277",
+      "bytes": 403279
     },
     "i18n/zh-CN.json": {
-      "sha256": "9bdab3c57eb932f82da9d6f0da18504252c52447132d8e4d61b12c27fc2e5425",
-      "bytes": 277813
+      "sha256": "98b3804e14c4f04b4247f618dbdb5996bfebe4029ed3fc6e93991df371a77277",
+      "bytes": 403279
     },
     "i18n/zh-SG.json": {
-      "sha256": "a829b420f9d2e6933247469f301136db51eccf79d9ed49b46cf5f1deb5f81407",
-      "bytes": 271419
+      "sha256": "26fce66ef1c448d7d55a2038d35db6dd5bd5a947561ea87b4acf3734f9ba485c",
+      "bytes": 397382
     },
     "i18n/zh-TW.json": {
-      "sha256": "0bf1a34947116753735c197c91f0018f4f20a55a441843984b553878b3169761",
-      "bytes": 279440
+      "sha256": "98b8895267f7e47000f5f0f35e2e96ac53cce86e06a79598a174cf91fb9f2d2c",
+      "bytes": 407395
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "1feffead40253b6e31504e72308ddb0cac83855925a2392f87148c1ea86eafd9",
-      "bytes": 35606
+      "sha256": "fa2046890b619c938657e0f61a7baf6428acf015728c2e96a620d0e8ca57ff7e",
+      "bytes": 35725
     },
     "installer/env.mjs": {
       "sha256": "686753e8999c50a5eb1436e4783e667954840b3e9dd2a1f35885a91921c7dc85",
@@ -573,8 +573,8 @@
       "bytes": 122249
     },
     "runtime/60-i18n-engine.js": {
-      "sha256": "7711c770b05a8bd8ab53df49a5dd7d0417d7318ae1088938cde1e20ac25073da",
-      "bytes": 153943
+      "sha256": "d5aab8b76200fdfc8e710088be4b312ffb3d4e4266805f013e426a48d783de9d",
+      "bytes": 171346
     },
     "runtime/70-prompt-suggestions.js": {
       "sha256": "42d371c26823945883e55ebca9833c838931576da28252db13d105097e186575",
@@ -633,8 +633,8 @@
       "bytes": 51391
     },
     "upstreams.json": {
-      "sha256": "629d734707850f188ceabf9dac9de3c625b0f00c830d8399b54132de294ffe0e",
-      "bytes": 24848
+      "sha256": "1952d0f10a90c4586aaba57d478c5c31ce42939556680f4bb31b78823ce82338",
+      "bytes": 25126
     }
   }
 }
