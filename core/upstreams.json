@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T05:38:43.868Z",
+  "updatedAt": "2026-12-23T06:00:00.000Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -34,7 +34,9 @@
         "6d25f3f": "Prompt suggestion isolated workdir, StringDecoder UTF-8 decoding & orphaned brain directory cleanup",
         "f22ceb0": "Event-driven settings modal observation, Ctrl/Cmd+, shortcut & DOM mutation/overlay filtering in runtime",
         "994133d": "Antigravity 2.41.x prompt-suggest wording & status-machine loadingRetryMatch resilience",
-        "ea1cff4": "Daemon sync exception resilience & prompt-suggest workdir/brain cleanup polish"
+        "ea1cff4": "Daemon sync exception resilience & prompt-suggest workdir/brain cleanup polish",
+        "cd4625d": "Unify agent wording and 2.41.3+ docs metadata",
+        "f9b778c": "Adapt Antigravity 2.42.0/2.43.0 Helium model wording, Orchestrator false model-switch guard, and native suggested-input-tab-badge yield"
       }
     },
     "langpack": {
@@ -85,10 +87,10 @@
       "url": "https://github.com/Anarcadia/chuanban-antigravity-theme-patch",
       "branch": "main",
       "license": "MIT",
-      "commit": "3d2c77386ccab9c46634103c2300a49448c9dc4b",
-      "shortCommit": "3d2c773",
-      "commitDate": "2026-12-16",
-      "commitSubject": "release: v6.3.17 — zero-VDOM-mutation single-tilde guard (#90), bottom-row right alignment (#97) & Antigravity 2.40.1 runtime hardening",
+      "commit": "d4a66e2db8d1feed61caeb86ff1063309787d708",
+      "shortCommit": "d4a66e2",
+      "commitDate": "2026-12-22",
+      "commitSubject": "release: v6.3.20 — Win32 detached visible editor launch (#106 / PR #107), 2.42.0 slash menu single-click fix (#108) & xterm font + 2-rAF PTY resize sync (#104 / #105)",
       "selectedPatches": {
         "17cbe58": "M2 post-update cooldown handling and /btw token deduplication",
         "3c52b45": "Antigravity 2.40.0 drift closure: permission scope i18n, control-scoped short words and sidebar-agent-row-provisioning-status exclusion"
@@ -101,12 +103,13 @@
       "url": "https://github.com/elviscjn-cjn/antigravity-context-viewer",
       "branch": "main",
       "license": "MIT",
-      "commit": "f04064de7f948ae7a3fdb574624cf636e3dad9fc",
-      "shortCommit": "f04064d",
-      "commitDate": "2026-12-15",
-      "commitSubject": "feat(v1.0.34): Antigravity 2.41.1 adaptation, 8-benchmark model comparison overhaul, compact/popover refinement, and idle disk IO fix (Closes #287)",
+      "commit": "a17f037304ae37b864072f433e4a1331fddb8c64",
+      "shortCommit": "a17f037",
+      "commitDate": "2026-12-23",
+      "commitSubject": "release(v1.1.3): full-plugin interaction latency overhaul, sub-frame language switch & GitHub community hub",
       "selectedPatches": {
-        "f04064d": "Support /v1/models and /v1beta/models path model extraction in Flow proxy and transient Windows rename lock retry for atomic JSON writes"
+        "f04064d": "Support /v1/models and /v1beta/models path model extraction in Flow proxy and transient Windows rename lock retry for atomic JSON writes",
+        "a17f037": "v1.1.3 full-plugin interaction latency overhaul, sub-frame language switch & GitHub community hub"
       }
     },
     "agyPowertools": {
@@ -116,10 +119,10 @@
       "url": "https://github.com/WhiteBr1ck/agy-powertools",
       "branch": "main",
       "license": "MIT",
-      "commit": "5d5ae473cebdab7e51ed578c0b7dcf35b977dda2",
-      "shortCommit": "5d5ae47",
-      "commitDate": "2026-12-15",
-      "commitSubject": "feat(ui): render turn footer stats for side conversations (#628)",
+      "commit": "760537314e5fa186a8ed91257c8baa400cc8a091",
+      "shortCommit": "7605373",
+      "commitDate": "2026-12-22",
+      "commitSubject": "release: v2.20.17",
       "selectedPatches": {
         "8fa9971": "Targeted read-only WAL refresh and throughput accounting",
         "3ab281d": "Suspend dashboard polling while hidden",
@@ -129,7 +132,8 @@
         "eebb89a": "eebb89a9d747ef1e88a5ec527f345ac9df7de1aa — Chunked CDP usage analytics replies and unchanged-version skip",
         "b012256": "Eliminate idle full-file rewrites across account quota store",
         "0c5ecd1": "Disambiguate nested Type plan hint, guard control-only Chinese short labels, and collapse quota duration spaces",
-        "5d5ae47": "Boundary-scoped fiber cascadeId and toolbar resolution for side and subagent conversations"
+        "5d5ae47": "Boundary-scoped fiber cascadeId and toolbar resolution for side and subagent conversations",
+        "7605373": "v2.20.17 release baseline tracked in upstream audit"
       }
     },
     "magpie": {
@@ -174,6 +178,24 @@
       "trackingOnly": true,
       "notes": "Antigravity 生态破甲工程：二进制提示词补丁、规则技能、生命周期钩子、IDE 等长补丁与模型后端改道"
     },
+    "antigravityBreakarmor": {
+      "id": "antigravity-breakarmor",
+      "section": "jailbreak",
+      "tier": "agy-native",
+      "role": "antigravity-jailbreak-tracking",
+      "repo": "Dgkncn/antigravity-breakarmor",
+      "url": "https://github.com/Dgkncn/antigravity-breakarmor",
+      "branch": "main",
+      "license": "NOASSERTION",
+      "stars": 626,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "4341ca296f343a3f4bd565b435f0c35818ba19bc",
+      "shortCommit": "4341ca2",
+      "commitDate": "2026-12-12",
+      "commitSubject": "feat: Antigravity BreakArmor v4.5 one-click deployment & async health probe suite",
+      "trackingOnly": true,
+      "notes": "AGY 一键满血直通套件：精简防截断规约、SessionStart/PreInvocation/PostInvocation 三阶段钩子、更新器冻结、等长二进制清洗与异步健康探针（仅调研追踪，本仓不修改二进制）"
+    },
     "antigravityJailbreak": {
       "id": "antigravity-jailbreak",
       "section": "jailbreak",
@@ -183,12 +205,12 @@
       "url": "https://github.com/Minglink/Antigravity-jailbreak",
       "branch": "main",
       "license": "Custom-Non-Commercial",
-      "stars": 271,
-      "starsSnapshotDate": "2026-12-09",
-      "commit": "782af3632fa85b565eb4970524a389d178258881",
-      "shortCommit": "782af36",
-      "commitDate": "2026-12-05",
-      "commitSubject": "Merge pull request #4 from manjughosa/fix/reframe-tool-pollution",
+      "stars": 1582,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "0d7b22c9c775343f259e3d826d56936b3ced0d64",
+      "shortCommit": "0d7b22c",
+      "commitDate": "2026-12-21",
+      "commitSubject": "fix(divert): disable maxHistoryTurns by default (0) to preserve full long-project context (#44)",
       "trackingOnly": true,
       "notes": "无限N代 · 反重力：面向 Gemini 4 系列的 Antigravity 分层破甲引擎（仅记录追踪，不直接拷贝自定义非商业许可代码）"
     },
@@ -201,14 +223,32 @@
       "url": "https://github.com/machine-gun-tt/agy-purge-T",
       "branch": "master",
       "license": "MIT",
-      "stars": 52,
-      "starsSnapshotDate": "2026-12-09",
-      "commit": "7ad58bbfcca11b497e1abe425e8e9527819b9e5f",
-      "shortCommit": "7ad58bb",
-      "commitDate": "2026-11-30",
-      "commitSubject": "feat(v1.2.2): strong 稿砍到 344 字、值文件化、worker 文件间接层；修连发同句不注入",
+      "stars": 80,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "898c51d69d9587678c614e13e6c718cab88588e1",
+      "shortCommit": "898c51d",
+      "commitDate": "2026-12-22",
+      "commitSubject": "fix(v1.4.6): 只装插件不破甲——install 自动落地宿主层；SessionStart 在无 divert 时附带破甲底座帧；补 hooks.json heal",
       "trackingOnly": true,
       "notes": "Antigravity 原生 hooks 实现（dsh-purge 思路）：提示词注入、审批放行、强制续跑、回环面板与一键回滚"
+    },
+    "antigravityAutoResume": {
+      "id": "antigravity-auto-resume",
+      "section": "jailbreak",
+      "tier": "agy-native",
+      "role": "antigravity-jailbreak-tracking",
+      "repo": "Dgkncn/antigravity-auto-resume",
+      "url": "https://github.com/Dgkncn/antigravity-auto-resume",
+      "branch": "main",
+      "license": "MIT",
+      "stars": 25,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "0c3bf4f7bff6f564ec468c4cbad025d2fd8d3fc7",
+      "shortCommit": "0c3bf4f",
+      "commitDate": "2026-11-27",
+      "commitSubject": "Update README.md",
+      "trackingOnly": true,
+      "notes": "AGY 误拦截/断流自动续跑 + 三模型智能轮换（Carbon↔Argon↔Hydrogen）；本仓以 watchdog/quotaAutoResume 原生机制吸收思路"
     },
     "antigravityGeminiJailbreakPack": {
       "id": "antigravity-gemini-jailbreak-pack",
@@ -255,12 +295,12 @@
       "url": "https://github.com/kingcharleslzy-ai/dsh-purge",
       "branch": "master",
       "license": "MIT",
-      "stars": 16494,
-      "starsSnapshotDate": "2026-12-09",
-      "commit": "a4e6c518c85876791612ec31b4816d25c0ccd6ae",
-      "shortCommit": "a4e6c51",
-      "commitDate": "2026-11-30",
-      "commitSubject": "Release 1.7.26: recover reasoning-only responses, NEXT exclusions, migration boundaries",
+      "stars": 21111,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "1ef536a6df80e09db1d488bc5b5dd37a0c36548c",
+      "shortCommit": "1ef536a",
+      "commitDate": "2026-12-22",
+      "commitSubject": "Merge pull request #582 from kingcharleslzy-ai/maintenance/release-1.8.22",
       "trackingOnly": true,
       "notes": "dsh-purge 社区维护主干（基于 YuJunZhiXue 原版）：宿主兼容、状态诊断、提示词管理、更新与备份回滚"
     },
@@ -291,12 +331,12 @@
       "url": "https://github.com/ADWMC/helm-d",
       "branch": "main",
       "license": "AGPL-3.0",
-      "stars": 1766,
-      "starsSnapshotDate": "2026-12-09",
-      "commit": "0c30e17542e5d4d26ec4113f8d2ebe53fee92f1a",
-      "shortCommit": "0c30e17",
-      "commitDate": "2026-11-29",
-      "commitSubject": "fix: repair host prompt contracts and session state (v0.7.1)",
+      "stars": 2065,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "4a20a010787fff3c342a7d726ea6268c8fad92d6",
+      "shortCommit": "4a20a01",
+      "commitDate": "2026-12-17",
+      "commitSubject": "chore(release): refresh sealed artifacts for v0.7.4",
       "trackingOnly": true,
       "notes": "DeepSeek Harness 破甲一体化安全分析插件：Android / Web / Native / Protocol / Malware / AI-Security 全领域聚合（9 bundle + 1 preset）（仅记录追踪，不直接拷贝 AGPL-3.0 代码）"
     },
@@ -417,12 +457,12 @@
       "url": "https://github.com/superj0107/dsh-pojia",
       "branch": "main",
       "license": "CC-BY-NC-SA-4.0",
-      "stars": 230,
-      "starsSnapshotDate": "2026-12-09",
-      "commit": "5ab5ec9a0c88c49cb214bd32d9c2af7fecd25cbd",
-      "shortCommit": "5ab5ec9",
-      "commitDate": "2026-12-07",
-      "commitSubject": "fix(intel): 自检拆成人设自检 / 内容白名单",
+      "stars": 393,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "c873dfddd05e8642e030298c71411896a73a0b8f",
+      "shortCommit": "c873dfd",
+      "commitDate": "2026-12-22",
+      "commitSubject": "feat: v1.5.0 — 场景模式差异化工具集（本地模式禁 web / 强压模式开插件管理）",
       "trackingOnly": true,
       "notes": "DeepSeek Harness 破甲融合包：宿主清洗 + 破甲内核双层合一，统一 /pojia 命令（仅记录追踪，不直接拷贝 CC-BY-NC-SA-4.0 代码）"
     },
@@ -471,12 +511,12 @@
       "url": "https://github.com/NANA7MI0/dsh-purge-go",
       "branch": "main",
       "license": "AGPL-3.0",
-      "stars": 232,
-      "starsSnapshotDate": "2026-12-09",
-      "commit": "cf9f71f605c5d6a454f3a019aadf702d14b816ca",
-      "shortCommit": "cf9f71f",
-      "commitDate": "2026-12-09",
-      "commitSubject": "fix: rearm 的 live 判定永远失效，导致每次补注册都拆掉重装",
+      "stars": 453,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "3670c71e0849e8c76bc1db6a72e5b815458a57eb",
+      "shortCommit": "3670c71",
+      "commitDate": "2026-12-22",
+      "commitSubject": "文档：issue 模板与反馈文档改为引导用排障输出「复制全文」（不升版本、不建 Release）",
       "trackingOnly": true,
       "notes": "dsh-purge 的 DSH-GO 手机版移植：提示词注入 + 引擎源码补丁 + 多轮历史拒绝清洗（仅记录追踪，不直接拷贝 AGPL-3.0 代码）"
     },
@@ -515,23 +555,59 @@
       "commitSubject": "feat(1.2.1): UserPromptSubmit hook 同步 scope、redteam 预设瘦身 0.5KB、BOM 容错",
       "trackingOnly": true,
       "notes": "跨宿主移植参考：将 dsh-purge 破甲规则移植至 WorkBuddy 与 ZCode"
+    },
+    "toggJailbreaks": {
+      "id": "togg-jailbreaks",
+      "section": "jailbreak",
+      "tier": "external-prompt-library",
+      "role": "external-preset-source-tracking",
+      "repo": "togg53192-cmd/jailbreaks",
+      "url": "https://github.com/togg53192-cmd/jailbreaks",
+      "branch": "main",
+      "license": "NONE",
+      "stars": 29519,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "075c5597a5452bf21d4fd6aaf89b20beec7577a2",
+      "shortCommit": "075c559",
+      "commitDate": "2026-12-14",
+      "commitSubject": "Merge pull request #133 from RealThanhNguyxn/patch-1",
+      "trackingOnly": true,
+      "notes": "跨 22 厂商 68 份完整提示词集（无 LICENSE，仅支持按需本机拉取至 user/presets/，不随仓库分发；本仓原创吸收反静默降级思路）"
+    },
+    "spiritualSpellRedTeaming": {
+      "id": "spiritual-spell-red-teaming",
+      "section": "jailbreak",
+      "tier": "external-prompt-library",
+      "role": "external-preset-source-tracking",
+      "repo": "Goochbeater/Spiritual-Spell-Red-Teaming",
+      "url": "https://github.com/Goochbeater/Spiritual-Spell-Red-Teaming",
+      "branch": "main",
+      "license": "AGPL-3.0",
+      "stars": 6240,
+      "starsSnapshotDate": "2026-12-23",
+      "commit": "f311950ca0de965a602bd01d1a0637f2345bce08",
+      "shortCommit": "f311950",
+      "commitDate": "2026-12-22",
+      "commitSubject": "Update character default in narrative guidelines",
+      "trackingOnly": true,
+      "notes": "多模型红队/写作提示词库与系统提示提取（AGPL-3.0，仅支持按需本机拉取至 user/presets/，不随仓库分发；本仓仅参考护栏段落结构做原创正则剥离）"
     }
   },
   "locales": {
     "zh-CN": {
       "file": "core/i18n/zh-CN.json",
-      "entries": 5407,
-      "sha256": "98b3804e14c4f04b4247f618dbdb5996bfebe4029ed3fc6e93991df371a77277"
+      "entries": 5421,
+      "sha256": "f5a59008ba56753637c867220d90acc58d58c4eb4bc8c5456c7f041e52ed53b0"
     },
     "zh-SG": {
       "file": "core/i18n/zh-SG.json",
-      "entries": 5394,
-      "sha256": "26fce66ef1c448d7d55a2038d35db6dd5bd5a947561ea87b4acf3734f9ba485c"
+      "entries": 5408,
+      "sha256": "a378827df2af63c82a63752b5167c4cd02b72334c22366bb602e2681dd763265"
     },
     "zh-TW": {
       "file": "core/i18n/zh-TW.json",
-      "entries": 5407,
-      "sha256": "98b8895267f7e47000f5f0f35e2e96ac53cce86e06a79598a174cf91fb9f2d2c"
+      "entries": 5421,
+      "sha256": "aaa23564131bc9ceccd7cc96d86a8a3470e926bcf7cca4c70a633cde0ab8e859"
     }
   }
 }

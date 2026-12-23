@@ -223,14 +223,15 @@ export function syncSystemPromptAndHooks(
   );
   const hasSubagentRouting = false; // Temporarily disabled per UX/stability decision
   const spFileActive = Boolean(enabled && sp.enabled && spTextTrimmed);
-  const spHookActive = Boolean(enabled && ((sp.enabled && (spTextTrimmed || hasModeSeat)) || hasSubagentRouting));
+  const spHookActive = Boolean(enabled && (sp.enabled || hasSubagentRouting));
   const aaActive = Boolean(enabled && aa.enabled);
 
   const useGeminiMd = spFileActive && (sp.mode === 'system-dual' || sp.mode === 'global-gemini');
   const useRuleMd = spFileActive && sp.mode === 'rule';
   const useHookPrompt =
     spHookActive &&
-    (sp.mode === 'system-dual' ||
+    (sp.mode === 'flow-proxy' ||
+      sp.mode === 'system-dual' ||
       sp.mode === 'session-start' ||
       sp.mode === 'pre-invocation' ||
       (hasSubagentRouting && !flow));
@@ -285,7 +286,7 @@ export function syncSystemPromptAndHooks(
   const hadAaKey = Object.prototype.hasOwnProperty.call(hooksObj, HOOK_KEY_AUTO_ALLOW);
 
   if (useHookPrompt) {
-    const eventKey = sp.mode === 'pre-invocation' ? 'PreInvocation' : 'SessionStart';
+    const eventKey = sp.mode === 'pre-invocation' || sp.mode === 'flow-proxy' ? 'PreInvocation' : 'SessionStart';
     hooksObj[HOOK_KEY_SYSTEM_PROMPT] = {
       [eventKey]: [
         {

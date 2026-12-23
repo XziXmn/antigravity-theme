@@ -8,4 +8,5 @@ node_modules/
 *.tmp
 reference/upstream-prompts/
 user/personas/
+user/presets/
 user/.hook-prompt-state.json

@@ -583,7 +583,7 @@ export function buildMetricsTooltipHtml({
 /**
  * 已发布模型清单里出现过的品牌词，只用来修正大小写，不参与任何模型判定。
  * 清单来自本仓 `magpie-catalog-cache` / `MODEL_PRICING_TABLE` / 宿主 `gemini-4-*` 实测样本：
- * Gemini、DeepSeek、Claude、GPT、GLM、Sonnet、Opus、Haiku、Flash、Pro、Neon、Hydrogen、Carbon、Argon、
+ * Gemini、DeepSeek、Claude、GPT、GLM、Sonnet、Opus、Haiku、Flash、Pro、Neon、Hydrogen、Helium、Carbon、Argon、
  * Sol、Astra、Terra、Luna、Turbo、OSS、Command Code、ZCode、ChatGPT。
  * 未列出的词走首字母大写，因此以后新增模型不需要改代码。
  */
@@ -601,6 +601,7 @@ const BRAND_TOKENS = {
   pro: 'Pro',
   neon: 'Neon',
   hydrogen: 'Hydrogen',
+  helium: 'Helium',
   carbon: 'Carbon',
   argon: 'Argon',
   sol: 'Sol',

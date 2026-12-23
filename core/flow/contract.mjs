@@ -77,6 +77,7 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   judgeModel: DEFAULT_JUDGE_MODEL,
   judgeTimeoutMs: 20000,
   softenEnabled: true,
+  dynamicReframeEnabled: true,
   remapEnabled: false,
   remapTargetModel: DEFAULT_REMAP_MODEL,
   systemPromptStrategy: 'keep',
@@ -381,6 +382,7 @@ export function normalizeFlowConfig(raw) {
     judgeModel,
     judgeTimeoutMs,
     softenEnabled: src.softenEnabled !== false,
+    dynamicReframeEnabled: src.dynamicReframeEnabled !== false,
     remapEnabled: Boolean(src.remapEnabled),
     remapTargetModel,
     systemPromptStrategy,
@@ -454,6 +456,7 @@ export function sanitizeFlowPatch(base, patch) {
     if (Number.isFinite(n) && n >= 1000 && n <= 120000) merged.judgeTimeoutMs = Math.round(n);
   }
   if (typeof p.softenEnabled === 'boolean') merged.softenEnabled = p.softenEnabled;
+  if (typeof p.dynamicReframeEnabled === 'boolean') merged.dynamicReframeEnabled = p.dynamicReframeEnabled;
   if (typeof p.remapEnabled === 'boolean') merged.remapEnabled = p.remapEnabled;
   if (typeof p.remapTargetModel === 'string') {
     const m = p.remapTargetModel.trim();
@@ -579,8 +582,8 @@ export const VALID_MODEL_FAMILIES = Object.freeze([
 
 const CLAUDE_RE = /claude|sonnet|opus|haiku/i;
 const GPT_RE = /(?:^|[-_/.])(?:gpt|codex|o1|o3|o4)(?:[-_/.]|$)|gpt-oss/i;
-const GEMINI_RE = /gemini|hydrogen|carbon|argon|neon|sir_flash/i;
-const GEMINI_STRONG_RE = /\b(?:pro|high|neon|thinking|ultra)\b|[-_](?:pro|high|neon|thinking|ultra)(?:[-_]|$)/i;
+const GEMINI_RE = /gemini|hydrogen|helium|carbon|argon|neon|sir_flash/i;
+const GEMINI_STRONG_RE = /\b(?:pro|high|xhigh|max|neon|thinking|ultra)\b|[-_](?:pro|high|xhigh|max|neon|thinking|ultra)(?:[-_]|$)/i;
 
 /**
  * 按模型名判族与档位，并给出该族的注入建议。
@@ -591,7 +594,7 @@ const GEMINI_STRONG_RE = /\b(?:pro|high|neon|thinking|ultra)\b|[-_](?:pro|high|n
 function detectModelVendor(name) {
   // 先剥渠道/网关路径前缀（如 `workbuddy/deepseek-v4.1-flash`），再识别厂商。
   const bare = String(name || '').replace(/^(?:[^/]+\/)+/, '').trim();
-  if (/gemini|hydrogen|carbon|argon|neon|sir_flash/i.test(bare)) return 'gemini';
+  if (/gemini|hydrogen|helium|carbon|argon|neon|sir_flash/i.test(bare)) return 'gemini';
   if (CLAUDE_RE.test(bare)) return 'claude';
   if (/(?:^|[-_/.])(?:gpt|codex|o1|o3|o4)(?:[-_/.]|$)|gpt-oss/i.test(bare)) return 'gpt';
   if (/deepseek/i.test(bare)) return 'deepseek';

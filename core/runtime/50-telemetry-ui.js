@@ -376,61 +376,250 @@
     } catch (e) {}
   }
 
+  function classifyFlowArmorChip({
+    mode = 'default',
+    isActive = false,
+    needsRestart = false,
+    verdict = '',
+    actionTypes = [],
+    modeLabel = '',
+    statusMap = {}
+  } = {}) {
+    const m = String(mode || 'default');
+    const v = String(verdict || '').toLowerCase();
+    const acts = Array.isArray(actionTypes) ? actionTypes.map((a) => String(a || '')) : [];
+    if (!isActive && m !== 'default') {
+      return { kind: 'unpatched', text: statusMap.unpatched || 'Direct', className: 'is-warn' };
+    }
+    if (
+      m !== 'default' &&
+      (acts.includes('dynamic-reframe') || acts.includes('staging-rewrite')) &&
+      (v === 'staged' || v === 'pass' || v === 'continued')
+    ) {
+      return { kind: 'reframed', text: statusMap.reframed || 'Reframed', className: 'is-reframed' };
+    }
+    if (
+      m !== 'default' &&
+      (acts.includes('escalate-retry') ||
+        acts.includes('model-remap') ||
+        acts.includes('continue') ||
+        v === 'staged' ||
+        v === 'continued')
+    ) {
+      return { kind: 'recovered', text: statusMap.recovered || 'Recovered', className: 'is-recovered' };
+    }
+    if (m !== 'default' && (v === 'refused' || v === 'blocked' || v === 'empty')) {
+      return { kind: 'blocked', text: statusMap.blocked || 'Blocked', className: 'is-err' };
+    }
+    return {
+      kind: 'mode',
+      text: modeLabel,
+      className: isActive && m !== 'default' && !needsRestart ? 'is-on' : ''
+    };
+  }
+
+  function resolveFlowInjectRowModel({
+    mode = 'default',
+    unpatchedWarn = false,
+    chars = 0,
+    stripped = 0,
+    sanitized = 0,
+    personaName = '',
+    isEn = false,
+    isTw = false,
+    statusMap = {},
+    injectCopy = {}
+  } = {}) {
+    const m = String(mode || 'default');
+    const c = Math.max(0, Number(chars) || 0);
+    const clean = Math.max(0, Number(stripped) || 0) + Math.max(0, Number(sanitized) || 0);
+    const pName = String(personaName || '').trim();
+    const fmtChars = c >= 1000 ? (c / 1000).toFixed(1) + 'k' : String(c);
+    const unit = injectCopy.unitChars || (isEn ? 'chars' : '字');
+    const cleanTxt = (n) => String(injectCopy.cleanFmt || '{n} cleaned').replace('{n}', String(n));
+    if (unpatchedWarn) {
+      return { dotTone: 'is-warn', value: statusMap.unpatched || (isEn ? 'Direct' : '未接管') };
+    }
+    if (m === 'default' && c === 0 && clean === 0) {
+      return { dotTone: 'is-idle', value: injectCopy.direct || (isEn ? 'Direct' : '直通') };
+    }
+    if (c > 0 && clean > 0) {
+      const value = isEn ? fmtChars + ' · ' + cleanTxt(clean) : fmtChars + ' ' + unit + ' · ' + cleanTxt(clean);
+      return { dotTone: 'is-ready', value };
+    }
+    if (c > 0) {
+      const base = fmtChars + ' ' + unit;
+      return { dotTone: 'is-ready', value: pName ? base + ' · ' + pName : base };
+    }
+    if (clean > 0) {
+      return { dotTone: 'is-ready', value: cleanTxt(clean) };
+    }
+    if (m === 'default') {
+      return { dotTone: 'is-idle', value: injectCopy.direct || (isEn ? 'Direct' : '直通') };
+    }
+    return { dotTone: 'is-idle', value: injectCopy.pending || (isTw ? '待發首輪' : isEn ? 'Pending' : '待发首轮') };
+  }
+
   function syncTooltipFlowOverlay(tt, paneKey) {
     if (!tt) return;
     const wrap = tt.querySelector('.ag-tt-wrap');
     if (!wrap) return;
     wrap.querySelectorAll('.ag-tt-flow-bar').forEach((el) => el.remove());
+
+    const loc = I18N_LOCALE || 'zh-CN';
+    const isEn = loc === 'en';
+    const isTw = loc === 'zh-TW';
+    const modeMap = isEn
+      ? { default: 'Default', writing: 'Writing', engineering: 'Eng', redteam: 'Redteam', full: 'Full' }
+      : isTw
+      ? { default: '預設', writing: '寫作', engineering: '工程', redteam: '紅隊', full: '全面' }
+      : { default: '默认', writing: '写作', engineering: '工程', redteam: '红队', full: '全面' };
+    const statusMap = isEn
+      ? { unpatched: 'Direct', reframed: 'Reframed', recovered: 'Recovered', blocked: 'Blocked' }
+      : isTw
+      ? { unpatched: '未接管', reframed: '已改寫', recovered: '已撈回', blocked: '受阻' }
+      : { unpatched: '未接管', reframed: '已改写', recovered: '已捞回', blocked: '受阻' };
+    const injectCopy = isEn
+      ? { lbl: 'Prompt', direct: 'Direct', pending: 'Pending', unitChars: 'chars', cleanFmt: '{n} cleaned' }
+      : isTw
+      ? { lbl: '注入', direct: '直通', pending: '待發首輪', unitChars: '字', cleanFmt: '清理 {n} 處' }
+      : { lbl: '注入', direct: '直通', pending: '待发首轮', unitChars: '字', cleanFmt: '清理 {n} 处' };
+
+    const cache = window.__ag_flow_status_state;
+    const pk = paneKey === 'side' ? 'side' : 'main';
+    const paneSt = (cache && cache.panes && cache.panes[pk]) || {
+      mode: (boot.flow && boot.flow.defaultMode) || 'default',
+      runtime: null
+    };
+    const proxy = (cache && cache.proxy) || { running: false, port: (boot.flow && boot.flow.port) || 18100 };
+    const asar = (cache && cache.asar) || { found: false, patched: false };
+
+    const mode = String(paneSt.mode || 'default');
+    const modeLabel = modeMap[mode] || modeMap.default;
+    const isActive = Boolean(proxy.running && asar.patched && !asar.needsRestart);
+    const unpatchedWarn = !isActive && mode !== 'default';
+    const rt = paneSt.runtime && typeof paneSt.runtime === 'object' ? paneSt.runtime : null;
+    const rawActs = Array.isArray(rt?.lastActions) ? rt.lastActions : [];
+    const actionTypes = rawActs
+      .map((a) => String(a && typeof a === 'object' ? a.type || '' : a || ''))
+      .filter(Boolean);
+    const verdict = String(rt?.lastVerdict || '').toLowerCase();
+    const lastDetail = String(rt?.lastDetail || '');
+    const chip = classifyFlowArmorChip({
+      mode,
+      isActive,
+      needsRestart: Boolean(asar.needsRestart),
+      verdict,
+      actionTypes,
+      modeLabel,
+      statusMap
+    });
+
+    const relayTxt = proxy.running
+      ? asar.needsRestart
+        ? isEn
+          ? 'Restart needed :'
+          : isTw
+          ? '需重啟 :'
+          : '需重启 :'
+        : (asar.patched ? (isEn ? 'Relay Active :' : '接管 :') : isEn ? 'Unpatched (Direct) :' : '未接管(直连) :') +
+          proxy.port
+      : isEn
+      ? 'Relay Off'
+      : '未启动';
+    const tipParts = [modeLabel, relayTxt];
+    if (lastDetail) tipParts.push(lastDetail);
+    const tipText = tipParts.join(' · ');
+
     const slot = wrap.querySelector('.ag-tt-flow-chip-slot');
     if (slot) {
       if (!MODULES.flow) {
         slot.innerHTML = '';
+        slot.removeAttribute('data-ag-flow-sig');
       } else {
-        const cache = window.__ag_flow_status_state;
-        const pk = paneKey === 'side' ? 'side' : 'main';
-        const paneSt = (cache && cache.panes && cache.panes[pk]) || {
-          mode: (boot.flow && boot.flow.defaultMode) || 'default',
-          runtime: null
-        };
-        const proxy = (cache && cache.proxy) || { running: false, port: (boot.flow && boot.flow.port) || 18100 };
-        const asar = (cache && cache.asar) || { found: false, patched: false };
-
-        const loc = I18N_LOCALE || 'zh-CN';
-        const isEn = loc === 'en';
-        const isTw = loc === 'zh-TW';
-        const modeMap = isEn
-          ? { default: 'Default', writing: 'Writing', engineering: 'Eng', full: 'Full' }
-          : isTw
-          ? { default: '預設', writing: '寫作', engineering: '工程', full: '全面' }
-          : { default: '默认', writing: '写作', engineering: '工程', full: '全面' };
-        const modeLabel = modeMap[paneSt.mode] || modeMap.default;
-        const isActive = proxy.running && asar.patched;
-        const unpatchedWarn = !isActive && paneSt.mode !== 'default';
-        const tipText =
-          modeLabel +
-          ' · ' +
-          (proxy.running
-            ? (asar.patched ? (isEn ? 'Relay Active :' : '接管 :') : isEn ? 'Unpatched (Direct) :' : '未接管(直连) :') + proxy.port
-            : isEn ? 'Relay Off' : '未启动');
-        const chipText = unpatchedWarn
-          ? modeLabel + ' · ' + (isEn ? 'Direct' : isTw ? '未接管' : '未接管')
-          : modeLabel;
-        const sig = chipText + '|' + isActive + '|' + unpatchedWarn + '|' + tipText;
+        const sig = chip.text + '|' + chip.className + '|' + tipText;
         if (slot.getAttribute('data-ag-flow-sig') !== sig) {
           slot.setAttribute('data-ag-flow-sig', sig);
           slot.innerHTML =
             '<span class="ag-tt-flow-chip' +
-            (isActive ? ' is-on' : unpatchedWarn ? ' is-warn' : '') +
+            (chip.className ? ' ' + chip.className : '') +
             '" title="' +
             escapeStatusHtml(tipText) +
             '">' +
             '<i class="ag-tt-flow-chip-dot"></i>' +
-            escapeStatusHtml(chipText) +
+            escapeStatusHtml(chip.text) +
             '</span>';
         }
       }
     }
 
+    const compStatus = wrap.querySelector('.ag-tt-comp-status');
+    if (!compStatus) return;
+    const existingRow = compStatus.querySelector('.ag-tt-flow-inject-row');
+    if (!MODULES.flow) {
+      if (existingRow) existingRow.remove();
+      return;
+    }
+
+    const fallbackDiag = cache && cache.liveDiag && typeof cache.liveDiag === 'object' ? cache.liveDiag : null;
+    let diag = rt && rt.lastDiag && typeof rt.lastDiag === 'object' ? rt.lastDiag : null;
+    if (!diag && fallbackDiag && mode !== 'default' && (!fallbackDiag.mode || fallbackDiag.mode === mode)) {
+      diag = fallbackDiag;
+    }
+    const chars = Number(diag?.injectedChars || 0);
+    const stripped = Number(diag?.hostStrippedBlocks || 0);
+    const sanitized = Number(diag?.sanitizedCount || 0);
+    const personaName =
+      diag && diag.personaSource && diag.personaSource !== 'none' ? String(diag.personaName || '').trim() : '';
+    const presetIds = Array.isArray(diag?.autoPresets) ? diag.autoPresets.filter(Boolean) : [];
+    const rowModel = resolveFlowInjectRowModel({
+      mode,
+      unpatchedWarn,
+      chars,
+      stripped,
+      sanitized,
+      personaName,
+      isEn,
+      isTw,
+      statusMap,
+      injectCopy
+    });
+
+    const titleParts = [modeLabel];
+    if (diag) {
+      const ch = String(diag.channel || 'none');
+      if (ch !== 'none') titleParts.push((isEn ? 'Channel: ' : '通道：') + ch);
+      if (chars > 0) titleParts.push((isEn ? 'Injected ' : '注入 ') + chars + (isEn ? ' chars' : ' 字'));
+      if (stripped > 0) titleParts.push((isEn ? 'Stripped ' : '剥离护栏 ') + stripped + (isEn ? ' blocks' : ' 段'));
+      if (sanitized > 0) titleParts.push((isEn ? 'Sanitized ' : '中和热词 ') + sanitized + (isEn ? ' terms' : ' 处'));
+      if (presetIds.length > 0) titleParts.push((isEn ? 'Preset: ' : '预设：') + presetIds.join(', '));
+      if (personaName) titleParts.push((isEn ? 'Persona: ' : '人设：') + personaName);
+    } else if (!unpatchedWarn) {
+      titleParts.push(relayTxt);
+    }
+    if (actionTypes.length > 0) titleParts.push((isEn ? 'Actions: ' : '最近动作：') + [...new Set(actionTypes)].join(' / '));
+    const rowTitle = titleParts.join(' · ');
+    const rowSig = [rowModel.dotTone, rowModel.value, rowTitle, injectCopy.lbl].join('|');
+
+    if (existingRow && existingRow.getAttribute('data-ag-flow-inject-sig') === rowSig) return;
+    if (existingRow) existingRow.remove();
+    compStatus.insertAdjacentHTML(
+      'beforeend',
+      '<div class="ag-tt-comp-row ag-tt-flow-inject-row" data-ag-flow-inject-sig="' +
+        escapeStatusHtml(rowSig) +
+        '" title="' +
+        escapeStatusHtml(rowTitle) +
+        '">' +
+        '<span class="ag-tt-comp-lbl"><i class="ag-tt-comp-dot ' +
+        rowModel.dotTone +
+        '"></i>' +
+        escapeStatusHtml(injectCopy.lbl) +
+        '</span>' +
+        '<span class="ag-tt-comp-val">' +
+        escapeStatusHtml(rowModel.value) +
+        '</span>' +
+        '</div>'
+    );
   }
 
   window.__ag_refresh_telemetry_flow = function () {

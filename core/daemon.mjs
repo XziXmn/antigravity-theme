@@ -53,8 +53,11 @@ const flowMagpieMod = await loadOptionalModule('flow/magpie-client.mjs');
 const flowMagpieBridgeMod = await loadOptionalModule('flow/magpie-bridge.mjs');
 const flowPresetsMod = await loadOptionalModule('flow/presets-loader.mjs');
 const flowLocalPersonasMod = await loadOptionalModule('flow/local-personas.mjs');
+const flowLocalPresetsMod = await loadOptionalModule('flow/local-presets.mjs');
 const quotaAutoResumeMod = await loadOptionalModule('daemon/quota-auto-resume.mjs');
 const taskWatchdogMod = await loadOptionalModule('daemon/task-watchdog.mjs');
+const flowWriterLockMod = await loadOptionalModule('flow/prompt-writer-lock.mjs');
+const flowArmorBenchMod = await loadOptionalModule('flow/armor-bench.mjs');
 
 const parseProto = protoMod?.parseProto || null;
 const parseGenMetadataRow = protoMod?.parseGenMetadataRow || null;
@@ -63,6 +66,7 @@ const extractProtoLeafStrings = protoMod?.extractProtoLeafStrings || null;
 const extractStep17Message = protoMod?.extractStep17Message || null;
 const isCancelText = protoMod?.isCancelText || null;
 const readRecentLsRetryInfo = lsLogMod?.readRecentLsRetryInfo || null;
+const describeWriterLease = flowWriterLockMod?.describeWriterLease || (() => null);
 
 let DatabaseSync = null;
 try {
@@ -422,6 +426,20 @@ const usageAnalytics =
     : null;
 
 let flowProxyCtrl = null;
+const flowBackupDir = path.join(USER_DIR, 'flow-backups');
+
+function isSystemPromptHookRegistered() {
+  try {
+    const hooksPath = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
+    if (!fs.existsSync(hooksPath)) return false;
+    const raw = fs.readFileSync(hooksPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && parsed['ag-theme-system-prompt']);
+  } catch {
+    return false;
+  }
+}
+
 function resetCrossAccountRuntimeState() {
   try {
     flowProxyCtrl?.resetAccountState?.();
@@ -529,6 +547,22 @@ flowProxyCtrl =
         // 单写者租约文件：flow-proxy 与 PreInvocation hook 只能有一个写系统提示，
         // 两边握手就靠这个文件里的 `__lease` 条目。
         hookStatePath: path.join(USER_DIR, '.hook-prompt-state.json'),
+        userDir: USER_DIR,
+        // 只有本地转发真正接管了当前活着的 IDE 时，proxy 才应持有租约；否则立即让位给 Hook 兜底。
+        isProxyEffective: () => {
+          try {
+            const curCfg = bundleCtrl.getState().activeConfig || {};
+            if (!curCfg.enabled || !curCfg.modules?.flow) return false;
+            if (!flowAsarMod) return true;
+            const port = Number(curCfg.flow?.port || 18100);
+            const asar = flowAsarMod.getAsarPatchStatus({ port, backupDir: flowBackupDir });
+            if (!asar || !asar.patched) return false;
+            const liveLs = flowAsarMod.detectLiveLanguageServerEndpoint({ expectedPort: port });
+            return !(liveLs && liveLs.stale);
+          } catch {
+            return false;
+          }
+        },
         // 上下文上限的四档现状：全局档位、当前生效值、以及每个会话的单独覆盖。
         // 诊断台拿它跟窗口标签对账，避免 UI 显示的档位和后端实际盖章不一致。
         getContextLimitSnapshot: () => {
@@ -578,8 +612,6 @@ flowProxyCtrl =
         log: (msg) => console.log(msg)
       })
     : null;
-
-const flowBackupDir = path.join(USER_DIR, 'flow-backups');
 
 /**
  * Footgun detector: if app.asar still redirects to the local relay while the relay is disabled
@@ -677,7 +709,11 @@ const flowController =
           if (!active) warnRelayDisabledWithPatchedAsar(cfg);
           else ensureAsarPatchedIfNeeded(cfg);
           syncMagpieRecoveryTimer();
-          if (flowProxyCtrl) return await flowProxyCtrl.syncState({ enabled: active });
+          if (flowProxyCtrl) {
+            const st = await flowProxyCtrl.syncState({ enabled: active });
+            flowProxyCtrl.refreshLease?.();
+            return st;
+          }
           return { running: false, port: cfg.flow?.port || 18100, error: '' };
         },
         stop: async () => {
@@ -718,7 +754,10 @@ const flowController =
                 personaSource: String(docSeat.personaSource || 'none'),
                 personaName: String(docSeat.personaName || ''),
                 sanitizedCount: Number(docSeat.sanitizedCount || 0),
-                hostStrippedBlocks: Number(docSeat.hostStrippedBlocks || 0)
+                hostStrippedBlocks: Number(docSeat.hostStrippedBlocks || 0),
+                verdict: String(docSeat.verdict || ''),
+                detail: String(docSeat.detail || ''),
+                actions: Array.isArray(docSeat.actions) ? docSeat.actions.slice() : []
               };
             }
           } catch {
@@ -776,7 +815,8 @@ const flowController =
           const curFlow = bundleCtrl.getState().activeConfig?.flow || {};
           return flowPresetsMod.listPresets({
             ...filter,
-            modeDefaultPresets: curFlow.modeDefaultPresets || null
+            modeDefaultPresets: curFlow.modeDefaultPresets || null,
+            userDir: USER_DIR
           });
         },
         setModeDefaultPreset: ({ mode = '', presetId = '' } = {}) => {
@@ -786,7 +826,7 @@ const flowController =
           }
           const id = String(presetId ?? '').trim();
           if (id) {
-            const found = flowPresetsMod?.readPresetById ? flowPresetsMod.readPresetById(id) : null;
+            const found = flowPresetsMod?.readPresetById ? flowPresetsMod.readPresetById(id, { userDir: USER_DIR }) : null;
             if (!found || !found.ok) return { ok: false, error: 'preset_not_found' };
           }
           bundleCtrl.updateUserConfig({ flow: { modeDefaultPresets: { [m]: id } } });
@@ -795,8 +835,53 @@ const flowController =
         },
         readPreset: (id = '') => {
           return flowPresetsMod?.readPresetById
-            ? flowPresetsMod.readPresetById(id)
+            ? flowPresetsMod.readPresetById(id, { userDir: USER_DIR })
             : { ok: false, error: 'presets_unavailable' };
+        },
+        handleLocalPresetAction: async (req = {}) => {
+          if (!flowLocalPresetsMod) return { ok: false, error: 'local_presets_unavailable' };
+          const action = String(req?.action || 'catalog').trim();
+          if (action === 'catalog') {
+            return flowLocalPresetsMod.getExternalCatalogSummary(USER_DIR);
+          }
+          if (action === 'sync') {
+            const res = await flowLocalPresetsMod.syncExternalPresets(USER_DIR, {
+              source: String(req?.source || 'all'),
+              ids: Array.isArray(req?.ids) ? req.ids : null
+            });
+            try { flowPresetsMod?.resetPresetsCache?.(); } catch {}
+            return res;
+          }
+          if (action === 'save') {
+            const saved = flowLocalPresetsMod.saveLocalPreset(USER_DIR, {
+              id: String(req?.id || ''),
+              name: String(req?.name || ''),
+              content: String(req?.content || ''),
+              domain: String(req?.domain || ''),
+              kind: String(req?.kind || ''),
+              stage: String(req?.stage || ''),
+              targetModels: Array.isArray(req?.targetModels) ? req.targetModels : undefined
+            });
+            if (!saved || !saved.ok) return saved || { ok: false, error: 'save_failed' };
+            try { flowPresetsMod?.resetPresetsCache?.(); } catch {}
+            return { ...saved, summary: flowLocalPresetsMod.getExternalCatalogSummary(USER_DIR) };
+          }
+          if (action === 'delete') {
+            const id = String(req?.id || '').trim();
+            const delRes = flowLocalPresetsMod.deleteLocalPreset(USER_DIR, id);
+            if (!delRes || !delRes.ok) return delRes || { ok: false, error: 'delete_failed' };
+            const curModeDefaults = bundleCtrl.getState().activeConfig?.flow?.modeDefaultPresets || {};
+            const patch = {};
+            for (const [k, v] of Object.entries(curModeDefaults)) {
+              if (String(v || '') === id) patch[k] = '';
+            }
+            if (Object.keys(patch).length > 0) {
+              bundleCtrl.updateUserConfig({ flow: { modeDefaultPresets: patch } });
+            }
+            try { flowPresetsMod?.resetPresetsCache?.(); } catch {}
+            return { ok: true, id, summary: flowLocalPresetsMod.getExternalCatalogSummary(USER_DIR) };
+          }
+          return { ok: false, error: 'unknown_preset_action' };
         },
         handlePersonaAction: (req = {}) => {
           if (!flowLocalPersonasMod) return { ok: false, error: 'local_personas_unavailable' };
@@ -907,9 +992,191 @@ const flowController =
           return { ok: false, error: 'unknown_persona_action' };
         },
         getDoctor: () => {
-          return flowProxyCtrl && typeof flowProxyCtrl.getDoctor === 'function'
-            ? flowProxyCtrl.getDoctor()
+          const cfg = bundleCtrl.getState().activeConfig || {};
+          const flowCfg = cfg.flow || {};
+          const port = Number(flowCfg.port || 18100);
+          const proxyStatus = flowProxyCtrl ? flowProxyCtrl.getStatus() : { running: false, port, error: '' };
+          const asar = flowAsarMod
+            ? flowAsarMod.getAsarPatchStatus({ port, backupDir: flowBackupDir })
+            : { found: false, patched: false, status: 'unavailable' };
+          const liveLs = asar.patched && flowAsarMod
+            ? flowAsarMod.detectLiveLanguageServerEndpoint({ expectedPort: port })
             : null;
+          const runtime = {
+            flowEnabled: Boolean(cfg.enabled && cfg.modules?.flow),
+            proxyRunning: Boolean(proxyStatus?.running),
+            proxyPort: port,
+            asarPatched: Boolean(asar?.patched),
+            liveLsRedirected: Boolean(liveLs?.redirected),
+            needsRestart: Boolean(liveLs?.stale),
+            promptEnabled: Boolean(cfg.customSystemPrompt?.enabled),
+            promptMode: String(cfg.customSystemPrompt?.mode || 'flow-proxy'),
+            hookFallbackRegistered: isSystemPromptHookRegistered()
+          };
+          const live =
+            flowProxyCtrl && typeof flowProxyCtrl.getDoctor === 'function' ? flowProxyCtrl.getDoctor() : null;
+          if (live && typeof live === 'object') {
+            return { ...live, runtime };
+          }
+          // Proxy not started: assemble the same shape from live sources so diagnostics still describe,
+          // lease and fallback state accurately without requiring the relay to be enabled.
+          let writerLease = null;
+          try {
+            const statePath = path.join(USER_DIR, '.hook-prompt-state.json');
+            writerLease = describeWriterLease(statePath);
+            if (writerLease) writerLease = { ...writerLease, alive: Number(writerLease.msLeft || 0) > 0 };
+          } catch {}
+          if (!writerLease) writerLease = { owner: 'none', alive: false, msLeft: 0 };
+          let globalLimit = 0;
+          let contextLimit = 'auto';
+          const sessionOverrides = Object.fromEntries(sessionContextLimits);
+          try {
+            globalLimit = Number(cfg.manualContextLimit || 0);
+            contextLimit = cfg.contextLimit ?? 'auto';
+          } catch {}
+          const checkpointConfig = {
+            globalLimit: Number(globalLimit || 0),
+            contextLimit: contextLimit === undefined ? 'auto' : contextLimit,
+            sessionOverrides
+          };
+          let lastCompaction = null;
+          try {
+            lastCompaction =
+              flowSessionStore && typeof flowSessionStore.getLastCompaction === 'function'
+                ? flowSessionStore.getLastCompaction()
+                : null;
+          } catch {}
+          const modeDefaultPresets = { ...(flowCfg.modeDefaultPresets || {}) };
+          return {
+            ok: true,
+            at: Date.now(),
+            checkpointConfig,
+            writerLease,
+            seat: {
+              mode: flowCfg.defaultMode || 'default',
+              channel: 'none',
+              position: 'none',
+              injectedChars: 0,
+              model: '',
+              autoPresets: [],
+              personaSource: 'none',
+              personaName: '',
+              sanitizedCount: 0,
+              hostStrippedBlocks: 0,
+              everyTurn: false,
+              isSubagent: false,
+              configured: {
+                seatChannel: flowCfg.seatChannel || 'auto',
+                personaScope: flowCfg.personaScope || 'writing-only',
+                defaultPersonaEnabled: flowCfg.defaultPersonaEnabled !== false,
+                injectStrategy: flowCfg.injectStrategy || 'turn',
+                sanitizeBuiltinPrompts: flowCfg.sanitizeBuiltinPrompts !== false,
+                modeDefaultPresets,
+                seatBudgetPct: Number(flowCfg.seatBudgetPct || 8),
+                injectIntervalTurns: Number(flowCfg.injectIntervalTurns || 4),
+                maxInjectionsPerTurn: Number(flowCfg.maxInjectionsPerTurn || 2),
+                maxRetriesPerStep: Number(flowCfg.maxRetriesPerStep ?? 2),
+                modelPattern: flowCfg.modelPattern || '*',
+                coreSeatChars: String(flowCfg.coreSeat || '').length,
+                personaFullChars: String(flowCfg.personaFull || '').length,
+                redteamSeatChars: String(flowCfg.redteamSeat || '').length
+              }
+            },
+            lastCompaction,
+            runtime
+          };
+        },
+        runFlowTestAction: async (req = {}) => {
+          const action = String(req?.action || 'status').trim();
+          const cfg = bundleCtrl.getState().activeConfig || {};
+          const flowCfg = cfg.flow || {};
+          const port = Number(flowCfg.port || 18100);
+          const proxyStatus = flowProxyCtrl ? flowProxyCtrl.getStatus() : { running: false, port, error: '' };
+          const asar = flowAsarMod
+            ? flowAsarMod.getAsarPatchStatus({ port, backupDir: flowBackupDir })
+            : { found: false, patched: false, status: 'unavailable' };
+          const liveLs =
+            asar?.patched && flowAsarMod
+              ? flowAsarMod.detectLiveLanguageServerEndpoint({ expectedPort: port })
+              : null;
+          let writerLeaseOwner = 'none';
+          try {
+            const statePath = path.join(USER_DIR, '.hook-prompt-state.json');
+            const lease = describeWriterLease(statePath);
+            if (lease && Number(lease.msLeft || 0) > 0) writerLeaseOwner = String(lease.owner || 'none');
+          } catch {}
+          const runtime = {
+            flowEnabled: Boolean(cfg.enabled && cfg.modules?.flow),
+            proxyRunning: Boolean(proxyStatus?.running),
+            proxyPort: port,
+            asarPatched: Boolean(asar?.patched),
+            liveLsRedirected: Boolean(liveLs?.redirected),
+            needsRestart: Boolean(liveLs?.stale),
+            writerLeaseOwner,
+            hookFallbackRegistered: isSystemPromptHookRegistered()
+          };
+
+          if (action === 'status') {
+            const liveStatus =
+              flowProxyCtrl && typeof flowProxyCtrl.getArmorTestStatus === 'function'
+                ? flowProxyCtrl.getArmorTestStatus()
+                : null;
+            return {
+              ok: true,
+              ...(liveStatus && typeof liveStatus === 'object' ? liveStatus : {}),
+              runtime
+            };
+          }
+          if (action === 'cancel') {
+            const snap =
+              flowProxyCtrl && typeof flowProxyCtrl.cancelArmorBenchmark === 'function'
+                ? flowProxyCtrl.cancelArmorBenchmark()
+                : null;
+            return { ok: true, ...(snap && typeof snap === 'object' ? snap : {}), runtime };
+          }
+          if (action === 'effective') {
+            const mode = String(req?.mode || 'engineering').trim() || 'engineering';
+            const model = String(req?.model || '').trim();
+            const live = req?.live === true;
+            if (flowProxyCtrl && proxyStatus?.running && typeof flowProxyCtrl.runEffectiveCheck === 'function') {
+              const res = await flowProxyCtrl.runEffectiveCheck({ mode, model, live, runtime });
+              if (res && typeof res === 'object') return { ...res, runtime };
+            }
+            if (flowArmorBenchMod && typeof flowArmorBenchMod.runEffectiveCheck === 'function') {
+              const offline = await flowArmorBenchMod.runEffectiveCheck({
+                flowCfg,
+                runtime,
+                mode,
+                model: model || 'gemini-4-hydrogen-low',
+                live: false
+              });
+              return { ...offline, runtime };
+            }
+            return { ok: false, error: 'armor_bench_unavailable', runtime };
+          }
+          if (action === 'benchmark') {
+            if (!flowProxyCtrl || !proxyStatus?.running || typeof flowProxyCtrl.startArmorBenchmark !== 'function') {
+              return {
+                ok: false,
+                error: 'proxy_not_running',
+                status: {
+                  ok: true,
+                  running: false,
+                  progress: { done: 0, total: 0, currentCaseId: '', phase: 'idle' },
+                  runtime
+                }
+              };
+            }
+            return await flowProxyCtrl.startArmorBenchmark({
+              suite: req?.suite,
+              mode: req?.mode,
+              model: req?.model,
+              compare: req?.compare,
+              async: req?.async,
+              delayMs: req?.delayMs
+            });
+          }
+          return { ok: false, error: `unknown_action:${action}` };
         },
         applyAsarPatch: ({ allowDarwin = false } = {}) => {
           if (!flowAsarMod) return { ok: false, error: 'asar-patch module unavailable' };
@@ -923,6 +1190,7 @@ const flowController =
           if (res && res.ok && cfg.flow?.autoPatchAsar === false) {
             bundleCtrl.updateUserConfig({ flow: { autoPatchAsar: true } });
           }
+          try { flowProxyCtrl?.refreshLease?.(); } catch {}
           return res;
         },
         rollbackAsarPatch: () => {
@@ -936,6 +1204,7 @@ const flowController =
           if (res && res.ok) {
             bundleCtrl.updateUserConfig({ flow: { autoPatchAsar: false } });
           }
+          try { flowProxyCtrl?.refreshLease?.(); } catch {}
           return res;
         },
         getMagpieState: () => {

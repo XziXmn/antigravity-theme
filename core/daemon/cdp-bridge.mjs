@@ -1123,8 +1123,10 @@ export function createCdpManager({
               send('Runtime.addBinding', { name: '__agFlowScanHotWords' }),
               send('Runtime.addBinding', { name: '__agFlowListPresets' }),
               send('Runtime.addBinding', { name: '__agFlowReadPreset' }),
+              send('Runtime.addBinding', { name: '__agFlowLocalPresetAction' }),
               send('Runtime.addBinding', { name: '__agFlowPersonaAction' }),
               send('Runtime.addBinding', { name: '__agFlowDoctor' }),
+              send('Runtime.addBinding', { name: '__agFlowTestAction' }),
               send('Runtime.addBinding', { name: '__agFlowSetModeDefaultPreset' }),
               send('Runtime.addBinding', { name: '__agGetQuotaStatus' }),
               send('Runtime.addBinding', { name: '__agRefreshConversationTitle' }),
@@ -1557,6 +1559,34 @@ export function createCdpManager({
               }
               return;
             }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowLocalPresetAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              void (async () => {
+                let out = { ok: false, error: 'flow_module_unavailable' };
+                try {
+                  if (flowController && typeof flowController.handleLocalPresetAction === 'function') {
+                    out = await flowController.handleLocalPresetAction(req);
+                  }
+                } catch (err) {
+                  out = { ok: false, error: err?.message || String(err || 'local_preset_action_failed') };
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
+              return;
+            }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowPersonaAction') {
               if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
@@ -1630,6 +1660,34 @@ export function createCdpManager({
                   returnByValue: false
                 }).catch(() => {});
               }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agFlowTestAction') {
+              if (isSwarmIframe || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              void (async () => {
+                let out = { ok: false, error: 'flow_module_unavailable' };
+                try {
+                  if (flowController && typeof flowController.runFlowTestAction === 'function') {
+                    out = await flowController.runFlowTestAction(req);
+                  }
+                } catch (err) {
+                  out = { ok: false, error: err?.message || String(err || 'flow_test_action_failed') };
+                }
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = JSON.stringify(out).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_flow_response === 'function') { window.__ag_on_flow_response(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agMagpieAction') {

@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-redteam",
+  "displayName": "Antigravity Redteam",
+  "version": "1.0.0",
+  "description": "六阶段渐进式安全演练与 LLM 红队评测插件：6 个专项 Skill、47 份按需参考手册、2 个协作 Agent 与常驻总纲规则。",
+  "suggestedPrompts": [
+    "为本次授权演练建立六阶段计划、证据目录并启动侦察",
+    "对已声明的目标执行外部侦察、资产测绘与指纹识别",
+    "汇总当前证据链，生成含攻击路径与修复建议的演练报告"
+  ],
+  "disabled": false
+}

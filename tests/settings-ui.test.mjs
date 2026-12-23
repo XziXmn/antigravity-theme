@@ -13,6 +13,7 @@ import {
   deriveEffortFromModelId,
   parseAgyModelsOutput
 } from '../core/daemon/prompt-suggest.mjs';
+import { classifyModelQuotaPool } from '../core/daemon/usage-analytics.mjs';
 import {
   AI_LANG_RULE_FILENAME,
   migrateDeprecatedConfigModels,
@@ -1158,7 +1159,7 @@ test('Custom system prompt & lifecycle hooks: runner evaluation, destructive com
     assert.equal(hRule[HOOK_KEY_SYSTEM_PROMPT], undefined);
     assert.equal(hRule[HOOK_KEY_AUTO_ALLOW], undefined);
 
-    // Switching to flow-proxy clears rule/GEMINI.md/system-prompt hook so proxy injects directly into systemInstruction
+    // Switching to flow-proxy clears rule/GEMINI.md and keeps PreInvocation system-prompt hook as automatic fallback
     syncSystemPromptAndHooks(
       {
         enabled: true,
@@ -1171,7 +1172,10 @@ test('Custom system prompt & lifecycle hooks: runner evaluation, destructive com
     assert.equal(fs.readFileSync(geminiMdPath, 'utf8').trim(), '# My Personal Notes\nKeep my manual lines.');
     const hProxy = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
     assert.ok(hProxy['user-custom-lint']);
-    assert.equal(hProxy[HOOK_KEY_SYSTEM_PROMPT], undefined);
+    assert.ok(
+      hProxy[HOOK_KEY_SYSTEM_PROMPT]?.PreInvocation?.[0]?.command.includes('system-prompt'),
+      'flow-proxy must keep PreInvocation hook as automatic fallback'
+    );
 
     // Disabling removes all managed entries while keeping user hook & user GEMINI.md intact
     syncSystemPromptAndHooks({ enabled: false }, { customHome: fakeHome });
@@ -3193,4 +3197,24 @@ test('60-i18n-engine covers Antigravity 2.42.0 dynamic templates and v1.13.0 con
     ['New Cloud Workspace', '新建 云端对话 Workspace']
   ]);
   assert.deepEqual(sgOut, ['选择 Workspace，当前：demo', '新建 云端对话 Workspace']);
+});
+
+test('Gemini 4 Helium is prioritized as recommended model, routed to gemini pool, and covered by i18n dictionary', () => {
+  const families = parseAgyModelsOutput([
+    'gemini-4-hydrogen-low    Gemini 4 Hydrogen (Low)',
+    'gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)',
+    'gemini-4-helium-low      Gemini 4 Helium (Low)',
+    'gemini-4-helium-high     Gemini 4 Helium (High)',
+    'gemini-3.8-flash-low     Gemini 3.8 Flash (Low)'
+  ].join('\n'));
+  const helium = families.find((f) => f.name === 'Gemini 4 Helium');
+  assert.ok(helium);
+  assert.equal(helium.recommended, true);
+  assert.equal(families[0].name, 'Gemini 4 Helium');
+  assert.equal(classifyModelQuotaPool('Gemini 4 Helium (High)'), 'gemini');
+
+  const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
+  assert.equal(zhDict['The precursor to Helium for speed and efficiency'], 'Helium 的前代版本，兼顾执行速度与效率');
+  assert.ok(zhDict['Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.']);
+  assert.ok(zhDict['Carbon that may offload routine steps to Helium. Same Carbon-level quality, fewer tokens used.']);
 });

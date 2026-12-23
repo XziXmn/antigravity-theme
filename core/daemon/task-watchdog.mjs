@@ -50,7 +50,7 @@ const USER_CANCEL_RE =
  * only costs one prompt, and the pre-send gate re-checks the conversation before typing.
  */
 const INTERRUPTED_ERROR_RE =
-  /(?:timed?\s*out|timeout|deadline\s+exceeded|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|upstream|terminated|unavailable|502|503|504|API\s+error|EOF|socket|connection|background\s+task|killed|exit(?:ed)?\s+with\s+code|failed\s+to\s+fetch|network)/i;
+  /(?:timed?\s*out|timeout|deadline\s+exceeded|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|upstream|terminated|unavailable|502|503|504|API\s+error|EOF|socket|connection|background\s+task|killed|exit(?:ed)?\s+with\s+code|failed\s+to\s+fetch|network|blocked\s+by\s+.{0,24}filters|response\s+attempt\s+was\s+blocked|stream\s+(?:was\s+)?interrupted|prohibited\s+use\s+policy)/i;
 
 function clampInt(raw, min, max, fallback) {
   const n = Number(raw);

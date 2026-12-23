@@ -331,7 +331,22 @@ const HOST_UI_SUPPLEMENTS = [
   ["A Google Cloud project is required to use Antigravity.", "使用 Antigravity 需要关联 Google Cloud 项目。", "使用 Antigravity 需要關聯 Google Cloud 專案。"],
   ["A license or project selection is required to use Antigravity.", "使用 Antigravity 需要先选择许可证或项目。", "使用 Antigravity 需要先選擇授權許可或專案。"],
   ["Telemetry is turned off for your account.", "您的账号已关闭遥测功能。", "你的帳號已關閉遙測功能。"],
-  ["This setting is turned off for your account.", "您的账号已关闭此设置。", "你的帳號已關閉此設定。"]
+  ["This setting is turned off for your account.", "您的账号已关闭此设置。", "你的帳號已關閉此設定。"],
+  // Antigravity 2.42.0 / 2.43.0 — Helium 模型描述、快照提示与浏览器权限拆分片段
+  ["The precursor to Helium for speed and efficiency", "Helium 的前代版本，兼顾执行速度与效率", "Helium 的前代版本，兼顧執行速度與效率"],
+  ["Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.", "可将常规步骤分流至 Helium 执行的 Neon 编排模型。保持 Neon 同等质量，消耗更少 Token。", "可將常規步驟分流至 Helium 執行的 Neon 編排模型。保持 Neon 同等品質，消耗更少 Token。"],
+  ["Carbon that may offload routine steps to Helium. Same Carbon-level quality, fewer tokens used.", "可将常规步骤分流至 Helium 执行的 Carbon 编排模型。保持 Carbon 同等质量，消耗更少 Token。", "可將常規步驟分流至 Helium 執行的 Carbon 編排模型。保持 Carbon 同等品質，消耗更少 Token。"],
+  ["Response (incl. tool calls):", "响应（含工具调用）：", "回應（含工具呼叫）："],
+  ["readDir is not supported by the file system provider", "当前文件系统提供程序不支持 readDir", "目前檔案系統提供者不支援 readDir"],
+  ["Remote peer is unavailable.", "远程对端不可用。", "遠端對端無法使用。"],
+  ["· estimated", "· 估算", "· 估算"],
+  ["Also saved in", "也已保存在", "也已儲存在"],
+  ["Always allow '", "始终允许 '", "始終允許 '"],
+  ["Workspace > Restore to Snapshot", "工作区 > 恢复到快照", "工作區 > 還原至快照"],
+  ["in the top menu.", "（位于顶部菜单）。", "（位於頂部選單）。"],
+  ["Select the latest snapshot from the", "从以下位置选择最新快照：", "從以下位置選取最新快照："],
+  ["quick pick", "快速选择器", "快速選擇器"],
+  ["Allow, ask, or block websites the agent can visit in the browser or read directly (same list as Permissions). Browser subagent requires", "允许、询问或阻止智能体可在浏览器中访问或直接读取的网站（与「权限」共用列表）。浏览器子智能体需要", "允許、詢問或封鎖代理可在瀏覽器中造訪或直接讀取的網站（與「權限」共用清單）。瀏覽器子代理需要"]
 ];
 
 function hostUiSupplements(locale) {

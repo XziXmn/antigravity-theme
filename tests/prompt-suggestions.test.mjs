@@ -1663,3 +1663,51 @@ test('formatShellCommand, ensurePromptSuggestWorkDir, cleanOrphanedPromptSuggest
   const out = await reqPromise;
   assert.deepEqual(out, { completed: true, suggestion: '继续运行测试验证修复效果' });
 });
+
+test('frontend yields overlay and Tab/ArrowRight/Escape when native suggested-input-tab-badge is mounted', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'conv-native-yield',
+    userText: '跑下测试',
+    assistantText: '代码已改完。'
+  });
+  h.body.appendChild(pane.view);
+
+  h.finishGeneration(pane);
+  assert.equal(h.requests.length, 1);
+  h.window.__ag_on_prompt_suggestion(h.requests[0].reqId, { ok: true, completed: true, suggestion: '继续跑单测' });
+  assert.equal(h.getVisibleOverlayText(pane.host), '继续跑单测');
+  assert.equal(pane.host.getAttribute('data-ag-has-suggestion'), 'true');
+
+  // Mount Antigravity 2.42.0+ native suggested-input-tab-badge inside editor host
+  const nativeBadge = h.document.createElement('BUTTON');
+  nativeBadge.setAttribute('data-testid', 'suggested-input-tab-badge');
+  nativeBadge.textContent = 'Tab ⇥';
+  pane.host.appendChild(nativeBadge);
+
+  // Even before MutationObserver flush, keydown must yield immediately and hide plugin overlay
+  pane.editor.focus();
+  const tabEv = h.document.dispatchEvent('keydown', { key: 'Tab' });
+  assert.equal(tabEv.defaultPrevented, false, 'Tab must not be hijacked when native suggested-input-tab-badge is mounted');
+  assert.equal(h.getVisibleOverlayText(pane.host), '');
+  assert.equal(pane.host.getAttribute('data-ag-has-suggestion'), null);
+
+  const rightEv = h.document.dispatchEvent('keydown', { key: 'ArrowRight' });
+  assert.equal(rightEv.defaultPrevented, false, 'ArrowRight must pass through while native suggestion badge is active');
+
+  const escEv = h.document.dispatchEvent('keydown', { key: 'Escape' });
+  assert.equal(escEv.defaultPrevented, false, 'Escape must pass through without dismissing plugin cached suggestion');
+
+  // Once native badge disappears, plugin overlay restores and Tab accepts normally
+  nativeBadge.remove();
+  h.observers[0].trigger([{ type: 'childList', target: pane.host, addedNodes: [], removedNodes: [nativeBadge] }]);
+  h.flushTimers({ maxDelay: 1000 });
+  h.flushRafs();
+  assert.equal(h.getVisibleOverlayText(pane.host), '继续跑单测');
+  assert.equal(pane.host.getAttribute('data-ag-has-suggestion'), 'true');
+
+  const restoredTabEv = h.document.dispatchEvent('keydown', { key: 'Tab' });
+  assert.equal(restoredTabEv.defaultPrevented, true, 'Tab must accept plugin suggestion once native badge is removed');
+
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});

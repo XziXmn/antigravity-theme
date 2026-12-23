@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { stripUtf8Bom } from '../shared.mjs';
@@ -19,6 +20,7 @@ import { isOtherWriterActive } from '../flow/prompt-writer-lock.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '../..');
+const USER_DIR = path.join(ROOT_DIR, 'user');
 const USER_CONFIG_PATH = path.join(ROOT_DIR, 'user', 'config.json');
 const FLOW_SESSIONS_PATH = path.join(ROOT_DIR, 'user', 'flow-sessions.json');
 const HOOK_PROMPT_STATE_PATH = path.join(ROOT_DIR, 'user', '.hook-prompt-state.json');
@@ -180,7 +182,7 @@ function getFlowModePromptText(mode, flowCfg, opts = {}) {
   const modeDefaults = flowCfg.modeDefaultPresets || null;
   const sanitizeOn = flowCfg.sanitizeBuiltinPrompts !== false;
   const autoPresetText = (modeKey) => {
-    const txt = resolveModeAutoPresets({ mode: modeKey, modelFamily: 'generic', modeDefaultPresets: modeDefaults }).text;
+    const txt = resolveModeAutoPresets({ mode: modeKey, modelFamily: 'generic', modeDefaultPresets: modeDefaults, userDir: USER_DIR }).text;
     return sanitizeOn && txt ? sanitizeBuiltinPromptText(txt) : txt;
   };
   if (mode === 'writing') {
@@ -237,7 +239,7 @@ function hashPromptFingerprint(mode, text) {
   return crypto.createHash('sha256').update(`${mode}\n---\n${text}`).digest('hex').slice(0, 16);
 }
 
-export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSessions = null, hookState = null) {
+export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSessions = null, hookState = null, opts = {}) {
   if (!userCfg || userCfg.enabled === false) return {};
   const sp = userCfg.customSystemPrompt && typeof userCfg.customSystemPrompt === 'object' ? userCfg.customSystemPrompt : {};
   const mode = sp.mode || 'flow-proxy';
@@ -248,16 +250,20 @@ export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSession
   );
 
   const isHookMode = mode === 'system-dual' || mode === 'session-start' || mode === 'pre-invocation';
-  const spActive = Boolean(sp.enabled === true && isHookMode);
+  const isProxyFallbackMode = mode === 'flow-proxy';
+  const spActive = Boolean(sp.enabled === true && (isHookMode || isProxyFallbackMode));
   const subHookActive = Boolean(hasSubRouting && (isHookMode || !flowEnabled));
   if (!spActive && !subHookActive) return {};
 
   // 单写者互斥：flow-proxy 持有有效租约时，hook 退让，避免同一轮把自定义系统提示注入两遍。
+  // 若 CLI 传入 proxyReachable=false（daemon 异常退出留下僵尸租约），则忽略过期状态立刻接管兜底。
   // hookState 里没有 __lease（单测、未启用 flow-proxy 的会话）时该判断恒为 false，不影响既有行为。
-  if (spActive && isOtherWriterActive(hookState, 'hook')) return {};
+  const proxyLeaseActive = isOtherWriterActive(hookState, 'hook');
+  const proxyDeadOverride = Boolean(opts && opts.proxyReachable === false);
+  if (spActive && proxyLeaseActive && !proxyDeadOverride) return {};
 
   const eventName = String(payload?.hookEventName || '');
-  if (eventName === 'PreInvocation' && mode !== 'pre-invocation' && !subHookActive) return {};
+  if (eventName === 'PreInvocation' && mode !== 'pre-invocation' && mode !== 'flow-proxy' && !subHookActive) return {};
 
   const globalText = spActive && typeof sp.text === 'string' ? sp.text.trim() : '';
   const flowCfg = userCfg.flow && typeof userCfg.flow === 'object' ? userCfg.flow : {};
@@ -274,9 +280,8 @@ export function evaluateSystemPromptHook(payload = {}, userCfg = {}, flowSession
   }
 
   const parts = [];
-  const modeText = spActive && flowEnabled ? getFlowModePromptText(activeFlowMode, flowCfg, { isSubagent }) : '';
-  const sessionNote =
-    spActive && flowEnabled && activeSessionRec?.seatOverride ? String(activeSessionRec.seatOverride).trim() : '';
+  const modeText = spActive ? getFlowModePromptText(activeFlowMode, flowCfg, { isSubagent }) : '';
+  const sessionNote = spActive && activeSessionRec?.seatOverride ? String(activeSessionRec.seatOverride).trim() : '';
   const subRoutingPrompt = !isSubagent && subHookActive ? buildSubagentRoutingPrompt(subRoutingCfg, { mode: activeFlowMode }) : '';
 
   dedupePush(parts, globalText);
@@ -435,6 +440,32 @@ function writeHookStateSafe(stateObj, statePath = HOOK_PROMPT_STATE_PATH) {
   } catch {}
 }
 
+function probeLocalPort(port, timeoutMs = 80) {
+  const p = Number(port);
+  if (!Number.isFinite(p) || p <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let sock = null;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (sock) sock.destroy();
+      } catch {}
+      resolve(ok);
+    };
+    try {
+      sock = net.createConnection({ host: '127.0.0.1', port: p });
+      sock.setTimeout(timeoutMs);
+      sock.once('connect', () => done(true));
+      sock.once('timeout', () => done(false));
+      sock.once('error', () => done(false));
+    } catch {
+      done(false);
+    }
+  });
+}
+
 const isDirect = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isDirect) {
   const action = process.argv[2] || '';
@@ -444,7 +475,14 @@ if (isDirect) {
   let result = {};
   if (action === 'system-prompt') {
     const hookState = readUserConfigSafe(HOOK_PROMPT_STATE_PATH);
-    result = evaluateSystemPromptHook(payload, cfg, flowSessions, hookState);
+    const opts = {};
+    const spMode = String(cfg?.customSystemPrompt?.mode || 'flow-proxy');
+    if (spMode === 'flow-proxy' && isOtherWriterActive(hookState, 'hook')) {
+      const port = Number(cfg?.flow?.port || 18100);
+      const reachable = await probeLocalPort(port, 80);
+      if (!reachable) opts.proxyReachable = false;
+    }
+    result = evaluateSystemPromptHook(payload, cfg, flowSessions, hookState, opts);
     writeHookStateSafe(hookState);
   } else if (action === 'auto-allow') {
     result = evaluateAutoAllowHook(payload, cfg);

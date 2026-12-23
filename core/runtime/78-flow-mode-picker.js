@@ -52,6 +52,12 @@
       let openDropdownKey = '';
       let presetListCache = null;
       let presetFilter = { domain: '', kind: '', stage: '', query: '' };
+      let presetExtOpen = false;
+      let presetExtBusy = '';
+      let presetExtStatus = '';
+      let presetExtStatusKind = 'ok';
+      let presetExtSummary = null;
+      let presetExtImportOpen = false;
       let hotWarnText = '';
       let hotWarnLevel = 'ok';
       // seat 编辑器的热词防抖。关菜单或卸载时不清，就会在 DOM 已经拆掉后回调。
@@ -117,6 +123,7 @@
               main: Object.assign({}, paneData.main),
               side: Object.assign({}, paneData.side)
             },
+            liveDiag: liveDiag ? Object.assign({}, liveDiag) : null,
             updatedAt: Date.now()
           };
           if (typeof window.__ag_refresh_telemetry_flow === 'function') {
@@ -220,6 +227,23 @@
             needRestartBadge: 'Restart IDE',
             presetSetModeDefault: 'Set default',
             presetClearModeDefault: 'Reset',
+            presetLocalBadge: 'Local',
+            presetExtBtn: 'External',
+            presetExtTitle: 'External Preset Sources',
+            presetExtSyncBtn: 'Sync',
+            presetExtSyncing: 'Syncing...',
+            presetExtSyncAll: 'Sync All',
+            presetExtInstalled: '{n}/{t} installed',
+            presetExtHint: 'Saved to user/presets/ (local only, auto-sanitized at runtime)',
+            presetExtImportTitle: 'Import Local Preset',
+            presetExtImportNamePh: 'Preset name',
+            presetExtImportBodyPh: 'Paste prompt text...',
+            presetExtImportSave: 'Save Local',
+            presetExtDeleteBtn: 'Delete',
+            presetExtDone: 'Synced {n}',
+            presetExtPartial: 'Synced {n}, failed {f}',
+            presetExtFail: 'Sync failed',
+            presetExtEmpty: 'No local external presets yet',
             liveInjectPrefix: 'Last inject',
             liveSanitizedUnit: 'sanitized'
           };
@@ -310,6 +334,23 @@
             needRestartBadge: '需重啟',
             presetSetModeDefault: '設為預設',
             presetClearModeDefault: '還原預設',
+            presetLocalBadge: '本地',
+            presetExtBtn: '外部源',
+            presetExtTitle: '外部預設源',
+            presetExtSyncBtn: '拉取',
+            presetExtSyncing: '拉取中…',
+            presetExtSyncAll: '全部拉取',
+            presetExtInstalled: '已裝 {n}/{t}',
+            presetExtHint: '儲存於 user/presets/（僅本機保留，執行期自動清洗）',
+            presetExtImportTitle: '匯入本地預設',
+            presetExtImportNamePh: '預設名稱',
+            presetExtImportBodyPh: '貼上提示詞正文…',
+            presetExtImportSave: '儲存到本地',
+            presetExtDeleteBtn: '刪除',
+            presetExtDone: '已同步 {n} 項',
+            presetExtPartial: '成功 {n}，失敗 {f}',
+            presetExtFail: '拉取失敗',
+            presetExtEmpty: '尚無本地外部預設',
             liveInjectPrefix: '上次注入',
             liveSanitizedUnit: '項清洗'
           };
@@ -399,6 +440,23 @@
           needRestartBadge: '需重启',
           presetSetModeDefault: '设为默认',
           presetClearModeDefault: '还原默认',
+          presetLocalBadge: '本地',
+          presetExtBtn: '外部源',
+          presetExtTitle: '外部预设源',
+          presetExtSyncBtn: '拉取',
+          presetExtSyncing: '拉取中…',
+          presetExtSyncAll: '全部拉取',
+          presetExtInstalled: '已装 {n}/{t}',
+          presetExtHint: '保存于 user/presets/（仅本机保留，运行期自动清洗）',
+          presetExtImportTitle: '导入本地预设',
+          presetExtImportNamePh: '预设名称',
+          presetExtImportBodyPh: '粘贴提示词正文…',
+          presetExtImportSave: '保存到本地',
+          presetExtDeleteBtn: '删除',
+          presetExtDone: '已同步 {n} 项',
+          presetExtPartial: '成功 {n}，失败 {f}',
+          presetExtFail: '拉取失败',
+          presetExtEmpty: '暂无本地外部预设',
           liveInjectPrefix: '上次注入',
           liveSanitizedUnit: '处清洗'
         };
@@ -555,14 +613,35 @@
           if (typeof ev.seatOverride === 'string') st.seatOverride = ev.seatOverride;
           if (ev.runtime) st.runtime = ev.runtime;
           if (ev.type === 'outcome') {
-            st.runtime = Object.assign({}, st.runtime || {}, {
+            const actTypes = Array.isArray(ev.actions)
+              ? ev.actions.map((a) => String(a && typeof a === 'object' ? a.type || '' : a || '')).filter(Boolean)
+              : [];
+            const runtimeNext = Object.assign({}, st.runtime || {}, {
               lastVerdict: ev.verdict || 'pass',
               lastDetail: ev.detail || '',
+              lastActions: Array.isArray(ev.actions) ? ev.actions.slice(-8) : [],
               ms: ev.ms || 0
             });
+            if (ev.diag && typeof ev.diag === 'object') {
+              runtimeNext.lastDiag = Object.assign({}, ev.diag);
+              liveDiag = Object.assign({}, liveDiag || {}, ev.diag, {
+                mode: ev.mode || st.mode || (liveDiag && liveDiag.mode) || 'default',
+                verdict: ev.verdict || '',
+                detail: ev.detail || '',
+                actions: actTypes
+              });
+            } else if (actTypes.length > 0) {
+              liveDiag = Object.assign({}, liveDiag || {}, {
+                mode: ev.mode || st.mode || (liveDiag && liveDiag.mode) || 'default',
+                verdict: ev.verdict || '',
+                detail: ev.detail || '',
+                actions: actTypes
+              });
+            }
+            st.runtime = runtimeNext;
           }
           updateTriggerVisual(pk);
-          if (openPaneKey === pk && !seatEditorOpen && !presetPickerOpen && !personaPanelOpen) renderMenuContent(pk);
+          if (openPaneKey === pk && !seatEditorOpen && !presetPickerOpen && !personaPanelOpen && !presetExtOpen) renderMenuContent(pk);
         }
         if (
           (ev.type === 'recovery-stage' || ev.type === 'outcome') &&
@@ -634,7 +713,7 @@
 
         // 1. Direct match on Antigravity's native permission selector (right side beside Send button)
         const explicitPerm = footer.querySelector(
-          '[data-testid="permissions-selector-trigger"], [data-testid*="permission"], [data-ag-orig-aria-label^="Agent permissions"], [data-ag-orig-aria-label^="Permission mode"], [aria-label^="Permission mode"], [aria-label^="权限模式"], [aria-label^="權限模式"]'
+          '[data-testid="permissions-selector-trigger"], [data-testid*="permission"], [data-ag-orig-aria-label^="Agent permissions"], [data-ag-orig-aria-label^="Permission mode"], [aria-label^="Permission mode"], [aria-label^="权限模式"], [aria-label^="權限模式"], [aria-label^="智能体权限预设"], [aria-label^="智慧代理權限預設"]'
         );
         if (explicitPerm && !explicitPerm.classList.contains('ag-flow-mode-trigger')) {
           return { anchor: explicitPerm, position: 'beforebegin' };
@@ -812,6 +891,11 @@
         seatEditorOpen = false;
         presetPickerOpen = false;
         personaPanelOpen = false;
+        presetExtOpen = false;
+        presetExtBusy = '';
+        presetExtStatus = '';
+        presetExtStatusKind = 'ok';
+        presetExtImportOpen = false;
         personaLoading = false;
         personaForm = null;
         presetLoading = false;
@@ -913,16 +997,35 @@
         const countPill = document.createElement('span');
         countPill.className = 'ag-flow-count-pill';
         countPill.textContent = presetLoading ? '…' : '';
+        const extJump = document.createElement('button');
+        extJump.type = 'button';
+        extJump.className = 'ag-flow-sub-action';
+        extJump.setAttribute('data-ag-flow-entry', 'ext-presets');
+        extJump.textContent = copy.presetExtBtn;
+        extJump.addEventListener('click', (e) => {
+          e.stopPropagation();
+          presetExtOpen = true;
+          presetExtStatus = '';
+          presetExtImportOpen = false;
+          renderMenuContent(pk);
+          repositionMenu(pk);
+          fetchPresetExtSummary(pk);
+        });
+        const subRight = document.createElement('div');
+        subRight.className = 'ag-flow-sub-right';
+        subRight.appendChild(countPill);
+        subRight.appendChild(extJump);
         menu.appendChild(
           createSubViewHeader(
             copy.presetToggle,
             () => {
               openDropdownKey = '';
               presetPickerOpen = false;
+              presetExtOpen = false;
               renderMenuContent(pk);
               repositionMenu(pk);
             },
-            countPill
+            subRight
           )
         );
 
@@ -987,6 +1090,7 @@
               e.stopPropagation();
               openDropdownKey = '';
               presetPickerOpen = false;
+              presetExtOpen = false;
               seatEditorOpen = true;
               renderMenuContent(pk);
               repositionMenu(pk);
@@ -1192,9 +1296,15 @@
               const hay = (
                 String(it.id || '') +
                 ' ' +
+                String(it.name || '') +
+                ' ' +
                 String(it.group || '') +
                 ' ' +
                 String(it.stage || '') +
+                ' ' +
+                String(it.sourceRepo || '') +
+                ' ' +
+                (it.isLocal ? 'local 本地' : '') +
                 ' ' +
                 localizeFacet('stage', it.stage) +
                 ' ' +
@@ -1261,7 +1371,8 @@
               (it.group ? ' · ' + String(it.group) : '') +
               ' · ' +
               exactQuota +
-              (it.file ? ' (' + String(it.file) + ')' : '');
+              (it.file ? ' (' + String(it.file) + ')' : '') +
+              (it.isLocal && it.sourceRepo ? ' · ' + String(it.sourceRepo) : '');
 
             const top = document.createElement('div');
             top.className = 'ag-flow-preset-top';
@@ -1282,6 +1393,12 @@
               b.className = 'ag-flow-preset-badge is-auto';
               b.textContent = copy.presetAutoBadge;
               tags.appendChild(b);
+            }
+            if (it.isLocal) {
+              const localBadge = document.createElement('span');
+              localBadge.className = 'ag-flow-preset-badge is-local';
+              localBadge.textContent = copy.presetLocalBadge;
+              tags.appendChild(localBadge);
             }
             if (it.kind) {
               const kindBadge = document.createElement('span');
@@ -1373,6 +1490,250 @@
         renderPresetItems();
       }
 
+      function fetchPresetExtSummary(pk) {
+        void callFlowBinding('__agFlowLocalPresetAction', { action: 'catalog' }, 15000).then((res) => {
+          if (res && res.ok) {
+            presetExtSummary = res;
+          } else if (!presetExtSummary) {
+            presetExtSummary = { ok: false, sources: [], catalog: [], installedCount: 0, localItems: [] };
+          }
+          if (!disposed && openPaneKey === pk && presetPickerOpen && presetExtOpen) {
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          }
+        });
+      }
+
+      function runPresetExtSync(pk, source) {
+        if (presetExtBusy) return;
+        presetExtBusy = String(source || 'all');
+        presetExtStatus = '';
+        if (!disposed && openPaneKey === pk && presetPickerOpen && presetExtOpen) {
+          renderMenuContent(pk);
+          repositionMenu(pk);
+        }
+        void callFlowBinding('__agFlowLocalPresetAction', { action: 'sync', source: presetExtBusy }, 45000).then((res) => {
+          const copy = getCopy();
+          presetExtBusy = '';
+          presetListCache = null;
+          const n = res && Array.isArray(res.synced) ? res.synced.length : 0;
+          const f = res && Array.isArray(res.failed) ? res.failed.length : 0;
+          if (res && res.summary) presetExtSummary = res.summary;
+          if (res && res.ok) {
+            presetExtStatusKind = f > 0 ? 'warn' : 'ok';
+            presetExtStatus = f > 0
+              ? copy.presetExtPartial.replace('{n}', String(n)).replace('{f}', String(f))
+              : copy.presetExtDone.replace('{n}', String(n));
+          } else {
+            presetExtStatusKind = 'err';
+            presetExtStatus = n > 0 || f > 0
+              ? copy.presetExtPartial.replace('{n}', String(n)).replace('{f}', String(f))
+              : copy.presetExtFail;
+          }
+          if (!disposed && openPaneKey === pk && presetPickerOpen && presetExtOpen) {
+            renderMenuContent(pk);
+            repositionMenu(pk);
+          } else if (!disposed && openPaneKey === pk && presetPickerOpen) {
+            fetchPresetsForPicker(pk);
+          }
+        });
+      }
+
+      function renderPresetExtSubView(pk, menu, copy, st) {
+        menu.classList.add('is-wide');
+        openDropdownKey = '';
+        const syncAllBtn = document.createElement('button');
+        syncAllBtn.type = 'button';
+        syncAllBtn.className = 'ag-flow-sub-action';
+        syncAllBtn.setAttribute('data-ag-flow-ext-sync', 'all');
+        syncAllBtn.textContent = presetExtBusy ? copy.presetExtSyncing : copy.presetExtSyncAll;
+        syncAllBtn.disabled = Boolean(presetExtBusy);
+        syncAllBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          runPresetExtSync(pk, 'all');
+        });
+        menu.appendChild(
+          createSubViewHeader(
+            copy.presetExtTitle,
+            () => {
+              presetExtOpen = false;
+              presetExtStatus = '';
+              presetExtImportOpen = false;
+              if (!presetListCache) {
+                fetchPresetsForPicker(pk);
+                return;
+              }
+              renderMenuContent(pk);
+              repositionMenu(pk);
+            },
+            syncAllBtn
+          )
+        );
+
+        const panel = document.createElement('div');
+        panel.className = 'ag-flow-ext-panel';
+
+        if (presetExtStatus) {
+          const statusEl = document.createElement('div');
+          statusEl.className = 'ag-flow-ext-status';
+          statusEl.setAttribute('data-kind', presetExtStatusKind || 'ok');
+          statusEl.textContent = presetExtStatus;
+          panel.appendChild(statusEl);
+        }
+
+        if (!presetExtSummary || !presetExtSummary.ok) {
+          const loading = document.createElement('div');
+          loading.className = 'ag-flow-preset-empty';
+          loading.textContent = copy.presetLoading;
+          panel.appendChild(loading);
+          menu.appendChild(panel);
+          return;
+        }
+
+        const loc = getLocale();
+        const sources = Array.isArray(presetExtSummary.sources) ? presetExtSummary.sources : [];
+        sources.forEach((src) => {
+          const card = document.createElement('div');
+          card.className = 'ag-flow-ext-card';
+          const info = document.createElement('div');
+          info.className = 'ag-flow-ext-card-info';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'ag-flow-ext-card-name';
+          nameEl.textContent =
+            loc === 'en'
+              ? src.labelEn || src.repo
+              : loc === 'zh-TW'
+                ? src.labelZhTw || src.labelZh || src.repo
+                : src.labelZh || src.repo;
+          const metaEl = document.createElement('span');
+          metaEl.className = 'ag-flow-ext-card-meta';
+          const installedTxt = String(copy.presetExtInstalled || '{n}/{t}')
+            .replace('{n}', String(Number(src.installedCount) || 0))
+            .replace('{t}', String(Number(src.totalCount) || 0));
+          metaEl.textContent = (src.license || '') + ' · ' + installedTxt;
+          info.appendChild(nameEl);
+          info.appendChild(metaEl);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ag-flow-sub-action';
+          btn.setAttribute('data-ag-flow-ext-sync', String(src.id || ''));
+          const isBusy = presetExtBusy === String(src.id || '');
+          btn.textContent = isBusy ? copy.presetExtSyncing : copy.presetExtSyncBtn;
+          btn.disabled = Boolean(presetExtBusy);
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            runPresetExtSync(pk, src.id);
+          });
+          card.appendChild(info);
+          card.appendChild(btn);
+          panel.appendChild(card);
+        });
+
+        const importWrap = document.createElement('div');
+        importWrap.className = 'ag-flow-ext-import';
+        const importToggle = document.createElement('button');
+        importToggle.type = 'button';
+        importToggle.className = 'ag-flow-ext-import-toggle';
+        importToggle.textContent = copy.presetExtImportTitle;
+        importToggle.addEventListener('click', (e) => {
+          e.stopPropagation();
+          presetExtImportOpen = !presetExtImportOpen;
+          renderMenuContent(pk);
+          repositionMenu(pk);
+        });
+        importWrap.appendChild(importToggle);
+        if (presetExtImportOpen) {
+          const nameIn = document.createElement('input');
+          nameIn.type = 'text';
+          nameIn.id = 'ag-flow-ext-import-name';
+          nameIn.className = 'ag-flow-input-sm';
+          nameIn.placeholder = copy.presetExtImportNamePh;
+          nameIn.addEventListener('click', (e) => e.stopPropagation());
+          const bodyTa = document.createElement('textarea');
+          bodyTa.id = 'ag-flow-ext-import-body';
+          bodyTa.className = 'ag-flow-input-sm ag-flow-ext-import-body';
+          bodyTa.placeholder = copy.presetExtImportBodyPh;
+          bodyTa.addEventListener('click', (e) => e.stopPropagation());
+          const saveBtn = document.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.className = 'ag-flow-btn-sm is-primary';
+          saveBtn.textContent = copy.presetExtImportSave;
+          saveBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const name = String(nameIn.value || '').trim();
+            const content = String(bodyTa.value || '');
+            if (!content.trim()) return;
+            void callFlowBinding('__agFlowLocalPresetAction', { action: 'save', name, content }, 15000).then((res) => {
+              if (!res || !res.ok) return;
+              const curCopy = getCopy();
+              presetExtImportOpen = false;
+              presetListCache = null;
+              if (res.summary) presetExtSummary = res.summary;
+              presetExtStatusKind = 'ok';
+              presetExtStatus = curCopy.presetExtDone.replace('{n}', '1');
+              if (!disposed && openPaneKey === pk && presetPickerOpen && presetExtOpen) {
+                renderMenuContent(pk);
+                repositionMenu(pk);
+              }
+            });
+          });
+          importWrap.appendChild(nameIn);
+          importWrap.appendChild(bodyTa);
+          importWrap.appendChild(saveBtn);
+        }
+        panel.appendChild(importWrap);
+
+        const localItems = Array.isArray(presetExtSummary.localItems) ? presetExtSummary.localItems : [];
+        if (localItems.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'ag-flow-preset-empty';
+          empty.textContent = copy.presetExtEmpty;
+          panel.appendChild(empty);
+        } else {
+          const list = document.createElement('div');
+          list.className = 'ag-flow-ext-list';
+          localItems.forEach((it) => {
+            const row = document.createElement('div');
+            row.className = 'ag-flow-ext-item';
+            const main = document.createElement('span');
+            main.className = 'ag-flow-ext-item-name';
+            main.textContent = String(it.name || it.id || '');
+            main.title = String(it.id || '') + ' · ' + String(it.sourceRepo || '') + ' · ' + Number(it.charCount || 0) + ' / 20,000';
+            const meta = document.createElement('span');
+            meta.className = 'ag-flow-ext-item-meta';
+            meta.textContent = formatCompactChars(it.charCount) + ' ' + copy.presetChars;
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'ag-flow-ext-del';
+            del.textContent = copy.presetExtDeleteBtn;
+            del.addEventListener('click', (e) => {
+              e.stopPropagation();
+              void callFlowBinding('__agFlowLocalPresetAction', { action: 'delete', id: String(it.id || '') }, 15000).then((res) => {
+                if (!res || !res.ok) return;
+                presetListCache = null;
+                if (res.summary) presetExtSummary = res.summary;
+                if (!disposed && openPaneKey === pk && presetPickerOpen && presetExtOpen) {
+                  renderMenuContent(pk);
+                  repositionMenu(pk);
+                }
+              });
+            });
+            row.appendChild(main);
+            row.appendChild(meta);
+            row.appendChild(del);
+            list.appendChild(row);
+          });
+          panel.appendChild(list);
+        }
+
+        const hint = document.createElement('div');
+        hint.className = 'ag-flow-ext-hint';
+        hint.textContent = copy.presetExtHint;
+        panel.appendChild(hint);
+
+        menu.appendChild(panel);
+      }
+
       function renderSeatSubView(pk, menu, copy, st) {
         menu.classList.add('is-wide');
         const libJump = document.createElement('button');
@@ -1383,6 +1744,7 @@
           e.stopPropagation();
           seatEditorOpen = false;
           presetPickerOpen = true;
+          presetExtOpen = false;
           if (!presetListCache) {
             fetchPresetsForPicker(pk);
             return;
@@ -1968,7 +2330,11 @@
           return;
         }
         if (presetPickerOpen) {
-          renderPresetSubView(pk, menu, copy, st);
+          if (presetExtOpen) {
+            renderPresetExtSubView(pk, menu, copy, st);
+          } else {
+            renderPresetSubView(pk, menu, copy, st);
+          }
           return;
         }
         if (seatEditorOpen) {
@@ -2125,6 +2491,7 @@
           personaForm = null;
           seatEditorOpen = false;
           presetPickerOpen = false;
+          presetExtOpen = false;
           fetchLocalPersonasForPicker(pk);
         });
 
@@ -2146,6 +2513,7 @@
           e.stopPropagation();
           seatEditorOpen = true;
           presetPickerOpen = false;
+          presetExtOpen = false;
           personaPanelOpen = false;
           renderMenuContent(pk);
           repositionMenu(pk);
@@ -2171,6 +2539,7 @@
         btnPreset.addEventListener('click', (e) => {
           e.stopPropagation();
           presetPickerOpen = true;
+          presetExtOpen = false;
           seatEditorOpen = false;
           personaPanelOpen = false;
           if (!presetListCache) {
@@ -2251,7 +2620,7 @@
         }
         updateTriggerVisual(pk);
         publishFlowStatusCache();
-        if (openPaneKey === pk && !seatEditorOpen && !presetPickerOpen && !personaPanelOpen) renderMenuContent(pk);
+        if (openPaneKey === pk && !seatEditorOpen && !presetPickerOpen && !personaPanelOpen && !presetExtOpen) renderMenuContent(pk);
       }
 
       function syncPaneTrigger(pane) {
@@ -2293,6 +2662,7 @@
             seatEditorOpen = false;
             presetPickerOpen = false;
             personaPanelOpen = false;
+            presetExtOpen = false;
             personaForm = null;
             const menu = ensureMenuEl();
             renderMenuContent(pk);

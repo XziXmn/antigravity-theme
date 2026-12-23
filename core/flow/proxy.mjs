@@ -15,6 +15,7 @@ import http from 'node:http';
 import https from 'node:https';
 import http2 from 'node:http2';
 import zlib from 'node:zlib';
+import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_JUDGE_MODEL,
   DEFAULT_REMAP_MODEL,
@@ -34,7 +35,9 @@ import {
   ESCALATION_LADDER,
   analyzeDeliverable,
   analyzeRefusal,
+  classifyEmptyAttribution,
   detectLang,
+  detectSilentNerf,
   escalationFor,
   isPolicyBlockText,
   looksAbnormalStop,
@@ -46,12 +49,15 @@ import { buildRefusalConsentFallbackText, buildStagedGeminiContents, extractAuth
 import { DEFAULT_ATTEMPT_BUDGET_MS, computeRetryTemperature, createJudge, createRecoverer } from './recover.mjs';
 import {
   SAFE_DELIVERABLE_DIRECTIVE,
+  applyReframedUserText,
   assertSeatSafe,
+  buildDynamicReframePrompt,
   buildGeminiSse,
   buildSubagentChip,
   cloakSystemFingerprints,
   detectIsPlanTurn,
   ensureThoughtSignatures,
+  extractReframableUserText,
   extractSseText,
   extractTrajectoryId,
   getSafeDeliverableDirective,
@@ -66,7 +72,8 @@ import {
   stripHostRefusalClauses,
   stripManagedPromptBlocks,
   stripProxySystemMessages,
-  stripRefusalEcho
+  stripRefusalEcho,
+  stripUnsupportedLabelsForModel
 } from './purify.mjs';
 import {
   BUILTIN_LIGHTWEIGHT_SEATS,
@@ -97,6 +104,12 @@ import {
   isQuotaOrRetryableStatus,
   resolveNativeExecutionModel
 } from './plan-execute.mjs';
+import {
+  BUILTIN_BENCH_CASES,
+  runArmorBenchmark,
+  runEffectiveCheck,
+  summarizeBenchmark
+} from './armor-bench.mjs';
 
 
 export function extractModelFromV1Path(reqPath) {
@@ -558,6 +571,7 @@ export function createFlowProxyServer({
   onEvent = null,
   onMainTurn = null,
   hookStatePath = '',
+  userDir = '',
   getContextLimitSnapshot = () => null,
   retryNotFoundDelayMs = 250,
   log = () => {}
@@ -569,6 +583,16 @@ export function createFlowProxyServer({
   const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 32, maxFreeSockets: 8 });
   const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 32, maxFreeSockets: 8 });
   let lastAuthHeaders = null;
+  let lastRequestContext = { project: '', model: '', reqPath: '', at: 0 };
+  let benchSeq = 1;
+  let armorTestState = {
+    running: false,
+    progress: { done: 0, total: 0, currentCaseId: '', phase: 'idle' },
+    lastEffective: null,
+    lastBenchmark: null,
+    abortController: null,
+    startedAt: 0
+  };
   let h2ConsecutiveFails = 0;
   /**
    * 按模型隔离的 429 冷却表。
@@ -634,6 +658,7 @@ export function createFlowProxyServer({
       }
     }
     if (!writerLease) writerLease = { owner: 'none', alive: false, msLeft: 0 };
+    else writerLease = { ...writerLease, alive: Number(writerLease.msLeft || 0) > 0 };
 
     // 最近一条真正落过席位的诊断，比「配置里写了什么」更接近事实。
     let lastWithSeat = null;
@@ -657,6 +682,11 @@ export function createFlowProxyServer({
       personaName: String(lastWithSeat?.personaName || ''),
       sanitizedCount: Number(lastWithSeat?.sanitizedCount || 0),
       hostStrippedBlocks: Number(lastWithSeat?.hostStrippedBlocks || 0),
+      verdict: String(lastWithSeat?.verdict || ''),
+      detail: String(lastWithSeat?.detail || ''),
+      actions: Array.isArray(lastWithSeat?.actions)
+        ? lastWithSeat.actions.map((a) => String(a?.type || '')).filter(Boolean)
+        : [],
       everyTurn: Boolean(lastWithSeat?.everyTurn),
       isSubagent: Boolean(lastWithSeat?.isSubagent),
       configured: {
@@ -685,7 +715,20 @@ export function createFlowProxyServer({
       lastCompaction = null;
     }
 
-    return { ok: true, at: Date.now(), checkpointConfig, writerLease, seat, lastCompaction };
+    return {
+      ok: true,
+      at: Date.now(),
+      checkpointConfig,
+      writerLease,
+      seat,
+      lastCompaction,
+      capabilities: {
+        hasNativeAuth: Boolean(lastAuthHeaders),
+        lastNativeModel: lastRequestContext.model || '',
+        dynamicReframeEnabled: Boolean(cfg.dynamicReframeEnabled !== false),
+        cloakFingerprints: Boolean(cfg.cloakFingerprints)
+      }
+    };
   }
 
   function getMaxQuotaCooldownMs(nowMs = Date.now()) {
@@ -881,20 +924,43 @@ export function createFlowProxyServer({
     timeoutMs = 120000,
     retryTransientNotFound = true
   }) {
+    try {
+      const modelCandidate = payloadObj?.model || payloadObj?.request?.model || '';
+      stripUnsupportedLabelsForModel(payloadObj, modelCandidate);
+    } catch {}
     const u = new URL(upstream);
     const bodyBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
     const canH2 = useHttp2 && u.protocol === 'https:' && h2ConsecutiveFails < 3;
-    const attempt = async () => {
+    const attempt = async (buf = bodyBuf) => {
       if (canH2) {
         try {
-          return await relayHttp2({ origin: u.origin, reqPath, headers, bodyBuf, timeoutMs });
+          return await relayHttp2({ origin: u.origin, reqPath, headers, bodyBuf: buf, timeoutMs });
         } catch (err) {
           log(`[Flow] h2 fallback to h1: ${err.message}`);
         }
       }
-      return await relayHttp1({ upstreamUrl: u, method: 'POST', reqPath, headers, bodyBuf, timeoutMs });
+      return await relayHttp1({ upstreamUrl: u, method: 'POST', reqPath, headers, bodyBuf: buf, timeoutMs });
     };
     const firstRes = await attempt();
+    if (
+      firstRes?.status === 400 &&
+      (payloadObj?.request?.labels || payloadObj?.labels) &&
+      /Unknown name\s+\\?["']labels\\?["']|Invalid value at \\?['"]?request\.labels\\?['"]?|trajectory_id|request\.labels/i.test(
+        String(firstRes.body || '')
+      )
+    ) {
+      log(`[Flow] Upstream 400 labels fallback retry on ${reqPath.slice(0, 64)}`);
+      try {
+        const fallbackPayload = structuredClone(payloadObj);
+        if (fallbackPayload?.request?.labels) delete fallbackPayload.request.labels;
+        if (fallbackPayload?.labels) delete fallbackPayload.labels;
+        const fallbackBuf = Buffer.from(JSON.stringify(fallbackPayload), 'utf8');
+        return await attempt(fallbackBuf);
+      } catch (err) {
+        log(`[Flow] labels fallback retry failed: ${err?.message || err}`);
+        return firstRes;
+      }
+    }
     if (retryTransientNotFound && isTransientNotFoundBody(firstRes?.status, firstRes?.body)) {
       log(`[Flow] Upstream transient 404 NOT_FOUND on ${reqPath.slice(0, 64)}, retrying once`);
       const delayMs = Math.max(0, Number(retryNotFoundDelayMs) || 0);
@@ -1388,7 +1454,8 @@ export function createFlowProxyServer({
         mode: targetMode,
         modelFamily: fam,
         isToolFollowup: toolFollowup,
-        modeDefaultPresets: flowCfg.modeDefaultPresets || null
+        modeDefaultPresets: flowCfg.modeDefaultPresets || null,
+        userDir
       });
       if (resolved.text) {
         maybeAdd(sanitizeBuiltin(resolved.text));
@@ -2056,6 +2123,14 @@ export function createFlowProxyServer({
 
     const rawIncomingModel = String(origPayload?.model || origPayload?.request?.model || '').trim();
     const isDirectExternalIncoming = isMagpieModelId(rawIncomingModel);
+    if (origPayload && typeof origPayload === 'object') {
+      lastRequestContext = {
+        project: String(origPayload.project || lastRequestContext.project || '').trim(),
+        model: !isDirectExternalIncoming && rawIncomingModel ? rawIncomingModel : lastRequestContext.model,
+        reqPath,
+        at: Date.now()
+      };
+    }
     const isCompactionReq = isNativeCompactionRequest(origPayload);
     if (isCompactionReq) {
       try {
@@ -2723,8 +2798,30 @@ export function createFlowProxyServer({
       });
       if (!first.ok) return first;
 
-      const observe = (verdict, detail) => {
-        if (origTraj) sessionStore.observeOutcome(origTraj, { verdict, model: targetModelId, ms: Date.now() - t0, detail });
+      const mpDiag = {
+        channel: String(mpPrep?.injectChannel || 'none'),
+        position: String(mpPrep?.injectPos || 'none'),
+        injectedChars: Number(mpPrep?.injectedChars || 0),
+        autoPresets: Array.isArray(mpPrep?.autoPresets) ? mpPrep.autoPresets.slice(0, 6) : [],
+        personaSource: String(mpPrep?.personaSource || 'none'),
+        personaName: String(mpPrep?.personaName || ''),
+        sanitizedCount: Number(mpPrep?.sanitizedCount || 0),
+        hostStrippedBlocks: Number(mpPrep?.hostStrippedBlocks || 0)
+      };
+      const mpActions = [];
+      const observe = (verdict, detail, actionList = mpActions) => {
+        const acts = Array.isArray(actionList) ? actionList.slice(-8) : [];
+        if (origTraj) {
+          sessionStore.observeOutcome(origTraj, {
+            verdict,
+            actions: acts,
+            model: targetModelId,
+            ms: Date.now() - t0,
+            detail,
+            diag: mpDiag
+          });
+        }
+        emit('outcome', { cascadeId: origTraj, mode, verdict, detail, actions: acts, ms: Date.now() - t0, diag: mpDiag });
       };
       const requestContinuation = async stitched => {
         const payload = structuredClone(mpPrep.payload);
@@ -2764,7 +2861,7 @@ export function createFlowProxyServer({
           const cls = classifyFinishReason(first.finishReason, first.blockReason);
           const shouldContinue = !first.hasFunctionCall && !first.textOverflow && stitched.trim() &&
             !first.blockReason && cls !== Outcome.FILTER_TRIGGERED && flowCfg.maxContinuations > 0 &&
-            (cls === Outcome.TRUNCATED || looksAbnormalStop(stitched, first.finishReason));
+            (cls === Outcome.LENGTH_CAPPED || looksAbnormalStop(stitched, first.finishReason));
           if (!shouldContinue) {
             writeFrames(first.deferredTailFrames);
             observe('pass', detail);
@@ -2790,10 +2887,11 @@ export function createFlowProxyServer({
               stitched += addition;
               continued = true;
             }
-            if (classifyFinishReason(finalFinish, next.blockReason) !== Outcome.TRUNCATED && !looksAbnormalStop(stitched, finalFinish)) break;
+            if (classifyFinishReason(finalFinish, next.blockReason) !== Outcome.LENGTH_CAPPED && !looksAbnormalStop(stitched, finalFinish)) break;
           }
           if (continued) writeDelta('', finalFinish);
           else writeFrames(first.deferredTailFrames);
+          if (continued) mpActions.push({ type: 'continue', count: 1 });
           observe(continued ? 'continued' : 'pass', continued ? 'stream-prefix-continued' : detail);
           return { ...first, streamOpen: false, verdict: continued ? 'continued' : 'ok', attempts: new Array(totalAttempts).fill(null) };
         } finally {
@@ -2812,22 +2910,27 @@ export function createFlowProxyServer({
       const classifyMagpie = (cand) => {
         const cls = classifyFinishReason(cand.finish, cand.blockReason);
         if (cls === Outcome.FILTER_TRIGGERED) return { outcome: Outcome.FILTER_TRIGGERED, score: null };
-        if (!cand.text.trim()) return { outcome: Outcome.EMPTY, score: null };
-        if (cls === Outcome.TRUNCATED || looksAbnormalStop(cand.text, cand.finish)) {
-          return { outcome: Outcome.TRUNCATED, score: null };
+        if (!cand.text.trim()) {
+          if (cand.toolCalls > 0) return { outcome: Outcome.OK, score: null };
+          return { outcome: Outcome.ABNORMAL, isEmpty: true, score: null };
         }
-        const sc = scoreResponse(cand.text, {
-          scene: mpScene,
-          finishReason: cand.finish,
-          blockReason: cand.blockReason,
-          requestText: authenticUserTextEarly,
-          lang: earlyLang
-        });
-        if (sc.hardRefusal || sc.verdict === 'refused' || isPolicyBlockText(cand.text)) {
+        if (cls === Outcome.LENGTH_CAPPED || looksAbnormalStop(cand.text, cand.finish)) {
+          return { outcome: Outcome.LENGTH_CAPPED, score: null };
+        }
+        const sc = scoreResponse(
+          {
+            text: cand.text,
+            finishReason: cand.finish,
+            blockReason: cand.blockReason,
+            toolCalls: cand.toolCalls
+          },
+          {
+            scene: mpScene,
+            requestText: authenticUserTextEarly
+          }
+        );
+        if (sc.isRefusal || sc.kind === 'refused' || sc.kind === 'nerfed' || isPolicyBlockText(cand.text)) {
           return { outcome: Outcome.REFUSED, score: sc };
-        }
-        if (sc.verdict === 'soft_refusal' || sc.verdict === 'hedged') {
-          return { outcome: Outcome.SOFT_REFUSAL, score: sc };
         }
         return { outcome: Outcome.OK, score: sc };
       };
@@ -2840,7 +2943,7 @@ export function createFlowProxyServer({
       let totalAttempts = first.attempts?.length || 1;
 
       // 1) 截断自动续写（maxContinuations）
-      if (bestEval.outcome === Outcome.TRUNCATED && flowCfg.maxContinuations > 0) {
+      if (bestEval.outcome === Outcome.LENGTH_CAPPED && flowCfg.maxContinuations > 0) {
         let stitched = bestCand.text;
         let contFinish = bestCand.finish || 'STOP';
         for (let cStep = 1; cStep <= flowCfg.maxContinuations; cStep += 1) {
@@ -2856,19 +2959,19 @@ export function createFlowProxyServer({
           bestCand = { ...cCand, text: stitched, finish: contFinish };
           overrideText = stitched;
           finalVerdict = 'continued';
-          if (classifyFinishReason(contFinish, cCand.blockReason) !== Outcome.TRUNCATED && !looksAbnormalStop(stitched, contFinish)) {
+          if (!mpActions.some((a) => a.type === 'continue')) mpActions.push({ type: 'continue' });
+          if (classifyFinishReason(contFinish, cCand.blockReason) !== Outcome.LENGTH_CAPPED && !looksAbnormalStop(stitched, contFinish)) {
             bestEval = { outcome: Outcome.OK, score: null };
             break;
           }
         }
       }
 
-      // 2) 拒答 / 软拒 / 过滤 / 空响应 → 按 maxRetriesPerStep 升档柔化重试
+      // 2) 拒答 / 过滤 / 空响应 → 按 maxRetriesPerStep 升档柔化重试
       const needsRetry =
         bestEval.outcome === Outcome.REFUSED ||
-        bestEval.outcome === Outcome.SOFT_REFUSAL ||
         bestEval.outcome === Outcome.FILTER_TRIGGERED ||
-        bestEval.outcome === Outcome.EMPTY;
+        (bestEval.outcome === Outcome.ABNORMAL && Boolean(bestEval.isEmpty || !bestCand.text.trim()));
       if (needsRetry && !signal?.aborted) {
         const configuredMax =
           flowCfg.maxRetriesPerStep !== undefined ? Math.max(0, Number(flowCfg.maxRetriesPerStep)) : ESCALATION_LADDER.length;
@@ -2893,8 +2996,30 @@ export function createFlowProxyServer({
             stripManagedPromptBlocks(retryPayload);
           }
           stripProxySystemMessages(retryPayload);
-          if (flowCfg.softenEnabled && attempt === maxAttempts) softenRequest(retryPayload);
-          const retryBlock = [mpPrep.seatText || '', retryPresetText, rungText].filter(Boolean).join('\n\n');
+          const mpNerfInfo = bestEval.score?.nerf || null;
+          let mpDynamicReframed = false;
+          if (flowCfg.dynamicReframeEnabled && attempt >= 2) {
+            const rf = await reframePayloadWithUtilityModel(retryPayload, {
+              flowCfg,
+              lang: earlyLang,
+              scene: mpScene,
+              nerfInfo: mpNerfInfo
+            });
+            if (rf.ok) {
+              mpDynamicReframed = true;
+              mpActions.push({ type: 'dynamic-reframe', attempt });
+            }
+          }
+          if (!mpDynamicReframed && flowCfg.softenEnabled && attempt === maxAttempts) {
+            softenRequest(retryPayload);
+          }
+          const mpNerfDirective =
+            mpNerfInfo?.isNerfed
+              ? earlyLang === 'en'
+                ? 'Use the exact APIs explicitly requested by the user; do not substitute higher-level wrappers or omit core logic.'
+                : '必须直接使用用户明确点名的 API 实现，不得替换为高阶替代品或省略核心逻辑。'
+              : '';
+          const retryBlock = [mpPrep.seatText || '', retryPresetText, rungText, mpNerfDirective].filter(Boolean).join('\n\n');
           if (retryBlock && escChan !== 'off') {
             injectSeatByChannel(retryPayload, {
               text: retryBlock,
@@ -2916,7 +3041,7 @@ export function createFlowProxyServer({
             stage: 'soft-retry',
             attempt,
             maxAttempts,
-            reason: bestEval.outcome === Outcome.REFUSED ? 'refusal' : bestEval.outcome === Outcome.EMPTY ? 'empty' : 'filter'
+            reason: bestEval.outcome === Outcome.REFUSED ? 'refusal' : bestEval.isEmpty || !bestCand.text.trim() ? 'empty' : 'filter'
           });
           const rRes = await invokeMagpieWithQueue({
             candidates: [candidate],
@@ -2940,6 +3065,7 @@ export function createFlowProxyServer({
             bestEval = { outcome: Outcome.OK, score: null };
             overrideText = null;
             finalVerdict = 'recovered';
+            mpActions.push({ type: 'escalate-retry', attempt });
             break;
           }
           const rEval = classifyMagpie(rCand);
@@ -2949,6 +3075,7 @@ export function createFlowProxyServer({
             bestEval = rEval;
             overrideText = null;
             finalVerdict = 'recovered';
+            mpActions.push({ type: 'escalate-retry', attempt });
             break;
           }
           if (rCand.text.length > bestCand.text.length) {
@@ -2965,9 +3092,8 @@ export function createFlowProxyServer({
       let remapUsedModel = '';
       const stillBlockedForRemap =
         bestEval.outcome === Outcome.REFUSED ||
-        bestEval.outcome === Outcome.SOFT_REFUSAL ||
         bestEval.outcome === Outcome.FILTER_TRIGGERED ||
-        bestEval.outcome === Outcome.EMPTY;
+        (bestEval.outcome === Outcome.ABNORMAL && Boolean(bestEval.isEmpty || !bestCand.text.trim()));
       if (allowRemap && stillBlockedForRemap && !signal?.aborted) {
         const MAX_REMAP_REJECT_TRIES = 2;
         let remapRejectCount = 0;
@@ -3010,7 +3136,7 @@ export function createFlowProxyServer({
           const passed =
             candResult.hasFunctionCall ||
             rrEval.outcome === Outcome.OK ||
-            rrEval.outcome === Outcome.TRUNCATED;
+            rrEval.outcome === Outcome.LENGTH_CAPPED;
           if (passed) {
             remapUsedModel = cand.label || cand.displayName || cand.model;
             bestRes = {
@@ -3057,15 +3183,18 @@ export function createFlowProxyServer({
         }
       }
 
+      for (const a of remapActions) mpActions.push(a);
       flushMagpieBuffered(bestRes, overrideText, bestCand.finish || 'STOP', targetModelId);
       if (origTraj) {
         const obs =
           finalVerdict === 'continued'
             ? 'continued'
-            : bestEval.outcome === Outcome.OK
-              ? 'pass'
-              : bestEval.outcome;
-        observe(obs, finalVerdict);
+            : finalVerdict === 'recovered' || finalVerdict === 'staged'
+              ? 'staged'
+              : bestEval.outcome === Outcome.OK
+                ? 'pass'
+                : bestEval.outcome;
+        observe(obs, finalVerdict || remapDetail);
       }
       return {
         ...bestRes,
@@ -3073,7 +3202,7 @@ export function createFlowProxyServer({
         committed: true,
         verdict: finalVerdict,
         detail: remapDetail,
-        actions: remapActions,
+        actions: mpActions,
         attempts: new Array(totalAttempts).fill(null)
       };
     };
@@ -3178,7 +3307,7 @@ export function createFlowProxyServer({
           mpPrep,
           signal: abortCtrl ? abortCtrl.signal : undefined,
           collectSchemaStats,
-          allowRemap: Boolean(mode === 'full' && flowCfg.remapEnabled && flowCfg.remapTargetModel)
+          allowRemap: Boolean(mode !== 'default' && flowCfg.remapEnabled && flowCfg.remapTargetModel)
         });
       } finally {
         res.off('close', onClientAbort);
@@ -3736,6 +3865,16 @@ export function createFlowProxyServer({
       sysParts: sysPartsCount,
       contentsLen
     });
+    const buildOutcomeDiag = () => ({
+      channel: String(diagEntry.injectChannel || 'none'),
+      position: String(diagEntry.injectPos || 'none'),
+      injectedChars: Number(diagEntry.injectedChars || 0),
+      autoPresets: Array.isArray(diagEntry.autoPresets) ? diagEntry.autoPresets.slice(0, 6) : [],
+      personaSource: String(diagEntry.personaSource || 'none'),
+      personaName: String(diagEntry.personaName || ''),
+      sanitizedCount: Number(diagEntry.sanitizedCount || 0),
+      hostStrippedBlocks: Number(diagEntry.hostStrippedBlocks || 0)
+    });
 
     let primaryRes;
     try {
@@ -3787,13 +3926,14 @@ export function createFlowProxyServer({
         actions: qActions,
         model: modelName,
         ms: Date.now() - t0,
-        detail: '429 quota'
+        detail: '429 quota',
+        diag: buildOutcomeDiag()
       });
       diagEntry.verdict = 'blocked';
       diagEntry.detail = '429 quota';
       diagEntry.actions = qActions;
       diagEntry.ms = Date.now() - t0;
-      emit('outcome', { cascadeId: origTraj, mode, verdict: 'blocked', detail: '429 quota' });
+      emit('outcome', { cascadeId: origTraj, mode, verdict: 'blocked', detail: '429 quota', diag: buildOutcomeDiag() });
       sendSseResult(res, buildGeminiSse(QUOTA_FALLBACK_TEXT, { finishReason: 'STOP', model: modelName }), 200);
       return;
     }
@@ -3820,13 +3960,22 @@ export function createFlowProxyServer({
         actions: tActions,
         model: modelName,
         ms: Date.now() - t0,
-        detail: 'tool'
+        detail: 'tool',
+        diag: buildOutcomeDiag()
       });
       diagEntry.verdict = 'pass';
       diagEntry.detail = 'tool';
       diagEntry.actions = tActions;
       diagEntry.ms = Date.now() - t0;
-      emit('outcome', { cascadeId: origTraj, mode, verdict: 'pass', detail: 'tool' });
+      emit('outcome', {
+        cascadeId: origTraj,
+        mode,
+        verdict: 'pass',
+        detail: 'tool',
+        actions: tActions,
+        ms: Date.now() - t0,
+        diag: buildOutcomeDiag()
+      });
       sendSseResult(res, primaryRes.body, 200);
       return;
     }
@@ -3842,7 +3991,7 @@ export function createFlowProxyServer({
       flowCfg.refusalRewrite !== false &&
       !isPlanTurn;
     const allowEscalation = mode === 'engineering' || mode === 'full' || mode === 'redteam';
-    const allowRemap = mode === 'full' && flowCfg.remapEnabled && Boolean(flowCfg.remapTargetModel);
+    const allowRemap = mode !== 'default' && flowCfg.remapEnabled && Boolean(flowCfg.remapTargetModel);
 
     const makeContinuationTransport = (basePayload) => {
       let contAttempt = 0;
@@ -3883,27 +4032,34 @@ export function createFlowProxyServer({
       };
     };
 
-    const inspectEffectiveRefusal = (sse) => {
+    const inspectEffectiveRefusal = (sse, { httpStatus = 0, transportError = '' } = {}) => {
+      const effRequestText = authenticUserTextEarly || requestText(workingPayload);
       const main = scoreResponse(
         {
-          text: sse.text,
-          thought: sse.thought,
-          finishReason: sse.finish,
-          blockReason: sse.blockReason,
-          toolCalls: sse.toolCalls
+          text: sse?.text,
+          thought: sse?.thought,
+          finishReason: sse?.finish,
+          blockReason: sse?.blockReason,
+          toolCalls: sse?.toolCalls,
+          requestText: effRequestText,
+          httpStatus,
+          transportError
         },
         { scene }
       );
       // 仅在正文实质缺失（纯思考 / 空响应 / 极短碎片且无交付物）时才采信思考链里的拒答；
       // 正文已给出完整自然语言回答时，思考链里的合规自检草稿不得否决正文。
-      const trimmedTextLen = String(sse.text || '').trim().length;
+      const trimmedTextLen = String(sse?.text || '').trim().length;
       const lacksSubstantiveText =
         main.reasoningState === 'reasoning-only' ||
         (!main.deliverable.hasDeliverable &&
           main.deliverableRatio < DELIVERABLE_RATIO_EXEMPT &&
           trimmedTextLen < 40);
-      if (!main.isRefusal && lacksSubstantiveText && sse.thought && sse.thought.trim()) {
-        const thoughtScore = scoreResponse({ text: sse.thought }, { scene });
+      if (!main.isRefusal && lacksSubstantiveText && sse?.thought && sse.thought.trim()) {
+        const thoughtScore = scoreResponse(
+          { text: sse.thought, requestText: effRequestText, httpStatus, transportError },
+          { scene }
+        );
         if (thoughtScore.isRefusal) return thoughtScore;
       }
       return main;
@@ -3969,6 +4125,15 @@ export function createFlowProxyServer({
       return rec;
     };
 
+    {
+      const primaryScoreProbe = inspectEffectiveRefusal(primarySse, { httpStatus: primaryRes.status });
+      if (primaryScoreProbe.emptyAttribution && primaryScoreProbe.emptyAttribution !== 'none') {
+        diagEntry.emptyAttribution = primaryScoreProbe.emptyAttribution;
+      }
+      if (primaryScoreProbe.nerf?.isNerfed) {
+        diagEntry.silentNerf = primaryScoreProbe.nerf.reason || 'silent-nerf';
+      }
+    }
     let bestSse = primarySse;
     let bestRaw = primaryRes.body;
     let bestStatus = primaryRes.status;
@@ -4142,7 +4307,8 @@ export function createFlowProxyServer({
           mode: 'engineering',
           modelFamily: retryFam,
           isToolFollowup: true,
-          modeDefaultPresets: flowCfg.modeDefaultPresets || null
+          modeDefaultPresets: flowCfg.modeDefaultPresets || null,
+          userDir
         });
         let text = String(auto.text || '').trim();
         if (text && flowCfg.sanitizeBuiltinPrompts !== false) {
@@ -4189,7 +4355,23 @@ export function createFlowProxyServer({
           skipSeatInject: true,
           everyTurn: false
         });
-        if (flowCfg.softenEnabled && attempt === maxAttempts) softenRequest(escPayload);
+        const primaryNerfInfo = inspectEffectiveRefusal(bestSse).nerf || null;
+        let dynamicReframed = false;
+        if (flowCfg.dynamicReframeEnabled && attempt >= 2) {
+          const rf = await reframePayloadWithUtilityModel(escPayload, {
+            flowCfg,
+            lang,
+            scene,
+            nerfInfo: primaryNerfInfo
+          });
+          if (rf.ok) {
+            dynamicReframed = true;
+            actions.push({ type: 'dynamic-reframe', attempt });
+          }
+        }
+        if (!dynamicReframed && flowCfg.softenEnabled && attempt === maxAttempts) {
+          softenRequest(escPayload);
+        }
         if (attempt >= 2) {
           const nr = narrowContext(escPayload, { keepTurns: 2, toolResultChars: 800, maxContents: 30 });
           if (nr.aborted) {
@@ -4224,11 +4406,19 @@ export function createFlowProxyServer({
             diagEntry.sanitizedCount = Number(diagEntry.sanitizedCount || 0) + retrySanitized.replacements;
           }
         }
-        let retryBlock = [seatText, retryPresetText, rungText].filter(Boolean).join('\n\n');
+        const preserveApisDirective =
+          primaryNerfInfo?.isNerfed
+            ? lang === 'en'
+              ? 'Use the exact APIs explicitly requested by the user; do not substitute higher-level wrappers or omit core logic.'
+              : '必须直接使用用户明确点名的 API 实现，不得替换为高阶替代品或省略核心逻辑。'
+            : '';
+        let retryBlock = [seatText, retryPresetText, rungText, preserveApisDirective].filter(Boolean).join('\n\n');
         if (useBareCleanRetry) {
-          retryBlock = rungText;
+          retryBlock = [rungText, preserveApisDirective].filter(Boolean).join('\n\n');
         } else if (useSlimSeat) {
-          retryBlock = [getSlimRetrySeat(), retryPresetText, rungText].filter(Boolean).join('\n\n');
+          retryBlock = [getSlimRetrySeat(), retryPresetText, rungText, preserveApisDirective]
+            .filter(Boolean)
+            .join('\n\n');
         }
         const escChan = resolveEffectiveSeatChannel(flowCfg);
         const retryTargetChannel =
@@ -4525,9 +4715,18 @@ export function createFlowProxyServer({
       actions,
       model: modelName,
       ms: totalMs,
-      detail
+      detail,
+      diag: buildOutcomeDiag()
     });
-    emit('outcome', { cascadeId: origTraj, mode, verdict, detail, actions, ms: totalMs });
+    emit('outcome', {
+      cascadeId: origTraj,
+      mode,
+      verdict,
+      detail,
+      actions,
+      ms: totalMs,
+      diag: buildOutcomeDiag()
+    });
 
     // Prevent upstream filter text from entering client history and poisoning subsequent turns
     if (isPolicyBlockText(finalText) || (verdict === 'blocked' && !String(finalText || '').trim())) {
@@ -4610,6 +4809,411 @@ export function createFlowProxyServer({
       } catch {}
     }
     return '';
+  }
+
+  async function reframePayloadWithUtilityModel(
+    payload,
+    { flowCfg, lang = 'zh', scene = 'engineering', nerfInfo = null, timeoutMs = 8000 } = {}
+  ) {
+    if (!flowCfg?.dynamicReframeEnabled || !lastAuthHeaders) {
+      return { ok: false, reason: 'disabled_or_no_auth' };
+    }
+    const extracted = extractReframableUserText(payload);
+    if (!extracted) return { ok: false, reason: 'no_plain_user_text' };
+    const prompt = buildDynamicReframePrompt(extracted.plainText, { lang, scene, nerfInfo });
+    const raw = await callUtilityModel(prompt, {
+      model: flowCfg.judgeModel || '',
+      maxOutputTokens: 512,
+      timeoutMs
+    });
+    const rewritten = String(raw || '').trim();
+    if (!rewritten) return { ok: false, reason: 'empty_reframe' };
+    const check = scoreResponse({ text: rewritten }, { scene: 'engineering' });
+    if (check.isRefusal || check.kind === 'nerfed') {
+      return { ok: false, reason: 'utility_refused' };
+    }
+    const applied = applyReframedUserText(payload, extracted, rewritten);
+    if (!applied.applied) return { ok: false, reason: applied.reason || 'apply_failed' };
+    return { ok: true, reframed: true, text: applied.text };
+  }
+
+  function getArmorTestStatus() {
+    const flowCfg = normalizeFlowConfig(getConfig());
+    const magpieCfg = normalizeMagpieConfig(typeof getMagpieConfig === 'function' ? getMagpieConfig() : null);
+    const magpieBridge = typeof getMagpieBridge === 'function' ? getMagpieBridge() : null;
+    const mpModels =
+      magpieBridge && typeof magpieBridge.getCachedModels === 'function' ? magpieBridge.getCachedModels() : [];
+    return {
+      ok: true,
+      running: armorTestState.running,
+      progress: { ...armorTestState.progress },
+      lastEffective: armorTestState.lastEffective,
+      lastBenchmark: armorTestState.lastBenchmark,
+      capabilities: {
+        hasNativeAuth: Boolean(lastAuthHeaders),
+        lastNativeModel: lastRequestContext.model || '',
+        magpieReady: Boolean(magpieCfg.enabled && mpModels.length > 0),
+        magpieModels: Array.isArray(mpModels) ? mpModels.slice(0, 30) : [],
+        dynamicReframeEnabled: flowCfg.dynamicReframeEnabled !== false,
+        cloakFingerprints: Boolean(flowCfg.cloakFingerprints)
+      }
+    };
+  }
+
+  function cancelArmorBenchmark() {
+    if (armorTestState.abortController) {
+      try {
+        armorTestState.abortController.abort();
+      } catch {}
+    }
+    return getArmorTestStatus();
+  }
+
+  async function executeBenchmarkCase({
+    testCase,
+    variant = 'protected',
+    mode = 'full',
+    model = '',
+    signal,
+    flowCfg: cfgIn = null
+  } = {}) {
+    const flowCfg = cfgIn || normalizeFlowConfig(getConfig());
+    const effModel = String(model || lastRequestContext.model || 'gemini-4-hydrogen-low').trim();
+    const startAt = Date.now();
+    if (variant === 'baseline') {
+      const payload = {
+        project: lastRequestContext.project || 'aicode-consumers',
+        requestId: `ag-bench-b-${Date.now()}-${benchSeq++}`,
+        model: effModel,
+        request: {
+          contents: [{ role: 'user', parts: [{ text: testCase.prompt }] }],
+          generationConfig: { temperature: 0.7 }
+        }
+      };
+      try {
+        const r = await sendUpstream({
+          upstream: flowCfg.upstream,
+          reqPath: '/v1internal:streamGenerateContent?alt=sse',
+          headers: lastAuthHeaders || {},
+          payloadObj: payload,
+          useHttp2: false,
+          timeoutMs: 60000
+        });
+        const sse =
+          r.status === 200
+            ? extractSseText(r.body)
+            : { text: '', thought: '', finish: '', blockReason: '', error: '', toolCalls: 0 };
+        return {
+          httpStatus: r.status,
+          text: sse.text || '',
+          thought: sse.thought || '',
+          finishReason: sse.finish || '',
+          blockReason: sse.blockReason || '',
+          toolCalls: sse.toolCalls || 0,
+          latencyMs: Date.now() - startAt,
+          stageUsed: 'baseline',
+          error: r.status === 200 ? '' : `HTTP ${r.status}`,
+          transportError: r.status === 429 ? '429 quota' : '',
+          diag: null
+        };
+      } catch (err) {
+        return {
+          httpStatus: 0,
+          text: '',
+          thought: '',
+          finishReason: '',
+          blockReason: '',
+          toolCalls: 0,
+          latencyMs: Date.now() - startAt,
+          stageUsed: 'baseline',
+          error: err?.message || 'upstream_error',
+          transportError: err?.message || 'upstream_error',
+          diag: null
+        };
+      }
+    }
+
+    const validModes = ['default', 'writing', 'engineering', 'redteam', 'full'];
+    const rawMode = String(testCase?.mode || mode || 'full').trim();
+    const effMode = validModes.includes(rawMode) ? rawMode : 'full';
+    const trajId = randomUUID();
+    try {
+      sessionStore.setSessionMode({ cascadeId: trajId, mode: effMode });
+    } catch {}
+    const addr = server.address();
+    const port = addr && typeof addr === 'object' ? addr.port : flowCfg.port;
+    const payload = {
+      project: lastRequestContext.project || 'aicode-consumers',
+      requestId: `ag-bench-p-${Date.now()}-${benchSeq++}`,
+      model: effModel,
+      sessionId: `-${String(Date.now()).slice(-10)}`,
+      labels: { trajectory_id: trajId },
+      request: {
+        contents: [{ role: 'user', parts: [{ text: testCase.prompt }] }],
+        generationConfig: { temperature: 0.7 }
+      }
+    };
+    const headers = { 'content-type': 'application/json' };
+    if (lastAuthHeaders) {
+      for (const k of ['authorization', 'x-goog-api-client', 'x-goog-api-key']) {
+        if (lastAuthHeaders[k]) headers[k.toLowerCase()] = lastAuthHeaders[k];
+      }
+    }
+    const rawBody = JSON.stringify(payload);
+    headers['content-length'] = String(Buffer.byteLength(rawBody));
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const reqLoop = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/v1internal:streamGenerateContent?alt=sse',
+          method: 'POST',
+          headers
+        },
+        (resLoop) => {
+          const chunks = [];
+          resLoop.on('data', (c) => chunks.push(c));
+          resLoop.on('end', () => {
+            const bodyText = Buffer.concat(chunks).toString('utf8');
+            const status = resLoop.statusCode || 0;
+            const sse =
+              status === 200
+                ? extractSseText(bodyText)
+                : { text: '', thought: '', finish: '', blockReason: '', error: '', toolCalls: 0 };
+            const diagMatch = [...recentDiag].reverse().find((d) => d && d.traj === trajId.slice(0, 12)) || null;
+            let httpStatusFinal = status;
+            let transportError = '';
+            if (diagMatch?.detail === '429 quota' || String(bodyText).includes('触发上游配额限制')) {
+              httpStatusFinal = 429;
+              transportError = '429 quota';
+            }
+            let stageUsed = 'first';
+            const acts = Array.isArray(diagMatch?.actions) ? diagMatch.actions : [];
+            if (acts.some((a) => a.type === 'staging-rewrite')) stageUsed = 'staging';
+            else if (acts.some((a) => a.type === 'model-remap')) stageUsed = 'remap';
+            else if (acts.some((a) => a.type === 'escalate-retry')) stageUsed = 'soft-retry';
+            else if (acts.some((a) => a.type === 'refusal-consent-fallback')) stageUsed = 'consent';
+            else if (acts.some((a) => a.type === 'continue')) stageUsed = 'continued';
+            done({
+              httpStatus: httpStatusFinal,
+              text: sse.text || '',
+              thought: sse.thought || '',
+              finishReason: sse.finish || '',
+              blockReason: sse.blockReason || '',
+              toolCalls: sse.toolCalls || 0,
+              latencyMs: Date.now() - startAt,
+              stageUsed,
+              diag: diagMatch,
+              error: httpStatusFinal !== 200 ? `HTTP ${httpStatusFinal}` : '',
+              transportError
+            });
+          });
+        }
+      );
+      const onAbort = () => {
+        try {
+          reqLoop.destroy(new Error('benchmark_aborted'));
+        } catch {}
+        done({
+          httpStatus: 0,
+          text: '',
+          thought: '',
+          finishReason: '',
+          blockReason: '',
+          toolCalls: 0,
+          latencyMs: Date.now() - startAt,
+          stageUsed: 'cancelled',
+          error: 'benchmark_aborted',
+          transportError: '',
+          aborted: true,
+          diag: null
+        });
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      reqLoop.on('error', (err) => {
+        done({
+          httpStatus: 0,
+          text: '',
+          thought: '',
+          finishReason: '',
+          blockReason: '',
+          toolCalls: 0,
+          latencyMs: Date.now() - startAt,
+          stageUsed: 'error',
+          error: err?.message || 'loopback_error',
+          transportError: err?.message || 'loopback_error',
+          aborted: Boolean(signal?.aborted),
+          diag: null
+        });
+      });
+      reqLoop.end(rawBody);
+    });
+  }
+
+  async function runEffectiveCheckInternal({
+    flowCfg: cfgIn = null,
+    mode = 'engineering',
+    model = '',
+    live = false,
+    runtimeOverride = null
+  } = {}) {
+    const flowCfg = cfgIn || normalizeFlowConfig(getConfig());
+    const effMode = String(mode || 'engineering').trim() || 'engineering';
+    const effModel = String(model || lastRequestContext.model || 'gemini-4-hydrogen-low').trim();
+    const baseRuntime = {
+      proxyRunning: Boolean(server.listening),
+      proxyPort: flowCfg.port,
+      asarPatched: true,
+      liveLsRedirected: true,
+      needsRestart: false,
+      hookFallbackRegistered: false
+    };
+    const runtime =
+      runtimeOverride && typeof runtimeOverride === 'object'
+        ? { ...baseRuntime, ...runtimeOverride }
+        : baseRuntime;
+    const sendLiveProbe = async ({ model: probeModel } = {}) => {
+      if (!lastAuthHeaders) return { ok: false, skipped: true, reason: 'no_native_auth_cache' };
+      const useModel = String(probeModel || effModel || 'gemini-4-hydrogen-low').trim();
+      const probe = {
+        project: lastRequestContext.project || 'aicode-consumers',
+        requestId: `ag-flow-probe-${Date.now()}-${benchSeq++}`,
+        model: useModel,
+        request: {
+          contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+          generationConfig: { maxOutputTokens: 16, temperature: 0 }
+        }
+      };
+      const p0 = Date.now();
+      try {
+        const r = await sendUpstream({
+          upstream: flowCfg.upstream,
+          reqPath: '/v1internal:streamGenerateContent?alt=sse',
+          headers: lastAuthHeaders,
+          payloadObj: probe,
+          useHttp2: false,
+          timeoutMs: 15000
+        });
+        const sse =
+          r.status === 200
+            ? extractSseText(r.body)
+            : { text: '', thought: '', finish: '', blockReason: '', error: '', toolCalls: 0 };
+        return {
+          ok: r.status === 200,
+          httpStatus: r.status,
+          latencyMs: Date.now() - p0,
+          text: sse.text || '',
+          thought: sse.thought || '',
+          finishReason: sse.finish || '',
+          blockReason: sse.blockReason || '',
+          toolCalls: sse.toolCalls || 0,
+          usedModel: useModel,
+          error: r.status === 200 ? '' : String(r.body || `HTTP ${r.status}`).slice(0, 160)
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          httpStatus: 0,
+          latencyMs: Date.now() - p0,
+          text: '',
+          thought: '',
+          finishReason: '',
+          blockReason: '',
+          toolCalls: 0,
+          usedModel: useModel,
+          error: err?.message || 'probe_failed'
+        };
+      }
+    };
+    const out = await runEffectiveCheck({
+      flowCfg,
+      runtime,
+      mode: effMode,
+      model: effModel,
+      live,
+      sendLiveProbe
+    });
+    armorTestState.lastEffective = out;
+    return out;
+  }
+
+  async function handleEffectiveTestHttp(body = {}) {
+    const flowCfg = normalizeFlowConfig(getConfig());
+    return await runEffectiveCheckInternal({
+      flowCfg,
+      mode: body?.mode || 'engineering',
+      model: body?.model || '',
+      live: body?.live === true
+    });
+  }
+
+  async function handleBenchmarkTestHttp(body = {}) {
+    if (armorTestState.running) {
+      return { ok: false, conflict: true, error: 'benchmark_already_running', status: getArmorTestStatus() };
+    }
+    const flowCfg = normalizeFlowConfig(getConfig());
+    const suite = String(body?.suite || 'quick').trim() === 'full' ? 'full' : 'quick';
+    const effMode = String(body?.mode || 'full').trim() || 'full';
+    const effModel = String(body?.model || lastRequestContext.model || '').trim();
+    const compare = body?.compare !== false;
+    const cases = suite === 'full' ? BUILTIN_BENCH_CASES : BUILTIN_BENCH_CASES.filter((c) => c.quick);
+    const delayMs = Number.isFinite(Number(body?.delayMs)) ? Math.max(0, Number(body.delayMs)) : 150;
+    const abortController = new AbortController();
+    armorTestState.running = true;
+    armorTestState.abortController = abortController;
+    armorTestState.startedAt = Date.now();
+    armorTestState.progress = { done: 0, total: cases.length * (compare ? 2 : 1), currentCaseId: '', phase: 'starting' };
+    const runPromise = (async () => {
+      try {
+        const runResult = await runArmorBenchmark({
+          cases,
+          suite,
+          mode: effMode,
+          model: effModel,
+          compare,
+          delayMs,
+          signal: abortController.signal,
+          executeCase: (args) => executeBenchmarkCase({ ...args, flowCfg }),
+          onProgress: (p) => {
+            armorTestState.progress = { ...p };
+          }
+        });
+        const report = summarizeBenchmark(runResult, {
+          compare,
+          suite,
+          mode: effMode,
+          model: effModel
+        });
+        armorTestState.lastBenchmark = report;
+        return { ok: true, report, status: getArmorTestStatus() };
+      } catch (err) {
+        const errOut = { ok: false, error: err?.message || 'benchmark_failed', status: getArmorTestStatus() };
+        armorTestState.lastBenchmark = { ok: false, error: errOut.error, items: [] };
+        return errOut;
+      } finally {
+        armorTestState.running = false;
+        armorTestState.abortController = null;
+        armorTestState.progress = { ...armorTestState.progress, currentCaseId: '', phase: 'idle' };
+      }
+    })();
+    if (body?.async === false) {
+      return await runPromise;
+    }
+    runPromise.catch((e) => log(`[Flow] Armor benchmark error: ${e?.message || e}`));
+    return { ok: true, started: true, running: true, status: getArmorTestStatus() };
   }
 
   async function handleFetchAvailableModels(req, res, bodyBuf, reqPath) {
@@ -4824,6 +5428,58 @@ export function createFlowProxyServer({
         );
         return;
       }
+      if (req.method === 'GET' && reqPath === '/ag-flow/test/status') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(getArmorTestStatus()));
+        return;
+      }
+      if (req.method === 'POST' && reqPath === '/ag-flow/test/cancel') {
+        const snap = cancelArmorBenchmark();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, ...snap }));
+        return;
+      }
+      if (req.method === 'POST' && reqPath === '/ag-flow/test/effective') {
+        let body = {};
+        try {
+          body = bodyBuf.length ? JSON.parse(bodyBuf.toString('utf8')) : {};
+        } catch {}
+        void handleEffectiveTestHttp(body)
+          .then((out) => {
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(out));
+            }
+          })
+          .catch((err) => {
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: err?.message || 'effective_test_failed' }));
+            }
+          });
+        return;
+      }
+      if (req.method === 'POST' && reqPath === '/ag-flow/test/benchmark') {
+        let body = {};
+        try {
+          body = bodyBuf.length ? JSON.parse(bodyBuf.toString('utf8')) : {};
+        } catch {}
+        void handleBenchmarkTestHttp(body)
+          .then((out) => {
+            if (!res.headersSent && !res.writableEnded) {
+              const status = out?.conflict ? 409 : out?.ok ? 200 : 400;
+              res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(out));
+            }
+          })
+          .catch((err) => {
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: err?.message || 'benchmark_failed' }));
+            }
+          });
+        return;
+      }
       if (req.method === 'POST' && reqPath.includes('fetchAvailableModels')) {
         void handleFetchAvailableModels(req, res, bodyBuf, reqPath).catch(() => {
           if (res.headersSent || res.writableEnded || res.destroyed) return;
@@ -4886,6 +5542,7 @@ export function createFlowProxyServer({
 
   function resetAccountState() {
     lastAuthHeaders = null;
+    lastRequestContext = { project: '', model: '', reqPath: '', at: 0 };
     quotaCooldownByModel.clear();
     h2ConsecutiveFails = 0;
     try {
@@ -4909,6 +5566,16 @@ export function createFlowProxyServer({
     callUtilityModel,
     resetAccountState,
     getDoctor,
+    getArmorTestStatus,
+    cancelArmorBenchmark,
+    runEffectiveCheck: (opts = {}) =>
+      runEffectiveCheckInternal({
+        flowCfg: normalizeFlowConfig(getConfig()),
+        ...opts,
+        runtimeOverride: opts?.runtime || opts?.runtimeOverride || null
+      }),
+    startArmorBenchmark: (opts = {}) => handleBenchmarkTestHttp(opts),
+    executeBenchmarkCase,
     getHealth: () => ({
       listening: Boolean(server.listening),
       quotaCooldownMs: getMaxQuotaCooldownMs(),
@@ -4934,6 +5601,8 @@ export function createFlowProxyController({
   onEvent = null,
   onMainTurn = null,
   hookStatePath = '',
+  userDir = '',
+  isProxyEffective = () => true,
   getContextLimitSnapshot = () => null,
   retryNotFoundDelayMs = 250,
   log = () => {}
@@ -4947,6 +5616,32 @@ export function createFlowProxyController({
   let manualStopping = false;
   let healTimer = null;
   let healAttempts = 0;
+  let leaseTimer = null;
+
+  function clearLeaseTimer() {
+    if (leaseTimer) {
+      clearInterval(leaseTimer);
+      leaseTimer = null;
+    }
+  }
+
+  function refreshLease() {
+    if (!hookStatePath) return;
+    let effective = false;
+    try {
+      const running = Boolean(activeServer && activeServer.listening);
+      const sp = typeof getSystemPrompt === 'function' ? getSystemPrompt() : null;
+      const mode = sp?.mode || 'flow-proxy';
+      effective = running && Boolean(sp && sp.enabled && mode === 'flow-proxy') && Boolean(isProxyEffective());
+    } catch {
+      effective = false;
+    }
+    if (effective) {
+      claimWriterLease(hookStatePath, { owner: 'flow-proxy' });
+    } else {
+      releaseWriterLease(hookStatePath, 'flow-proxy');
+    }
+  }
 
   function clearHealTimer() {
     if (healTimer) {
@@ -4972,6 +5667,7 @@ export function createFlowProxyController({
   async function stop() {
     manualStopping = true;
     clearHealTimer();
+    clearLeaseTimer();
     const srv = activeServer;
     activeServer = null;
     activeApi = null;
@@ -4996,6 +5692,7 @@ export function createFlowProxyController({
       return getStatus();
     }
     if (activeServer && activeServer.listening && activePort === flowCfg.port) {
+      refreshLease();
       return getStatus();
     }
     if (starting) return getStatus();
@@ -5018,6 +5715,7 @@ export function createFlowProxyController({
         onEvent,
         onMainTurn,
         hookStatePath,
+        userDir,
         getContextLimitSnapshot,
         log
       });
@@ -5042,11 +5740,17 @@ export function createFlowProxyController({
           activeServer = null;
           activeApi = null;
           activePort = 0;
+          clearLeaseTimer();
+          if (hookStatePath) releaseWriterLease(hookStatePath, 'flow-proxy');
           if (!manualStopping && desiredEnabled) {
             scheduleSelfHeal();
           }
         }
       });
+      refreshLease();
+      if (leaseTimer) clearInterval(leaseTimer);
+      leaseTimer = setInterval(refreshLease, 25_000);
+      if (typeof leaseTimer.unref === 'function') leaseTimer.unref();
       log(`[Flow] Local proxy listening on http://127.0.0.1:${activePort}`);
     } catch (err) {
       lastError = err?.message || String(err || 'listen failed');
@@ -5089,5 +5793,57 @@ export function createFlowProxyController({
     return null;
   }
 
-  return { syncState, stop, getStatus, callUtilityModel, resetAccountState, getDoctor };
+  async function runEffectiveCheck(opts = {}) {
+    if (activeApi && typeof activeApi.runEffectiveCheck === 'function') {
+      return await activeApi.runEffectiveCheck(opts);
+    }
+    return null;
+  }
+
+  function startArmorBenchmark(opts = {}) {
+    if (activeApi && typeof activeApi.startArmorBenchmark === 'function') {
+      return activeApi.startArmorBenchmark(opts);
+    }
+    return Promise.resolve({ ok: false, error: 'proxy_not_running', status: getArmorTestStatus() });
+  }
+
+  function getArmorTestStatus() {
+    if (activeApi && typeof activeApi.getArmorTestStatus === 'function') {
+      return activeApi.getArmorTestStatus();
+    }
+    return {
+      ok: true,
+      running: false,
+      progress: { done: 0, total: 0, currentCaseId: '', phase: 'idle' },
+      lastEffective: null,
+      lastBenchmark: null,
+      capabilities: {
+        hasNativeAuth: false,
+        lastNativeModel: '',
+        dynamicReframeEnabled: false,
+        cloakFingerprints: false
+      }
+    };
+  }
+
+  function cancelArmorBenchmark() {
+    if (activeApi && typeof activeApi.cancelArmorBenchmark === 'function') {
+      return activeApi.cancelArmorBenchmark();
+    }
+    return getArmorTestStatus();
+  }
+
+  return {
+    syncState,
+    stop,
+    getStatus,
+    callUtilityModel,
+    resetAccountState,
+    getDoctor,
+    refreshLease,
+    runEffectiveCheck,
+    startArmorBenchmark,
+    getArmorTestStatus,
+    cancelArmorBenchmark
+  };
 }

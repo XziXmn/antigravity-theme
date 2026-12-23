@@ -572,27 +572,29 @@ test('settings UI: english dictionary carries no CJK characters', () => {
   assert.deepEqual(cjk, [], `english block must be CJK-free, found: ${[...new Set(cjk)].join('')}`);
 });
 
-test('settings UI: three page tabs and three orthogonal controls are wired', () => {
+test('settings UI: six streamlined prompt tabs and personaScope control are wired', () => {
   const src = readSrc('core/runtime/75-settings-ui.js');
 
-  // 页签
-  assert.ok(src.includes("const PROMPT_TAB_KEYS = ['global', 'core', 'persona', 'redteam', 'default', 'writing', 'engineering', 'full'];"));
-  assert.ok(src.includes('promptTabCore'));
+  // 页签精简为 6 个（default / core 由后端自动兜底，旧键读取仍容错）
+  assert.ok(src.includes("const PROMPT_TAB_KEYS = ['global', 'persona', 'writing', 'engineering', 'redteam', 'full'];"));
   assert.ok(src.includes('promptTabPersona'));
+  assert.ok(src.includes('promptTabWriting'));
+  assert.ok(src.includes('promptTabEng'));
   assert.ok(src.includes('promptTabRedteam'));
+  assert.ok(src.includes('promptTabFull'));
 
-  // 三组正交控件都存在，且枚举值与契约层一致
-  // 注意：segGroup() 的调用点有跨行写法，必须用正则容忍换行，不能拿单行字面量比对。
-  for (const spec of ['flow.seatChannel', 'flow.personaScope', 'flow.injectStrategy']) {
-    const re = new RegExp("segGroup\\(\\s*'" + spec.replace(/\./g, '\\.') + "'");
-    assert.ok(re.test(src), `${spec} control must exist`);
-  }
-  for (const v of VALID_SEAT_CHANNELS) assert.ok(src.includes(`['${v}', s.flowSeatChannel`), `seatChannel ${v} option`);
+  // 保留人设作用域正交控件，通道与注入时机由后端自动接管
+  assert.ok(/segGroup\(\s*'flow\.personaScope'/.test(src), 'flow.personaScope control must exist');
   for (const v of VALID_PERSONA_SCOPES) assert.ok(src.includes(`['${v}', s.flowPersonaScope`), `personaScope ${v} option`);
-  for (const v of VALID_INJECT_STRATEGIES) assert.ok(src.includes(`['${v}', s.flowInjectStrategy`), `injectStrategy ${v} option`);
+  assert.equal(src.includes('data-nested-seg="flow.seatChannel"'), false, 'seatChannel UI control must be removed');
+  assert.equal(src.includes('data-nested-seg="flow.injectStrategy"'), false, 'injectStrategy UI control must be removed');
+  assert.equal(
+    src.includes('data-nested-seg="customSystemPrompt.everyInvocation"'),
+    false,
+    'everyInvocation UI control must be removed'
+  );
 
-  // 三组控件之间不允许互相置灰
-  assert.equal(/seatChannel[\s\S]{0,200}disabled/.test(src), false, 'seatChannel must not disable others');
+  // 人设作用域不置灰
   assert.equal(/personaScope[\s\S]{0,200}disabled/.test(src), false, 'personaScope must not disable others');
 
   // aria-pressed 不能永远为 true
@@ -602,22 +604,52 @@ test('settings UI: three page tabs and three orthogonal controls are wired', () 
   assert.ok(src.includes('const savedActive = Boolean('), 'savedActive must be declared');
 });
 
-test('settings UI: lightweight preset buttons, redteam mode, doctor card and hot words are wired', () => {
+test('settings UI: streamlined flow controls, redteam mode and doctor card are wired', () => {
   const src = readSrc('core/runtime/75-settings-ui.js');
 
-  // 三份轻量稿按钮
-  for (const key of ['lightCore', 'lightGeminiStrong', 'lightClaude']) {
-    assert.ok(src.includes(`data-prompt-preset="${key}"`), `${key} button must exist`);
-    assert.ok(src.includes(`${key}:`), `${key} text must exist in all three locales`);
-  }
+  // 提示词折叠区：保留模式切换，不再暴露旧模板栏与原生 select 热词栏
+  assert.ok(src.includes('data-nested-seg="customSystemPrompt.mode"'));
+  assert.ok(src.includes('data-val="flow-proxy"'));
+  assert.ok(src.includes('data-val="pre-invocation"'));
+  assert.equal(src.includes('ag-s-prompt-preset-bar'), false, 'legacy quick preset bar must be removed');
+  assert.equal(src.includes('data-prompt-preset'), false, 'legacy preset buttons must be removed');
+  assert.equal(src.includes('ag-s-prompt-hotword-family'), false, 'native select hotword bar must be removed');
+  assert.equal(src.includes('triggerPromptHotScan'), false, 'hotword scan UI timer must be removed');
 
-  // 红队模式
+  // 红队模式与备用模型 + 最大续写保留
   assert.ok(src.includes('data-val="redteam"'));
   assert.ok(src.includes('flowModeRedteam'));
+  assert.ok(src.includes('data-bind-nested="flow.remapEnabled"'));
+  assert.ok(src.includes('data-model-picker-target="flow.remapTargetModel"'));
+  assert.ok(src.includes('data-nested-seg="flow.maxContinuations"'));
 
-  // 三个剥离开关
-  for (const field of ['cloakFingerprints', 'stripHostSafetyBlock', 'stripRuntimeGuardian']) {
-    assert.ok(src.includes(`data-bind-nested="flow.${field}"`), `${field} switch must exist`);
+  // 后端已自动内建的 9 个冗余破甲/提示词开关必须从界面移除（字段向后兼容）
+  for (const id of [
+    'ag-s-sw-flow-cloak',
+    'ag-s-sw-flow-strip-safety',
+    'ag-s-sw-flow-strip-guardian',
+    'ag-s-sw-flow-sanitize',
+    'ag-s-sw-flow-judge',
+    'ag-s-sw-flow-rewrite',
+    'ag-s-sw-flow-soften',
+    'ag-s-sw-flow-hardening',
+    'ag-s-sw-flow-default-persona',
+    'ag-s-flow-judge-trigger'
+  ]) {
+    assert.equal(src.includes(id), false, `${id} must be removed from settings UI`);
+  }
+  for (const field of [
+    'cloakFingerprints',
+    'stripHostSafetyBlock',
+    'stripRuntimeGuardian',
+    'sanitizeBuiltinPrompts',
+    'judgeEnabled',
+    'refusalRewrite',
+    'softenEnabled',
+    'outputChannelHardening',
+    'defaultPersonaEnabled'
+  ]) {
+    assert.equal(src.includes(`data-bind-nested="flow.${field}"`), false, `flow.${field} switch must be removed`);
   }
 
   // 诊断台
@@ -625,12 +657,22 @@ test('settings UI: lightweight preset buttons, redteam mode, doctor card and hot
   assert.ok(src.includes('id="ag-s-flow-doctor-refresh"'));
   assert.ok(src.includes("callSettingsFlowBinding('__agFlowDoctor'"));
   assert.ok(src.includes('doctorCardHtml'));
+  assert.ok(src.includes('class="ag-s-doctor-bar"'));
+  assert.ok(src.includes('flowDoctorChannelFallbackOff'));
+  assert.equal(src.includes("docLease.alive ? ' · alive' : ' · idle'"), false, 'raw lease jargon must be gone');
 
-  // 热词分级
-  assert.ok(src.includes('id="ag-s-prompt-hotword-family"'));
-  assert.ok(src.includes('id="ag-s-prompt-hotword-msg"'));
-  assert.ok(src.includes("callSettingsFlowBinding('__agFlowScanHotWords'"));
-  assert.ok(src.includes('triggerPromptHotScan'));
+  // 注入选项移出子折叠，平铺展示；多余的高级续写折叠一并移除
+  assert.ok(src.includes('class="ag-s-prompt-opts"'));
+  assert.equal(src.includes('escHtml(s.foldPromptAdv)'), false, 'injection options must not be collapsed');
+  assert.equal(src.includes('escHtml(s.foldFlowAdv)'), false, 'advanced continuation fold must be removed');
+
+  // 模型名展示清洗 + 备用模型触发器防折行类名
+  assert.ok(src.includes('function shortModelDisplayUi('));
+  assert.ok(src.includes('id="ag-s-flow-remap-name" class="ag-s-trigger-name"'));
+
+  // 配额恢复与后台任务唤醒改为纵向堆叠布局
+  assert.ok(src.includes('id="ag-s-sub-quota-resume" class="ag-s-subrow-stack"'));
+  assert.ok(src.includes('id="ag-s-sub-task-watchdog" class="ag-s-subrow-stack"'));
 
   // 超长不静默截断：textarea 不再带 maxlength
   assert.equal(/id="ag-s-prompt-textarea"[\s\S]{0,300}maxlength=/.test(src), false, 'textarea must not truncate input');
@@ -645,8 +687,8 @@ test('settings UI: flow binding hub is shared and each module unregisters itself
   assert.equal(src.includes('__ag_settings_flow_installed'), false, 'installed-once flag must be gone');
   assert.ok(src.includes('settingsFlowPending.clear();'));
   assert.ok(src.includes('window.__ag_flow_response_handlers.delete(settingsFlowHandler);'));
-  // 热词防抖定时器必须随实例一起清掉。
-  assert.ok(src.includes('if (promptHotTimer) {'), 'promptHotTimer must be cleared on teardown');
+  // 旧热词防抖定时器已随冗余界面一并移除。
+  assert.equal(src.includes('promptHotTimer'), false, 'retired hotword debounce timer must be gone');
 
   const picker = readSrc('core/runtime/78-flow-mode-picker.js');
   assert.ok(picker.includes('__ag_flow_response_handlers'));

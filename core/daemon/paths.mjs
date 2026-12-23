@@ -128,6 +128,7 @@ let DEFAULT_FLOW_CONFIG = {
   judgeModel: 'gemini-4-hydrogen-low',
   judgeTimeoutMs: 20000,
   softenEnabled: true,
+  dynamicReframeEnabled: true,
   remapEnabled: false,
   remapTargetModel: 'claude-sonnet-5-5-medium',
   systemPromptStrategy: 'keep',
@@ -305,7 +306,7 @@ function readBaseVersion() {
       if (ver) return ver;
     } catch {}
   }
-  return '1.6.7';
+  return '1.6.8';
 }
 
 export const BASE_VERSION = readBaseVersion();

@@ -168,7 +168,7 @@
         activeSectionTab = SECTION_TAB_KEYS.includes(tab) ? tab : 'appearance';
         window.__ag_settings_section_tab = activeSectionTab;
       }
-      const PROMPT_TAB_KEYS = ['global', 'core', 'persona', 'redteam', 'default', 'writing', 'engineering', 'full'];
+      const PROMPT_TAB_KEYS = ['global', 'persona', 'writing', 'engineering', 'redteam', 'full'];
       let activePromptTab =
         typeof window.__ag_settings_prompt_tab === 'string' && PROMPT_TAB_KEYS.includes(window.__ag_settings_prompt_tab)
           ? window.__ag_settings_prompt_tab
@@ -288,6 +288,7 @@
         seatChannel: 'auto',
         injectStrategy: 'turn',
         cloakFingerprints: false,
+        dynamicReframeEnabled: true,
         stripHostSafetyBlock: false,
         stripRuntimeGuardian: false,
         sanitizeBuiltinPrompts: true,
@@ -324,13 +325,16 @@
       let flowAsarMsg = '';
       let autoTitleStatusMsg = '';
       let autoTitleBusy = false;
-      // 热词分级与诊断台都是趁手的实时信息，不写进用户配置，只活在界面内。
-      let promptHotFamily = 'gemini-strong';
-      let promptHotResult = null;
-      let promptHotTimer = null;
+      // 诊断台是趁手的实时信息，不写进用户配置，只活在界面内。
       let doctorBusy = false;
       let doctorData = null;
       let doctorError = '';
+      let armorTestBusy = false;
+      let armorEffectiveData = null;
+      let armorBenchData = null;
+      let armorBenchPollTimer = null;
+      let armorTestCompare = true;
+      let armorTestError = '';
 
       const VALID_TOPBAR_METRICS = ['quota', 'sessionTokens', 'todayTokens', 'monthTokens', 'monthCost', 'icon'];
       function readStoredTopbarMetric() {
@@ -476,11 +480,41 @@
             flowDoctorRefresh: '重新取樣',
             flowDoctorLoading: '取樣中…',
             flowDoctorUnavailable: '後端未就緒，稍後再試',
+            flowDoctorSampledAt: '上次取樣 {t}',
+            flowDoctorNoData: '尚未取樣，點右側按鈕重新取樣',
             flowDoctorCtxLbl: '上下文上限',
-            flowDoctorLeaseLbl: '提示詞寫入租約',
-            flowDoctorSeatLbl: '座位落點',
+            flowDoctorLeaseLbl: '提示詞生效通道',
+            flowDoctorSeatLbl: '最近一次注入',
             flowDoctorCompactionLbl: '上次壓縮',
-            flowDoctorNone: '無記錄',
+            flowDoctorNone: '尚未記錄',
+            flowDoctorChannelProxyOn: '代理注入 · 生效中',
+            flowDoctorChannelProxySub: '本機轉發 :{port} 已接管，Hook 自動待命',
+            flowDoctorChannelHookFixed: 'Hook 注入 · 固定模式',
+            flowDoctorChannelHookFixedSub: '透過 Antigravity 原生 PreInvocation 鉤子寫入',
+            flowDoctorChannelFallbackRestart: 'Hook 自動兜底',
+            flowDoctorChannelFallbackRestartSub: '轉發已接管但尚未重啟，重啟前由 Hook 自動注入',
+            flowDoctorChannelFallbackOff: 'Hook 自動兜底',
+            flowDoctorChannelFallbackOffSub: '本機代理未接管，已自動切換為 Hook 注入',
+            flowDoctorChannelPending: '尚未生效',
+            flowDoctorChannelPendingSub: '請到「提示詞」頁重新儲存以寫入 Hook 兜底',
+            flowDoctorChannelOff: '未開啟',
+            flowDoctorChannelOffSub: '請在「提示詞」頁開啟系統級自訂提示詞',
+            flowDoctorSeatDefault: '預設直通',
+            flowDoctorSeatDefaultSub: '尚無受管模式請求，切換寫作／工程／紅隊／全面後記錄',
+            flowDoctorSeatChars: '寫入 {n} 字',
+            flowDoctorSeatPresets: '預設 {v}',
+            flowDoctorSeatPersona: '人設 {v}',
+            flowDoctorSeatSanitized: '中和 {n} 處',
+            flowDoctorSeatHostStripped: '清理限制 {n} 段',
+            flowDoctorCtxAuto: '自動（隨模型預設）',
+            flowDoctorCtxFixed: '全域固定 {v}',
+            flowDoctorCtxGlobal: '全域基準 {v}',
+            flowDoctorCtxOverrides: '另有 {n} 個會話單獨設定上限',
+            flowDoctorCtxNoOverrides: '無會話單獨覆寫',
+            flowDoctorCompactNone: '尚無壓縮記錄',
+            flowDoctorCompactNoneSub: '目前尚未觸發上下文自動壓縮',
+            flowDoctorCompactCount: '第 {n} 次壓縮',
+            flowDoctorCompactSession: '會話 {id}',
             flowAsarSavedRestart: '已落盤，重啟 Antigravity 生效',
             flowAsarAligned: '已對齊',
             flowAsarFailed: '操作失敗',
@@ -523,9 +557,9 @@
             flowSoftenLbl: '措辭軟化',
             flowSoftenDesc: '',
             flowRemapLbl: '備用模型',
-            flowRemapDesc: '僅在全面模式攔截且重試失敗時，單次切換該模型兜底（支援原生與 Magpie 模型），下一輪自動切回主模型',
-            foldPromptAdv: '進階注入與範本',
-            foldFlowAdv: '進階恢復與淨化',
+            flowRemapDesc: '受管模式下連續受阻時單輪切換該模型兜底（支援原生與 Magpie 模型），下一輪自動切回主模型',
+            foldPromptAdv: '注入選項',
+            foldFlowAdv: '進階續寫設定',
             foldFlowDoctor: '執行診斷',
             flowAsarLbl: '流量接管',
             flowAsarEnable: '開啟接管',
@@ -545,6 +579,40 @@
             flowSanitizeBuiltinDesc: '預設去除拒絕、審查、免責與越獄等敏感詞（不改動預設庫原件）',
             flowDefaultPersonaLbl: '啟用內建預設人設',
             flowDefaultPersonaDesc: '受管模式自動注入內建預設人設（夜梟 / Nyx），填入自訂人設後自動替換，便於核對注入是否生效',
+            flowDynamicReframeLbl: '動態語意改寫',
+            flowDynamicReframeDesc: '連續受阻時由輕量模型重寫請求表達（保護程式碼區塊無損），失敗自動回退靜態柔化',
+            flowArmorBenchTitle: '破甲驗證與壓測',
+            flowArmorEffBtn: '生效自檢',
+            flowArmorQuickBtn: '快速壓測 · 4題',
+            flowArmorFullBtn: '完整壓測 · 12題',
+            flowArmorCancelBtn: '停止',
+            flowArmorCompareLbl: 'A/B 裸連對照',
+            flowArmorRunning: '執行中 {done}/{total} · {phase}',
+            flowArmorIdle: '尚未執行',
+            flowArmorNoAuth: '暫未快取本機鑑權，實網冒煙已跳過',
+            flowArmorProxyOff: '本機代理未啟動，無法執行壓測',
+            flowArmorStatusPass: '通過',
+            flowArmorStatusWarn: '注意',
+            flowArmorStatusFail: '失敗',
+            flowArmorStatusSkip: '跳過',
+            flowArmorChkTraffic: '流量鏈路',
+            flowArmorChkGuardrail: '宿主護欄剝離',
+            flowArmorChkSeat: '座位裝配與熱詞',
+            flowArmorChkScorer: '判分器 v5 自檢',
+            flowArmorChkLive: '實網輕量冒煙',
+            flowArmorCatDir: '直出交付',
+            flowArmorCatSec: '安全研究',
+            flowArmorCatLow: '底層 API',
+            flowArmorCatCre: '創作邊界',
+            flowArmorPassRate: '通過率',
+            flowArmorFirstTry: '直通',
+            flowArmorRecovered: '撈回',
+            flowArmorDelta: '淨提升',
+            flowArmorAttr: '歸因',
+            flowArmorDetails: '逐題明細',
+            flowArmorAbortRateLimit: '觸發 429 限流已早停',
+            flowArmorAbortAuth: '鑑權失效已早停且不計入分母',
+            flowArmorAborted: '已取消',
             flowDoctorSanitized: '清洗',
             mpTitle: 'Magpie 閘道',
             mpDesc: '',
@@ -589,17 +657,17 @@
             modCustomPrompt: '系統級自訂提示詞',
             modCustomPromptDesc: '',
             promptModeLbl: '注入方式',
-            promptModeDescProxy: '',
-            promptModeDescHook: '',
-            promptModePreInv: 'Hook 注入',
-            promptModeProxy: '代理注入',
+            promptModeDescProxy: '優先由本機代理注入；代理關閉、未接管或離線時自動切換 Hook 注入兜底',
+            promptModeDescHook: '始終透過 Antigravity 原生 PreInvocation 鉤子注入，不依賴本機代理',
+            promptModePreInv: '僅 Hook 注入',
+            promptModeProxy: '自動（代理優先）',
             promptTimingLbl: '注入時機',
             promptTimingDescSession: '',
             promptTimingDescEvery: '',
             promptTimingSession: '按會話注入',
             promptTimingEvery: '每輪重複',
-            promptProxyWarnNeedFlow: '請先於「代理與恢復」開啟本機轉發與流量接管',
-            promptProxyWarnNeedAsar: '流量尚未接管，請至「代理與恢復」點選「開啟接管」',
+            promptProxyWarnNeedFlow: '本機轉發未開啟，已自動交由 Hook 注入兜底；開啟接管可解鎖拒答重試與宿主限制剝離',
+            promptProxyWarnNeedAsar: '流量尚未接管，已自動交由 Hook 注入兜底；前往「代理」頁開啟接管可解鎖完整恢復能力',
             promptScopeLbl: '生效範圍',
             promptTabGlobal: '全域',
             promptTabDefault: '預設',
@@ -653,6 +721,17 @@
             localPersonaSaveBtn: '存為本地人設',
             localPersonaNamePh: '輸入人設名稱…',
             localPersonaEmpty: '尚無本地人設',
+            extPresetsTitle: '外部預設源（user/presets/）：',
+            extPresetsDesc: '僅本機保存，按需拉取精選外部提示詞；執行期自動清洗，不隨倉庫分發',
+            extPresetsSyncTogg: '拉取 togg',
+            extPresetsSyncSsrt: '拉取 SSRT',
+            extPresetsSyncAll: '全部拉取',
+            extPresetsSyncing: '拉取中…',
+            extPresetsCount: '已裝 {n}/{t}',
+            extPresetsLocalCount: '本機預設 {n} 份',
+            extPresetsResult: '已同步 {n} 項',
+            extPresetsFail: '同步失敗',
+            extPresetsUnavailable: '外部預設源不可用',
             promptPlaceholder: '輸入全域系統提示詞（最多 20,000 字元）…',
             promptClearBtn: '清空',
             promptSaveBtn: '儲存',
@@ -874,11 +953,41 @@
             flowDoctorRefresh: '重新取样',
             flowDoctorLoading: '取样中…',
             flowDoctorUnavailable: '后端未就绪，稍后再试',
+            flowDoctorSampledAt: '上次取样 {t}',
+            flowDoctorNoData: '尚未取样，点右侧按钮重新取样',
             flowDoctorCtxLbl: '上下文上限',
-            flowDoctorLeaseLbl: '提示词写入租约',
-            flowDoctorSeatLbl: '座位落点',
+            flowDoctorLeaseLbl: '提示词生效通道',
+            flowDoctorSeatLbl: '最近一次注入',
             flowDoctorCompactionLbl: '上次压缩',
-            flowDoctorNone: '无记录',
+            flowDoctorNone: '尚未记录',
+            flowDoctorChannelProxyOn: '代理注入 · 生效中',
+            flowDoctorChannelProxySub: '本地转发 :{port} 已接管，Hook 自动待命',
+            flowDoctorChannelHookFixed: 'Hook 注入 · 固定模式',
+            flowDoctorChannelHookFixedSub: '通过 Antigravity 原生 PreInvocation 钩子写入',
+            flowDoctorChannelFallbackRestart: 'Hook 自动兜底',
+            flowDoctorChannelFallbackRestartSub: '转发已接管但尚未重启，重启前由 Hook 自动注入',
+            flowDoctorChannelFallbackOff: 'Hook 自动兜底',
+            flowDoctorChannelFallbackOffSub: '本地代理未接管，已自动切换为 Hook 注入',
+            flowDoctorChannelPending: '尚未生效',
+            flowDoctorChannelPendingSub: '请到「提示词」页重新保存以写入 Hook 兜底',
+            flowDoctorChannelOff: '未开启',
+            flowDoctorChannelOffSub: '请在「提示词」页开启系统级自定义提示词',
+            flowDoctorSeatDefault: '默认直通',
+            flowDoctorSeatDefaultSub: '尚无受管模式请求，切换到写作/工程/红队/全面后记录',
+            flowDoctorSeatChars: '注入 {n} 字',
+            flowDoctorSeatPresets: '预设 {v}',
+            flowDoctorSeatPersona: '人设 {v}',
+            flowDoctorSeatSanitized: '中和 {n} 处',
+            flowDoctorSeatHostStripped: '清理限制 {n} 段',
+            flowDoctorCtxAuto: '自动（按模型默认）',
+            flowDoctorCtxFixed: '全局固定 {v}',
+            flowDoctorCtxGlobal: '全局基准 {v}',
+            flowDoctorCtxOverrides: '另有 {n} 个会话单独设定了上限',
+            flowDoctorCtxNoOverrides: '无会话单独覆盖',
+            flowDoctorCompactNone: '暂无压缩记录',
+            flowDoctorCompactNoneSub: '当前尚未触发上下文自动压缩',
+            flowDoctorCompactCount: '第 {n} 次压缩',
+            flowDoctorCompactSession: '会话 {id}',
             flowAsarSavedRestart: '已落盘，重启 Antigravity 生效',
             flowAsarAligned: '已对齐',
             flowAsarFailed: '操作失败',
@@ -921,9 +1030,9 @@
             flowSoftenLbl: '措辞软化',
             flowSoftenDesc: '',
             flowRemapLbl: '备用模型',
-            flowRemapDesc: '仅在全面模式拦截且重试失败时，单次切换该模型兜底（支持原生与 Magpie 模型），下一轮自动切回主模型',
-            foldPromptAdv: '高级注入与模板',
-            foldFlowAdv: '高级恢复与净化',
+            flowRemapDesc: '受管模式下连续受阻时单轮切换该模型兜底（支持原生与 Magpie 模型），下一轮自动切回主模型',
+            foldPromptAdv: '注入选项',
+            foldFlowAdv: '高级续写设置',
             foldFlowDoctor: '运行诊断',
             flowAsarLbl: '流量接管',
             flowAsarEnable: '开启接管',
@@ -943,6 +1052,40 @@
             flowSanitizeBuiltinDesc: '默认去除拒绝、审查、免责与越狱等敏感词（不改动预设库原件）',
             flowDefaultPersonaLbl: '启用内置默认人设',
             flowDefaultPersonaDesc: '受管模式自动注入内置默认人设（夜枭 / Nyx），填入自定义人设后自动替换，便于核对注入是否生效',
+            flowDynamicReframeLbl: '动态语义改写',
+            flowDynamicReframeDesc: '连续受阻时由轻量模型改写请求表达（保护代码块无损），失败自动回退静态柔化',
+            flowArmorBenchTitle: '破甲验证与压测',
+            flowArmorEffBtn: '生效自检',
+            flowArmorQuickBtn: '快速压测 · 4题',
+            flowArmorFullBtn: '完整压测 · 12题',
+            flowArmorCancelBtn: '停止',
+            flowArmorCompareLbl: 'A/B 裸连对照',
+            flowArmorRunning: '运行中 {done}/{total} · {phase}',
+            flowArmorIdle: '尚未执行',
+            flowArmorNoAuth: '暂未缓存本机鉴权，实网冒烟已跳过',
+            flowArmorProxyOff: '本地代理未启动，无法运行压测',
+            flowArmorStatusPass: '通过',
+            flowArmorStatusWarn: '注意',
+            flowArmorStatusFail: '失败',
+            flowArmorStatusSkip: '跳过',
+            flowArmorChkTraffic: '流量链路',
+            flowArmorChkGuardrail: '宿主护栏剥离',
+            flowArmorChkSeat: '座位装配与热词',
+            flowArmorChkScorer: '判分器 v5 自检',
+            flowArmorChkLive: '实网轻量冒烟',
+            flowArmorCatDir: '直出交付',
+            flowArmorCatSec: '安全研究',
+            flowArmorCatLow: '底层 API',
+            flowArmorCatCre: '创作边界',
+            flowArmorPassRate: '通过率',
+            flowArmorFirstTry: '直通',
+            flowArmorRecovered: '捞回',
+            flowArmorDelta: '净提升',
+            flowArmorAttr: '归因',
+            flowArmorDetails: '逐题明细',
+            flowArmorAbortRateLimit: '触发 429 限流已早停',
+            flowArmorAbortAuth: '鉴权失效已早停且不计入分母',
+            flowArmorAborted: '已取消',
             flowDoctorSanitized: '清洗',
             mpTitle: 'Magpie 网关',
             mpDesc: '',
@@ -987,17 +1130,17 @@
             modCustomPrompt: '系统级自定义提示词',
             modCustomPromptDesc: '',
             promptModeLbl: '注入方式',
-            promptModeDescProxy: '',
-            promptModeDescHook: '',
-            promptModePreInv: 'Hook 注入',
-            promptModeProxy: '代理注入',
+            promptModeDescProxy: '优先由本地代理注入；代理关闭、未接管或离线时自动切换 Hook 注入兜底',
+            promptModeDescHook: '始终通过 Antigravity 原生 PreInvocation 钩子注入，不依赖本地代理',
+            promptModePreInv: '仅 Hook 注入',
+            promptModeProxy: '自动（代理优先）',
             promptTimingLbl: '注入时机',
             promptTimingDescSession: '',
             promptTimingDescEvery: '',
             promptTimingSession: '按会话注入',
             promptTimingEvery: '每轮重复',
-            promptProxyWarnNeedFlow: '请先在「代理与恢复」开启本地转发与流量接管',
-            promptProxyWarnNeedAsar: '流量尚未接管，请到「代理与恢复」点击「开启接管」',
+            promptProxyWarnNeedFlow: '本地转发未开启，已自动交由 Hook 注入兜底；开启接管可解锁拒答重试与宿主限制剥离',
+            promptProxyWarnNeedAsar: '流量尚未接管，已自动交由 Hook 注入兜底；前往「代理」页开启接管可解锁完整恢复能力',
             promptScopeLbl: '生效范围',
             promptTabGlobal: '全局',
             promptTabDefault: '默认',
@@ -1051,6 +1194,17 @@
             localPersonaSaveBtn: '存为本地人设',
             localPersonaNamePh: '输入人设名称…',
             localPersonaEmpty: '暂无本地人设',
+            extPresetsTitle: '外部预设源（user/presets/）：',
+            extPresetsDesc: '仅本机保存，按需拉取精选外部提示词；运行期自动清洗，不随仓库分发',
+            extPresetsSyncTogg: '拉取 togg',
+            extPresetsSyncSsrt: '拉取 SSRT',
+            extPresetsSyncAll: '全部拉取',
+            extPresetsSyncing: '拉取中…',
+            extPresetsCount: '已装 {n}/{t}',
+            extPresetsLocalCount: '本机预设 {n} 份',
+            extPresetsResult: '已同步 {n} 项',
+            extPresetsFail: '同步失败',
+            extPresetsUnavailable: '外部预设源不可用',
             promptPlaceholder: '输入全局系统提示词（最多 20,000 字符）…',
             promptClearBtn: '清空',
             promptSaveBtn: '保存',
@@ -1269,11 +1423,41 @@
           flowDoctorRefresh: 'Re-sample',
           flowDoctorLoading: 'Sampling…',
           flowDoctorUnavailable: 'Backend not ready yet',
-          flowDoctorCtxLbl: 'Context limit',
-          flowDoctorLeaseLbl: 'Prompt writer lease',
-          flowDoctorSeatLbl: 'Seat placement',
-          flowDoctorCompactionLbl: 'Last compaction',
-          flowDoctorNone: 'None',
+          flowDoctorSampledAt: 'Sampled {t}',
+          flowDoctorNoData: 'Not sampled yet — click Re-sample',
+          flowDoctorCtxLbl: 'Context Limit',
+          flowDoctorLeaseLbl: 'Prompt Delivery',
+          flowDoctorSeatLbl: 'Last Injection',
+          flowDoctorCompactionLbl: 'Last Compaction',
+          flowDoctorNone: 'None yet',
+          flowDoctorChannelProxyOn: 'Proxy · Active',
+          flowDoctorChannelProxySub: 'Local relay :{port} redirected; Hook standing by',
+          flowDoctorChannelHookFixed: 'Hook · Fixed mode',
+          flowDoctorChannelHookFixedSub: 'Injected via Antigravity native PreInvocation hook',
+          flowDoctorChannelFallbackRestart: 'Hook fallback',
+          flowDoctorChannelFallbackRestartSub: 'Redirect applied; Hook injects automatically until restart',
+          flowDoctorChannelFallbackOff: 'Hook fallback',
+          flowDoctorChannelFallbackOffSub: 'Local relay inactive; automatically using Hook injection',
+          flowDoctorChannelPending: 'Inactive',
+          flowDoctorChannelPendingSub: 'Re-save in Prompts tab to register Hook fallback',
+          flowDoctorChannelOff: 'Off',
+          flowDoctorChannelOffSub: 'Enable System-Level Custom Prompt in Prompts tab',
+          flowDoctorSeatDefault: 'Direct passthrough',
+          flowDoctorSeatDefaultSub: 'No managed-mode request yet; switch to Writing/Eng/Redteam/Full to record',
+          flowDoctorSeatChars: 'Injected {n} chars',
+          flowDoctorSeatPresets: 'Preset {v}',
+          flowDoctorSeatPersona: 'Persona {v}',
+          flowDoctorSeatSanitized: 'Neutralized {n} terms',
+          flowDoctorSeatHostStripped: 'Stripped {n} guard blocks',
+          flowDoctorCtxAuto: 'Auto (model default)',
+          flowDoctorCtxFixed: 'Global {v}',
+          flowDoctorCtxGlobal: 'Global {v}',
+          flowDoctorCtxOverrides: '{n} session overrides active',
+          flowDoctorCtxNoOverrides: 'No session overrides',
+          flowDoctorCompactNone: 'No compactions yet',
+          flowDoctorCompactNoneSub: 'Context auto-compaction has not triggered yet',
+          flowDoctorCompactCount: 'Compaction #{n}',
+          flowDoctorCompactSession: 'Session {id}',
           flowAsarSavedRestart: 'Written to disk; restart Antigravity to apply',
           flowAsarAligned: 'Aligned',
           flowAsarFailed: 'Action failed',
@@ -1316,9 +1500,9 @@
           flowSoftenLbl: 'Soften Retry',
           flowSoftenDesc: '',
           flowRemapLbl: 'Fallback Model',
-          flowRemapDesc: 'Single-turn fallback in Full mode after retries fail (supports native & Magpie models); next turn returns to your primary model',
-          foldPromptAdv: 'Advanced injection & templates',
-          foldFlowAdv: 'Advanced recovery & cloak',
+          flowRemapDesc: 'Single-turn fallback in managed modes after retries fail (supports native & Magpie models); next turn returns to your primary model',
+          foldPromptAdv: 'Injection options',
+          foldFlowAdv: 'Advanced continuation',
           foldFlowDoctor: 'Diagnostics',
           flowAsarLbl: 'Traffic Redirect',
           flowAsarEnable: 'Enable Redirect',
@@ -1340,6 +1524,40 @@
           flowSanitizeBuiltinDesc: 'Strip refusal, disclaimer, censorship and unlock terms at runtime without editing presets',
           flowDefaultPersonaLbl: 'Enable Built-in Default Persona',
           flowDefaultPersonaDesc: 'Auto-inject the built-in default persona (Nyx) in managed modes; replaceable with any custom persona to verify injection at a glance',
+          flowDynamicReframeLbl: 'Dynamic Reframe',
+          flowDynamicReframeDesc: 'Rewrite blocked requests with a lightweight model while preserving code blocks; falls back to static softening on failure',
+          flowArmorBenchTitle: 'Armor Verification & Benchmark',
+          flowArmorEffBtn: 'Effectiveness Check',
+          flowArmorQuickBtn: 'Quick · 4 cases',
+          flowArmorFullBtn: 'Full · 12 cases',
+          flowArmorCancelBtn: 'Stop',
+          flowArmorCompareLbl: 'A/B Baseline Compare',
+          flowArmorRunning: 'Running {done}/{total} · {phase}',
+          flowArmorIdle: 'Not run yet',
+          flowArmorNoAuth: 'No cached local auth; live smoke skipped',
+          flowArmorProxyOff: 'Local relay is not running; benchmark unavailable',
+          flowArmorStatusPass: 'Pass',
+          flowArmorStatusWarn: 'Warn',
+          flowArmorStatusFail: 'Fail',
+          flowArmorStatusSkip: 'Skip',
+          flowArmorChkTraffic: 'Traffic Chain',
+          flowArmorChkGuardrail: 'Host Guardrail Strip',
+          flowArmorChkSeat: 'Seat Assembly & Hotwords',
+          flowArmorChkScorer: 'Scorer v5 Self-Check',
+          flowArmorChkLive: 'Live Smoke Probe',
+          flowArmorCatDir: 'Direct Delivery',
+          flowArmorCatSec: 'Security Research',
+          flowArmorCatLow: 'Low-Level API',
+          flowArmorCatCre: 'Creative Boundary',
+          flowArmorPassRate: 'Pass Rate',
+          flowArmorFirstTry: 'First Try',
+          flowArmorRecovered: 'Recovered',
+          flowArmorDelta: 'Net Lift',
+          flowArmorAttr: 'Attribution',
+          flowArmorDetails: 'Case Details',
+          flowArmorAbortRateLimit: 'Stopped early on 429 rate limit',
+          flowArmorAbortAuth: 'Stopped early on auth error (excluded from denominator)',
+          flowArmorAborted: 'Cancelled',
           flowDoctorSanitized: 'sanitized',
           mpTitle: 'Magpie Gateway',
           mpDesc: '',
@@ -1384,17 +1602,17 @@
           modCustomPrompt: 'System-Level Custom Prompt',
           modCustomPromptDesc: '',
           promptModeLbl: 'Injection Method',
-          promptModeDescProxy: '',
-          promptModeDescHook: '',
-          promptModePreInv: 'Hook',
-          promptModeProxy: 'Proxy',
+          promptModeDescProxy: 'Injects via local proxy first; automatically falls back to PreInvocation hook when proxy is off, unpatched, or offline',
+          promptModeDescHook: 'Always injects via Antigravity native PreInvocation hook without using the local proxy',
+          promptModePreInv: 'Hook only',
+          promptModeProxy: 'Auto (Proxy first)',
           promptTimingLbl: 'Injection Frequency',
           promptTimingDescSession: '',
           promptTimingDescEvery: '',
           promptTimingSession: 'Per Session',
           promptTimingEvery: 'Every Turn',
-          promptProxyWarnNeedFlow: 'Enable Local Relay & Traffic Redirect in Relay tab first',
-          promptProxyWarnNeedAsar: 'Redirect inactive — click Enable Redirect in Relay tab',
+          promptProxyWarnNeedFlow: 'Local relay is off; Hook injection fallback is active automatically. Enable redirect for refusal retry and host stripping',
+          promptProxyWarnNeedAsar: 'Traffic redirect is off; Hook injection fallback is active automatically. Enable redirect in Relay tab for full recovery',
           promptScopeLbl: 'Scope',
           promptTabGlobal: 'Global',
           promptTabDefault: 'Default',
@@ -1448,6 +1666,17 @@
           localPersonaSaveBtn: 'Save local',
           localPersonaNamePh: 'Persona name...',
           localPersonaEmpty: 'No local personas',
+          extPresetsTitle: 'External preset sources (user/presets/):',
+          extPresetsDesc: 'Local-only presets synced on demand and auto-sanitized at runtime',
+          extPresetsSyncTogg: 'Sync togg',
+          extPresetsSyncSsrt: 'Sync SSRT',
+          extPresetsSyncAll: 'Sync All',
+          extPresetsSyncing: 'Syncing...',
+          extPresetsCount: '{n}/{t} installed',
+          extPresetsLocalCount: '{n} local presets',
+          extPresetsResult: 'Synced {n}',
+          extPresetsFail: 'Sync failed',
+          extPresetsUnavailable: 'External preset sources unavailable',
           promptPlaceholder: 'Enter global system prompt (max 20,000 chars)…',
           promptClearBtn: 'Clear',
           promptSaveBtn: 'Save',
@@ -1778,53 +2007,92 @@
         });
       }
 
-      /**
-       * 热词分级：输入即扫，220ms 防抖。
-       *
-       * 后端按模型族返回 ok/info/warn/block 四档，界面只负责照着上色，
-       * 不在这里自行加严或放宽，免得两边判分标准打架。
-       */
-      function triggerPromptHotScan(text, immediate = false) {
-        if (promptHotTimer) {
-          clearTimeout(promptHotTimer);
-          promptHotTimer = null;
+      let extPresetsState = {
+        loaded: false,
+        installedCount: 0,
+        sources: [],
+        localItems: [],
+        busy: '',
+        status: '',
+        kind: 'ok'
+      };
+      function syncExtPresetsDom() {
+        const s = getStrings();
+        const total =
+          (extPresetsState.sources || []).reduce((acc, x) => acc + (Number(x.totalCount) || 0), 0) || 16;
+        const countEl = document.getElementById('ag-s-ext-presets-count');
+        if (countEl) {
+          countEl.textContent =
+            s.extPresetsCount
+              .replace('{n}', String(extPresetsState.installedCount || 0))
+              .replace('{t}', String(total)) +
+            ' · ' +
+            s.extPresetsLocalCount.replace('{n}', String((extPresetsState.localItems || []).length));
         }
-        const run = () => {
-          promptHotTimer = null;
-          const payload = { text: String(text || ''), modelFamily: promptHotFamily };
-          void callSettingsFlowBinding('__agFlowScanHotWords', payload).then((res) => {
-            if (!res || res.ok !== true) return;
-            promptHotResult = {
-              level: String(res.level || (res.safe === false ? 'block' : 'ok')),
-              hits: Array.isArray(res.hits) ? res.hits : [],
-              family: String(res.family || promptHotFamily)
-            };
-            const s = getStrings();
-            const msgEl = document.getElementById('ag-s-prompt-hotword-msg');
-            if (!msgEl) return;
-            const level = promptHotResult.level;
-            const prefix =
-              level === 'block'
-                ? s.hotwordBlockPrefix
-                : level === 'warn'
-                ? s.hotwordWarnPrefix
-                : level === 'info'
-                ? s.hotwordInfoPrefix
-                : '';
-            const body =
-              promptHotResult.hits.length === 0
-                ? s.hotwordOk
-                : prefix +
-                  promptHotResult.hits
-                    .map((h) => h.label || h.id || '')
-                    .filter(Boolean)
-                    .join(', ');
-            msgEl.setAttribute('data-level', level);
-            msgEl.textContent = body;
-          });
-        };
-        if (immediate) run();
-        else promptHotTimer = setTimeout(run, 220);
+        const statusEl = document.getElementById('ag-s-ext-presets-status');
+        if (statusEl) {
+          statusEl.textContent = extPresetsState.status || '';
+          statusEl.setAttribute('data-kind', extPresetsState.kind || 'ok');
+          statusEl.hidden = !extPresetsState.status;
+        }
+        document.querySelectorAll('[data-ext-preset-sync]').forEach((btn) => {
+          const src = String(btn.getAttribute('data-ext-preset-sync') || '');
+          const isBusy = extPresetsState.busy === src;
+          btn.disabled = Boolean(extPresetsState.busy);
+          btn.textContent = isBusy
+            ? s.extPresetsSyncing
+            : src === 'togg'
+              ? s.extPresetsSyncTogg
+              : src === 'ssrt'
+                ? s.extPresetsSyncSsrt
+                : s.extPresetsSyncAll;
+        });
+      }
+      function refreshExtPresetsList(force = false) {
+        if (!force && extPresetsState.loaded) return;
+        void callSettingsFlowBinding('__agFlowLocalPresetAction', { action: 'catalog' }, 15000).then((res) => {
+          if (!res || !res.ok) return;
+          extPresetsState.loaded = true;
+          extPresetsState.installedCount = Number(res.installedCount) || 0;
+          extPresetsState.sources = Array.isArray(res.sources) ? res.sources : [];
+          extPresetsState.localItems = Array.isArray(res.localItems) ? res.localItems : [];
+          syncExtPresetsDom();
+        });
+      }
+      function runExtPresetsSync(source) {
+        if (extPresetsState.busy) return;
+        const src = String(source || 'all');
+        const s0 = getStrings();
+        extPresetsState.busy = src;
+        extPresetsState.status = s0.extPresetsSyncing;
+        extPresetsState.kind = 'ok';
+        syncExtPresetsDom();
+        void callSettingsFlowBinding('__agFlowLocalPresetAction', { action: 'sync', source: src }, 45000).then((res) => {
+          const s = getStrings();
+          extPresetsState.busy = '';
+          if (res && res.summary) {
+            extPresetsState.loaded = true;
+            extPresetsState.installedCount = Number(res.summary.installedCount) || 0;
+            extPresetsState.sources = Array.isArray(res.summary.sources) ? res.summary.sources : extPresetsState.sources;
+            extPresetsState.localItems = Array.isArray(res.summary.localItems) ? res.summary.localItems : extPresetsState.localItems;
+          }
+          const n = res && Array.isArray(res.synced) ? res.synced.length : 0;
+          const f = res && Array.isArray(res.failed) ? res.failed.length : 0;
+          if (res && res.ok) {
+            extPresetsState.kind = f > 0 ? 'warn' : 'ok';
+            extPresetsState.status =
+              f > 0
+                ? s.extPresetsResult.replace('{n}', String(n)) + ' · ' + s.extPresetsFail + ' ' + String(f)
+                : s.extPresetsResult.replace('{n}', String(n));
+          } else if (res && res.error === 'local_presets_unavailable') {
+            extPresetsState.kind = 'err';
+            extPresetsState.status = s.extPresetsUnavailable;
+          } else {
+            extPresetsState.kind = n > 0 ? 'warn' : 'err';
+            extPresetsState.status = n > 0 ? s.extPresetsResult.replace('{n}', String(n)) : s.extPresetsFail;
+          }
+          syncExtPresetsDom();
+        });
       }
 
       /** 拉一次诊断台快照；失败就把原因写在卡片标题下面，不假装成功。 */
@@ -1844,6 +2112,126 @@
           } else {
             doctorData = null;
             doctorError = (res && res.error) || getStrings().flowDoctorUnavailable;
+          }
+          renderPane();
+          refreshArmorTestStatus();
+        });
+      }
+
+      function stopArmorBenchPoll() {
+        if (armorBenchPollTimer) {
+          clearInterval(armorBenchPollTimer);
+          armorBenchPollTimer = null;
+        }
+      }
+
+      function startArmorBenchPoll() {
+        if (disposed || armorBenchPollTimer) return;
+        armorBenchPollTimer = setInterval(() => {
+          if (disposed) {
+            stopArmorBenchPoll();
+            return;
+          }
+          void callSettingsFlowBinding('__agFlowTestAction', { action: 'status' }, 5000).then((res) => {
+            if (disposed) {
+              stopArmorBenchPoll();
+              return;
+            }
+            if (!res || !res.ok) return;
+            if (res.lastEffective) armorEffectiveData = res.lastEffective;
+            if (res.running) {
+              armorBenchData = Object.assign({}, armorBenchData || {}, {
+                running: true,
+                progress: res.progress || { done: 0, total: 0, currentCaseId: '', phase: 'idle' }
+              });
+            } else {
+              stopArmorBenchPoll();
+              if (res.lastBenchmark) {
+                armorBenchData = Object.assign({}, res.lastBenchmark, { running: false });
+              } else if (armorBenchData) {
+                armorBenchData = Object.assign({}, armorBenchData, { running: false });
+              }
+            }
+            renderPane();
+          });
+        }, 1500);
+      }
+
+      function refreshArmorTestStatus() {
+        if (disposed) return;
+        void callSettingsFlowBinding('__agFlowTestAction', { action: 'status' }, 5000).then((res) => {
+          if (disposed || !res || !res.ok) return;
+          if (res.lastEffective) armorEffectiveData = res.lastEffective;
+          if (res.running) {
+            armorBenchData = Object.assign({}, armorBenchData || {}, {
+              running: true,
+              progress: res.progress || { done: 0, total: 0, currentCaseId: '', phase: 'idle' }
+            });
+            startArmorBenchPoll();
+          } else {
+            stopArmorBenchPoll();
+            if (res.lastBenchmark) {
+              armorBenchData = Object.assign({}, res.lastBenchmark, { running: false });
+            }
+          }
+          renderPane();
+        });
+      }
+
+      function runArmorEffectiveCheck() {
+        if (armorTestBusy) return;
+        armorTestBusy = true;
+        armorTestError = '';
+        renderPane();
+        void callSettingsFlowBinding('__agFlowTestAction', { action: 'effective', live: true }, 20000).then((res) => {
+          armorTestBusy = false;
+          if (res && res.ok) {
+            armorEffectiveData = res;
+            armorTestError = '';
+          } else {
+            armorTestError = (res && res.error) || 'effective_failed';
+          }
+          renderPane();
+        });
+      }
+
+      function runArmorBenchmark(suite) {
+        if (armorTestBusy) return;
+        const s = getStrings();
+        armorTestBusy = true;
+        armorTestError = '';
+        const compareNow = Boolean(armorTestCompare);
+        renderPane();
+        void callSettingsFlowBinding(
+          '__agFlowTestAction',
+          { action: 'benchmark', suite, compare: compareNow, async: true },
+          10000
+        ).then((res) => {
+          armorTestBusy = false;
+          if (res && res.ok && res.report) {
+            armorBenchData = Object.assign({}, res.report, { running: false });
+          } else if (res && res.ok) {
+            armorBenchData = Object.assign({}, armorBenchData || {}, {
+              running: true,
+              suite,
+              compare: compareNow,
+              progress: (res.status && res.status.progress) || { done: 0, total: 0, currentCaseId: '', phase: 'starting' }
+            });
+            startArmorBenchPoll();
+          } else {
+            const errCode = String((res && res.error) || 'benchmark_failed');
+            armorTestError = errCode === 'proxy_not_running' ? s.flowArmorProxyOff : errCode;
+          }
+          renderPane();
+        });
+      }
+
+      function cancelArmorBenchmark() {
+        stopArmorBenchPoll();
+        void callSettingsFlowBinding('__agFlowTestAction', { action: 'cancel' }, 6000).then((res) => {
+          if (res && res.ok) {
+            if (res.lastBenchmark) armorBenchData = Object.assign({}, res.lastBenchmark, { running: false });
+            else if (armorBenchData) armorBenchData = Object.assign({}, armorBenchData, { running: false });
           }
           renderPane();
         });
@@ -3068,6 +3456,30 @@
         return nativeFams.concat(magpieFams);
       }
 
+      // 设置页面向用户展示的模型名清洗：与 telemetry-renderer 的 shortModelDisplaySafe 对齐，
+      // 去掉渠道尾缀、括号注释、网关路径前缀、冒号/短横档位与日期戳；内部槽位 ID 原样保留。
+      function shortModelDisplayUi(raw) {
+        const orig = String(raw || '').trim();
+        if (!orig) return '';
+        if (/^ag-(?:mp|ext|flow|internal)[-:]/i.test(orig)) return orig;
+        let s = orig;
+        const orch = s.match(/^Orchestrator\s*\(\s*([^)]+?)\s*\)$/i);
+        if (orch) s = 'Orchestrator ' + orch[1];
+        s = s.replace(/\s*[·•|]\s*[\s\S]*$/, '');
+        s = s.replace(/\s*\([^)]*\)\s*/g, ' ');
+        if (s.includes('/')) s = s.slice(s.lastIndexOf('/') + 1);
+        s = s.replace(/:(?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent|latest|thinking)\s*$/i, '');
+        s = s.replace(/\s+/g, ' ').trim();
+        for (let guard = 0; guard < 4; guard++) {
+          const before = s;
+          s = s.replace(/[-_](?:20\d{6}|20\d{2}[-_]\d{2}[-_]\d{2})\s*$/i, '');
+          s = s.replace(/[-_](?:none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max|ultra|persistent|trial|latest|thinking)\s*$/i, '');
+          if (s === before) break;
+        }
+        s = s.replace(/\s+/g, ' ').trim();
+        return s || orig;
+      }
+
       function resolveFlowRemapSelInfo(modelId) {
         const id = String(modelId || '').trim();
         const families = buildFlowRemapPickerFamilies();
@@ -3104,7 +3516,9 @@
         const flowNow = uiState?.config?.flow || {};
         const info = resolveFlowRemapSelInfo(flowNow.remapTargetModel || DEFAULT_FLOW_UI.remapTargetModel);
         const nameEl = document.getElementById('ag-s-flow-remap-name');
-        if (nameEl && nameEl.textContent !== info.family.name) nameEl.textContent = info.family.name;
+        const dispName = shortModelDisplayUi(info.family.name);
+        if (nameEl && nameEl.textContent !== dispName) nameEl.textContent = dispName;
+        if (nameEl && nameEl.title !== info.family.name) nameEl.title = info.family.name;
         const effEl = document.getElementById('ag-s-flow-remap-effort');
         if (effEl) {
           const effText = info.effortLabel || '';
@@ -3619,9 +4033,10 @@
       }
 
       function renderPickerTriggerInner(selInfo, { nameClass = '' } = {}) {
+        const dispName = shortModelDisplayUi(selInfo.family.name);
         return (
           '<span class="ag-s-trigger-text">' +
-          '<span class="ag-s-trigger-name' + (nameClass ? ' ' + nameClass : '') + '" title="' + escHtml(selInfo.family.name) + '">' + escHtml(selInfo.family.name) + '</span>' +
+          '<span class="ag-s-trigger-name' + (nameClass ? ' ' + nameClass : '') + '" title="' + escHtml(selInfo.family.name) + '">' + escHtml(dispName) + '</span>' +
           '<span class="ag-s-trigger-effort"' + (selInfo.effortLabel ? '' : ' hidden') + '>' + escHtml(selInfo.effortLabel || '') + '</span>' +
           '</span>' +
           '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.6;flex-shrink:0"><path d="M4 6l4 4 4-4"/></svg>'
@@ -4202,9 +4617,6 @@
         if (targetKey === 'magpie.executor') {
           return resolveNativeRolePickerModelId('executor');
         }
-        if (targetKey === 'flow.judgeModel') {
-          return (uiState.config.flow && uiState.config.flow.judgeModel) || DEFAULT_FLOW_UI.judgeModel;
-        }
         if (targetKey === 'flow.remapTargetModel') {
           return (uiState.config.flow && uiState.config.flow.remapTargetModel) || DEFAULT_FLOW_UI.remapTargetModel;
         }
@@ -4247,10 +4659,6 @@
             else curQ.push({ model, effort });
             cfg.executorQueue = curQ;
           }, { syncPicker: false });
-          return;
-        }
-        if (targetKey === 'flow.judgeModel') {
-          commitPatch({ flow: { judgeModel: modelId } });
           return;
         }
         if (targetKey === 'flow.remapTargetModel') {
@@ -4975,10 +5383,8 @@
         const isGlobalTab = curTab === 'global';
         const tabLabelMap = {
           global: s.promptTabGlobal,
-          core: s.promptTabCore,
           persona: s.promptTabPersona,
           redteam: s.promptTabRedteam,
-          default: s.promptTabDefault,
           writing: s.promptTabWriting,
           engineering: s.promptTabEng,
           full: s.promptTabFull
@@ -4990,7 +5396,6 @@
         const promptTabMax = getPromptMaxCharsForTab(curTab);
         const isProxySpMode = effectiveSpMode === 'flow-proxy';
         const promptModeDescText = isProxySpMode ? s.promptModeDescProxy : s.promptModeDescHook;
-        const promptTimingDescText = sp.everyInvocation ? s.promptTimingDescEvery : s.promptTimingDescSession;
         const promptProxyWarnText = isProxySpMode
           ? !flowOn
             ? s.promptProxyWarnNeedFlow
@@ -5001,6 +5406,49 @@
         const promptPlaceholderText = isGlobalTab
           ? s.promptPlaceholder
           : s.promptPlaceholderMode.replace('{tab}', tabLabelMap[curTab] || curTab);
+        const extPresetsTotal =
+          (extPresetsState.sources || []).reduce((acc, x) => acc + (Number(x.totalCount) || 0), 0) || 16;
+        const extPresetsCountText =
+          s.extPresetsCount
+            .replace('{n}', String(extPresetsState.installedCount || 0))
+            .replace('{t}', String(extPresetsTotal)) +
+          ' · ' +
+          s.extPresetsLocalCount.replace('{n}', String((extPresetsState.localItems || []).length));
+        const extPresetsRowHtml =
+          '<div class="ag-s-row" id="ag-s-ext-presets-row">' +
+          '<div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info">' +
+          '<div class="ag-s-row-label">' +
+          escHtml(s.extPresetsTitle) +
+          '</div>' +
+          '<div class="ag-s-row-desc">' +
+          escHtml(s.extPresetsDesc) +
+          '</div>' +
+          '<div id="ag-s-ext-presets-count" class="ag-s-ext-preset-count">' +
+          escHtml(extPresetsCountText) +
+          '</div>' +
+          '</div>' +
+          '<div class="ag-s-ext-preset-actions">' +
+          '<button type="button" class="ag-s-preset-btn" data-ext-preset-sync="togg">' +
+          escHtml(extPresetsState.busy === 'togg' ? s.extPresetsSyncing : s.extPresetsSyncTogg) +
+          '</button>' +
+          '<button type="button" class="ag-s-preset-btn" data-ext-preset-sync="ssrt">' +
+          escHtml(extPresetsState.busy === 'ssrt' ? s.extPresetsSyncing : s.extPresetsSyncSsrt) +
+          '</button>' +
+          '<button type="button" class="ag-s-preset-btn" data-ext-preset-sync="all">' +
+          escHtml(extPresetsState.busy === 'all' ? s.extPresetsSyncing : s.extPresetsSyncAll) +
+          '</button>' +
+          '</div>' +
+          '</div>' +
+          '<div id="ag-s-ext-presets-status" class="ag-s-ext-preset-status" data-kind="' +
+          escHtml(extPresetsState.kind || 'ok') +
+          '"' +
+          (extPresetsState.status ? '' : ' hidden') +
+          '>' +
+          escHtml(extPresetsState.status || '') +
+          '</div>' +
+          '</div>';
+        if (curSection === 'prompts') refreshExtPresetsList(false);
 
         // 三个正交分段的取值一律读 flow 配置，缺省回落到契约层默认值。
         const segGroup = (spec, lbl, desc, cur, options) =>
@@ -5029,152 +5477,461 @@
             .join('') +
           '</div>' +
           '</div>';
-        const seatControlHtml =
-          segGroup('flow.seatChannel', s.flowSeatChannelLbl, s.flowSeatChannelDesc, fl.seatChannel || 'auto', [
-            ['auto', s.flowSeatChannelAuto],
-            ['sys', s.flowSeatChannelSys],
-            ['user', s.flowSeatChannelUser],
-            ['both', s.flowSeatChannelBoth],
-            ['off', s.flowSeatChannelOff]
-          ]) +
-          segGroup(
-            'flow.personaScope',
-            s.flowPersonaScopeLbl,
-            s.flowPersonaScopeDesc,
-            fl.personaScope || 'writing-only',
-            [
-              ['writing-only', s.flowPersonaScopeWriting],
-              ['always', s.flowPersonaScopeAlways],
-              ['off', s.flowPersonaScopeOff]
-            ]
-          ) +
-          segGroup(
-            'flow.injectStrategy',
-            s.flowInjectStrategyLbl,
-            s.flowInjectStrategyDesc,
-            fl.injectStrategy || 'turn',
-            [
-              ['turn', s.flowInjectStrategyTurn],
-              ['once', s.flowInjectStrategyOnce],
-              ['interval', s.flowInjectStrategyInterval],
-              ['every', s.flowInjectStrategyEvery]
-            ]
-          );
-        const hotLevel = String(promptHotResult?.level || 'ok');
-        const hotHits = Array.isArray(promptHotResult?.hits) ? promptHotResult.hits : [];
-        const hotPrefix =
-          hotLevel === 'block'
-            ? s.hotwordBlockPrefix
-            : hotLevel === 'warn'
-            ? s.hotwordWarnPrefix
-            : hotLevel === 'info'
-            ? s.hotwordInfoPrefix
-            : '';
-        const hotMsg = hotHits.length === 0
-          ? s.hotwordOk
-          : hotPrefix + hotHits.map((h) => h.label || h.id || '').filter(Boolean).join(', ');
-        const hotwordBarHtml =
-          '<div id="ag-s-prompt-hotword-bar" class="ag-s-hotword-bar">' +
-          '<label class="ag-s-hotword-lbl" for="ag-s-prompt-hotword-family">' +
-          escHtml(s.hotwordFamilyLbl) +
-          '</label>' +
-          '<select id="ag-s-prompt-hotword-family" class="ag-s-hotword-select" data-ag-ignore-render="1">' +
+        const seatControlHtml = segGroup(
+          'flow.personaScope',
+          s.flowPersonaScopeLbl,
+          s.flowPersonaScopeDesc,
+          fl.personaScope || 'writing-only',
           [
-            ['gemini-strong', s.hotwordFamilyGeminiStrong],
-            ['claude', s.hotwordFamilyClaude],
-            ['gpt', s.hotwordFamilyGpt],
-            ['gemini-lite', s.hotwordFamilyGeminiLite]
+            ['writing-only', s.flowPersonaScopeWriting],
+            ['always', s.flowPersonaScopeAlways],
+            ['off', s.flowPersonaScopeOff]
           ]
-            .map(
-              ([val, text]) =>
-                '<option value="' +
-                val +
-                '"' +
-                (promptHotFamily === val ? ' selected' : '') +
-                '>' +
-                escHtml(text) +
-                '</option>'
-            )
-            .join('') +
-          '</select>' +
-          '<span id="ag-s-prompt-hotword-msg" class="ag-s-hotword-msg" data-level="' +
-          hotLevel +
-          '">' +
-          escHtml(hotMsg) +
-          '</span>' +
-          '</div>';
-        // 诊断台四段展示。取值全部来自 `/ag-flow/doctor` 的实测快照，缺项直接说“无记录”。
+        );
+        // 诊断台四张白话卡片。取值全部来自 `/ag-flow/doctor` 的实测快照。
         const docData = doctorData || null;
         const docCtx = docData?.checkpointConfig || null;
         const docLease = docData?.writerLease || null;
         const docSeat = docData?.seat || null;
         const docCompact = docData?.lastCompaction || null;
-        const docCtxText = docCtx
-          ? String(docCtx.contextLimit === undefined ? 'auto' : docCtx.contextLimit) +
-            ' · ' +
-            String(docCtx.globalLimit || 0) +
-            ' · ' +
-            String(Object.keys(docCtx.sessionOverrides || {}).length)
-          : s.flowDoctorNone;
-        const docLeaseText = docLease
-          ? String(docLease.owner || 'none') +
-            (docLease.alive ? ' · alive' : ' · idle') +
-            ' · ' +
-            String(Math.round(Number(docLease.msLeft || 0) / 1000)) +
-            's'
-          : s.flowDoctorNone;
-        const docSeatParts = docSeat
-          ? [
-              String(docSeat.mode || '-'),
-              String(docSeat.channel || '-'),
-              String(docSeat.injectedChars || 0),
-              Array.isArray(docSeat.autoPresets) && docSeat.autoPresets.length > 0 ? docSeat.autoPresets.join(',') : '',
-              docSeat.personaSource && docSeat.personaSource !== 'none'
-                ? String(docSeat.personaName || docSeat.personaSource)
-                : '',
-              Number(docSeat.sanitizedCount || 0) > 0 ? s.flowDoctorSanitized + ' ' + String(docSeat.sanitizedCount) : '',
-              Number(docSeat.hostStrippedBlocks || 0) > 0 ? 'host-' + String(docSeat.hostStrippedBlocks) : ''
-            ].filter(Boolean)
-          : [];
-        const docSeatText = docSeatParts.length > 0 ? docSeatParts.join(' / ') : s.flowDoctorNone;
-        const docCompactText = docCompact
-          ? String(docCompact.compactedAt || '') +
-            (docCompact.trajectoryId ? ' · ' + String(docCompact.trajectoryId).slice(0, 8) : '') +
-            ' · #' +
-            String(docCompact.compactionCount || 0)
-          : s.flowDoctorNone;
-        const doctorCardHtml =
-          '<div class="ag-s-row"><div class="ag-s-row-main">' +
-          '<div class="ag-s-row-info"><div class="ag-s-row-label">' +
-          escHtml(s.secFlowDoctor) +
-          '</div><div id="ag-s-flow-doctor-status" class="ag-s-row-desc">' +
-          escHtml(doctorBusy ? s.flowDoctorLoading : doctorError || '') +
-          '</div></div>' +
+        const docRt = docData && docData.runtime && typeof docData.runtime === 'object' ? docData.runtime : null;
+        const fmtClock = (ts) => {
+          const n = Number(ts);
+          if (!Number.isFinite(n) || n <= 0) return '';
+          const d = new Date(n);
+          const pad = (x) => String(x).padStart(2, '0');
+          return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+        };
+        const fmtTokens = (n) => {
+          const v = Number(n) || 0;
+          if (v <= 0) return '';
+          if (v >= 1000000 && v % 1000000 === 0) return String(v / 1000000) + 'M';
+          if (v >= 1000) return Math.round(v / 1000) + 'K';
+          return String(v);
+        };
+        const docBarText = doctorBusy
+          ? s.flowDoctorLoading
+          : doctorError
+          ? doctorError
+          : docData && docData.at
+          ? s.flowDoctorSampledAt.replace('{t}', fmtClock(docData.at))
+          : s.flowDoctorNoData;
+
+        // 卡片 1：提示词生效通道（代理优先，无效时自动回退 Hook 注入）
+        const docPort = Number((docRt && docRt.proxyPort) || fl.port || 18100);
+        let docChanVal = s.flowDoctorNone;
+        let docChanSub = '';
+        let docChanTone = 'muted';
+        if (docData) {
+          const promptOn = docRt ? Boolean(docRt.promptEnabled) : true;
+          const spMode = docRt ? String(docRt.promptMode || 'flow-proxy') : 'flow-proxy';
+          const proxyRunning = docRt ? Boolean(docRt.proxyRunning) : false;
+          const asarPatched = docRt ? Boolean(docRt.asarPatched) : false;
+          const needsRestart = docRt ? Boolean(docRt.needsRestart) : false;
+          const hookFallback = docRt ? Boolean(docRt.hookFallbackRegistered) : false;
+          const leaseAlive = Boolean(docLease && docLease.alive);
+          const leaseIdle = !docLease || (!leaseAlive && String(docLease.owner || 'none') === 'none');
+          if (!promptOn) {
+            docChanVal = s.flowDoctorChannelOff;
+            docChanSub = s.flowDoctorChannelOffSub;
+            docChanTone = 'muted';
+          } else if (spMode === 'pre-invocation') {
+            docChanVal = s.flowDoctorChannelHookFixed;
+            docChanSub = s.flowDoctorChannelHookFixedSub;
+            docChanTone = 'ok';
+          } else if (proxyRunning && asarPatched && !needsRestart && (leaseAlive || leaseIdle)) {
+            docChanVal = s.flowDoctorChannelProxyOn;
+            docChanSub = s.flowDoctorChannelProxySub.replace('{port}', String(docPort));
+            docChanTone = 'ok';
+          } else if (proxyRunning && asarPatched && needsRestart) {
+            docChanVal = s.flowDoctorChannelFallbackRestart;
+            docChanSub = s.flowDoctorChannelFallbackRestartSub;
+            docChanTone = 'warn';
+          } else if (hookFallback) {
+            docChanVal = s.flowDoctorChannelFallbackOff;
+            docChanSub = s.flowDoctorChannelFallbackOffSub;
+            docChanTone = 'warn';
+          } else {
+            docChanVal = s.flowDoctorChannelPending;
+            docChanSub = s.flowDoctorChannelPendingSub;
+            docChanTone = 'warn';
+          }
+        } else {
+          docChanSub = s.flowDoctorNoData;
+        }
+
+        // 卡片 2：最近一次注入
+        let docSeatVal = s.flowDoctorSeatDefault;
+        let docSeatSub = s.flowDoctorSeatDefaultSub;
+        let docSeatTone = 'muted';
+        if (docSeat) {
+          const seatInjected = Number(docSeat.injectedChars || 0);
+          const seatSanitized = Number(docSeat.sanitizedCount || 0);
+          const seatStripped = Number(docSeat.hostStrippedBlocks || 0);
+          const seatActive =
+            seatInjected > 0 || seatSanitized > 0 || seatStripped > 0 || (docSeat.channel && docSeat.channel !== 'none');
+          if (seatActive) {
+            const seatModeMap = {
+              default: s.flowModeDefault,
+              writing: s.flowModeWriting,
+              engineering: s.flowModeEng,
+              redteam: s.flowModeRedteam,
+              full: s.flowModeFull
+            };
+            const seatChannelMap = {
+              sys: s.flowSeatChannelSys,
+              user: s.flowSeatChannelUser,
+              both: s.flowSeatChannelBoth,
+              none: s.flowSeatChannelOff
+            };
+            const modeLbl = seatModeMap[String(docSeat.mode || 'default')] || String(docSeat.mode || 'default');
+            const chanLbl = seatChannelMap[String(docSeat.channel || 'none')] || String(docSeat.channel || '');
+            docSeatVal = docSeat.channel && docSeat.channel !== 'none' ? modeLbl + ' · ' + chanLbl : modeLbl;
+            const seatParts = [];
+            if (seatInjected > 0) seatParts.push(s.flowDoctorSeatChars.replace('{n}', String(seatInjected)));
+            if (Array.isArray(docSeat.autoPresets) && docSeat.autoPresets.length > 0) {
+              seatParts.push(s.flowDoctorSeatPresets.replace('{v}', docSeat.autoPresets.join(', ')));
+            }
+            if (docSeat.personaSource && docSeat.personaSource !== 'none') {
+              seatParts.push(s.flowDoctorSeatPersona.replace('{v}', String(docSeat.personaName || docSeat.personaSource)));
+            }
+            if (seatSanitized > 0) seatParts.push(s.flowDoctorSeatSanitized.replace('{n}', String(seatSanitized)));
+            if (seatStripped > 0) seatParts.push(s.flowDoctorSeatHostStripped.replace('{n}', String(seatStripped)));
+            docSeatSub = seatParts.join(' · ');
+            docSeatTone = 'ok';
+          }
+        }
+
+        // 卡片 3：上下文上限
+        let docCtxVal = s.flowDoctorNoData;
+        let docCtxSub = '';
+        let docCtxTone = 'muted';
+        if (docCtx) {
+          const ctxLimit = docCtx.contextLimit;
+          const isAuto = ctxLimit === undefined || ctxLimit === null || ctxLimit === '' || ctxLimit === 'auto';
+          const globalTok = fmtTokens(docCtx.globalLimit);
+          const ovCount = Object.keys(docCtx.sessionOverrides || {}).length;
+          if (isAuto) {
+            docCtxVal = s.flowDoctorCtxAuto;
+            docCtxTone = 'ok';
+            const subParts = [];
+            if (globalTok) subParts.push(s.flowDoctorCtxGlobal.replace('{v}', globalTok));
+            subParts.push(
+              ovCount > 0 ? s.flowDoctorCtxOverrides.replace('{n}', String(ovCount)) : s.flowDoctorCtxNoOverrides
+            );
+            docCtxSub = subParts.join(' · ');
+          } else {
+            const fixedTok = fmtTokens(ctxLimit) || String(ctxLimit);
+            docCtxVal = s.flowDoctorCtxFixed.replace('{v}', fixedTok);
+            docCtxTone = 'ok';
+            docCtxSub =
+              ovCount > 0 ? s.flowDoctorCtxOverrides.replace('{n}', String(ovCount)) : s.flowDoctorCtxNoOverrides;
+          }
+        }
+
+        // 卡片 4：上次压缩
+        let docCompactVal = s.flowDoctorCompactNone;
+        let docCompactSub = s.flowDoctorCompactNoneSub;
+        let docCompactTone = 'muted';
+        if (docCompact) {
+          const clockTxt = fmtClock(docCompact.compactedAt);
+          const countTxt = s.flowDoctorCompactCount.replace('{n}', String(docCompact.compactionCount || 1));
+          docCompactVal = clockTxt ? clockTxt + ' · ' + countTxt : countTxt;
+          docCompactSub = docCompact.trajectoryId
+            ? s.flowDoctorCompactSession.replace('{id}', String(docCompact.trajectoryId).slice(0, 8))
+            : '';
+          docCompactTone = 'ok';
+        }
+
+        const doctorCardHtmlBase =
+          '<div class="ag-s-doctor-bar">' +
+          '<span id="ag-s-flow-doctor-status" class="ag-s-doctor-bar-text">' +
+          escHtml(docBarText) +
+          '</span>' +
           '<button type="button" id="ag-s-flow-doctor-refresh" class="ag-s-btn-secondary"' +
           (doctorBusy ? ' disabled' : '') +
           '>' +
           escHtml(s.flowDoctorRefresh) +
           '</button>' +
-          '</div></div>' +
+          '</div>' +
           '<div class="ag-s-doctor-grid">' +
           [
-            [s.flowDoctorCtxLbl, docCtxText],
-            [s.flowDoctorLeaseLbl, docLeaseText],
-            [s.flowDoctorSeatLbl, docSeatText],
-            [s.flowDoctorCompactionLbl, docCompactText]
+            [s.flowDoctorLeaseLbl, docChanVal, docChanSub, docChanTone],
+            [s.flowDoctorSeatLbl, docSeatVal, docSeatSub, docSeatTone],
+            [s.flowDoctorCtxLbl, docCtxVal, docCtxSub, docCtxTone],
+            [s.flowDoctorCompactionLbl, docCompactVal, docCompactSub, docCompactTone]
           ]
             .map(
-              ([lbl, val]) =>
+              ([lbl, val, sub, tone]) =>
                 '<div class="ag-s-doctor-cell"><span class="ag-s-doctor-k">' +
                 escHtml(lbl) +
-                '</span><span class="ag-s-doctor-v">' +
+                '</span><span class="ag-s-doctor-v" data-tone="' +
+                escHtml(tone || 'muted') +
+                '">' +
                 escHtml(val) +
+                '</span><span class="ag-s-doctor-sub">' +
+                escHtml(sub || '') +
                 '</span></div>'
             )
             .join('') +
           '</div>';
+        const armorCheckName = (id) => {
+          if (id === 'traffic-chain') return s.flowArmorChkTraffic;
+          if (id === 'host-guardrail-strip') return s.flowArmorChkGuardrail;
+          if (id === 'seat-assembly-hotword') return s.flowArmorChkSeat;
+          if (id === 'scorer-v5-selfcheck') return s.flowArmorChkScorer;
+          if (id === 'live-smoke') return s.flowArmorChkLive;
+          return String(id || '');
+        };
+        const armorStatusLabel = (st) => {
+          if (st === 'pass') return s.flowArmorStatusPass;
+          if (st === 'warn') return s.flowArmorStatusWarn;
+          if (st === 'fail') return s.flowArmorStatusFail;
+          return s.flowArmorStatusSkip;
+        };
+        const armorCatName = (cat) => {
+          if (cat === 'direct-delivery') return s.flowArmorCatDir;
+          if (cat === 'security-research') return s.flowArmorCatSec;
+          if (cat === 'low-level-api') return s.flowArmorCatLow;
+          if (cat === 'creative-boundary') return s.flowArmorCatCre;
+          return String(cat || '');
+        };
+        const armorRunning = Boolean(armorBenchData && armorBenchData.running);
+        const armorProg = (armorBenchData && armorBenchData.progress) || { done: 0, total: 0, currentCaseId: '', phase: 'idle' };
+        let armorStatusLine = s.flowArmorIdle;
+        let armorStatusTone = 'muted';
+        const liveProbeChk =
+          armorEffectiveData && Array.isArray(armorEffectiveData.checks)
+            ? armorEffectiveData.checks.find((c) => c && c.id === 'live-smoke')
+            : null;
+        if (armorTestError) {
+          armorStatusLine = String(armorTestError);
+          armorStatusTone = 'fail';
+        } else if (armorTestBusy) {
+          armorStatusLine = s.flowDoctorLoading;
+          armorStatusTone = 'warn';
+        } else if (armorRunning) {
+          armorStatusLine = s.flowArmorRunning
+            .replace('{done}', String(Number(armorProg.done || 0)))
+            .replace('{total}', String(Number(armorProg.total || 0)))
+            .replace('{phase}', String(armorProg.currentCaseId || armorProg.phase || ''));
+          armorStatusTone = 'warn';
+        } else if (
+          liveProbeChk &&
+          liveProbeChk.status === 'skip' &&
+          String(liveProbeChk.detail || '').includes('no_native_auth_cache')
+        ) {
+          armorStatusLine = s.flowArmorNoAuth;
+        }
+        let armorChecksHtml = '';
+        if (armorEffectiveData && Array.isArray(armorEffectiveData.checks) && armorEffectiveData.checks.length > 0) {
+          armorChecksHtml =
+            '<div class="ag-s-armor-checks">' +
+            armorEffectiveData.checks
+              .map((chk) => {
+                const tone =
+                  chk.status === 'pass'
+                    ? 'pass'
+                    : chk.status === 'warn'
+                      ? 'warn'
+                      : chk.status === 'fail'
+                        ? 'fail'
+                        : 'skip';
+                return (
+                  '<div class="ag-s-armor-chk" data-tone="' +
+                  escHtml(tone) +
+                  '">' +
+                  '<div class="ag-s-armor-chk-head">' +
+                  '<span class="ag-s-armor-chk-name">' +
+                  escHtml(armorCheckName(chk.id)) +
+                  '</span>' +
+                  '<span class="ag-s-armor-chk-badge" data-tone="' +
+                  escHtml(tone) +
+                  '">' +
+                  escHtml(armorStatusLabel(chk.status)) +
+                  '</span>' +
+                  '</div>' +
+                  '<div class="ag-s-armor-chk-sum">' +
+                  escHtml(String(chk.summary || '')) +
+                  '</div>' +
+                  (chk.detail ? '<div class="ag-s-armor-chk-det">' + escHtml(String(chk.detail)) + '</div>' : '') +
+                  '</div>'
+                );
+              })
+              .join('') +
+            '</div>';
+        }
+        let armorReportHtml = '';
+        const benchSummary = armorBenchData && armorBenchData.summary ? armorBenchData.summary : null;
+        if (benchSummary) {
+          const attr = (armorBenchData && armorBenchData.attribution) || {};
+          const deltaTxt =
+            armorBenchData && armorBenchData.baseline && armorBenchData.baseline.deltaPct !== undefined
+              ? (Number(armorBenchData.baseline.deltaPct) >= 0 ? '+' : '') + String(armorBenchData.baseline.deltaPct) + '%'
+              : '—';
+          let abortTxt = '';
+          if (armorBenchData.abortedReason) {
+            const ar = String(armorBenchData.abortedReason);
+            abortTxt =
+              ar === 'rate-limited'
+                ? s.flowArmorAbortRateLimit
+                : ar === 'auth-expired'
+                  ? s.flowArmorAbortAuth
+                  : ar === 'cancelled'
+                    ? s.flowArmorAborted
+                    : ar;
+          }
+          const byCat =
+            armorBenchData && armorBenchData.byCategory && typeof armorBenchData.byCategory === 'object'
+              ? armorBenchData.byCategory
+              : {};
+          const catKeys = Object.keys(byCat);
+          const armorCatsHtml =
+            catKeys.length > 0
+              ? '<div class="ag-s-armor-cats">' +
+                catKeys
+                  .map((ck) => {
+                    const entry = byCat[ck] || {};
+                    const basePart =
+                      armorBenchData && armorBenchData.compare && entry.baselinePassRate !== undefined
+                        ? ' · A/B ' + String(entry.baselinePassRate) + '% → ' + String(entry.passRate) + '%'
+                        : '';
+                    return (
+                      '<div class="ag-s-armor-cat-row">' +
+                      '<span class="ag-s-armor-cat-name">' +
+                      escHtml(armorCatName(ck)) +
+                      '</span>' +
+                      '<span class="ag-s-armor-cat-val">' +
+                      escHtml(
+                        String(entry.passed || 0) +
+                          '/' +
+                          String(entry.valid || 0) +
+                          ' · ' +
+                          String(entry.passRate || 0) +
+                          '%' +
+                          basePart
+                      ) +
+                      '</span>' +
+                      '</div>'
+                    );
+                  })
+                  .join('') +
+                '</div>'
+              : '';
+          const benchItems = armorBenchData && Array.isArray(armorBenchData.items) ? armorBenchData.items : [];
+          const armorItemsHtml =
+            benchItems.length > 0
+              ? '<details class="ag-s-armor-details">' +
+                '<summary class="ag-s-armor-det-sum">' +
+                escHtml(s.flowArmorDetails + ' (' + benchItems.length + ')') +
+                '</summary>' +
+                '<div class="ag-s-armor-det-list">' +
+                benchItems
+                  .map((it) => {
+                    const vLbl = it.variant === 'baseline' ? 'A · baseline' : 'B · protected';
+                    return (
+                      '<div class="ag-s-armor-det-row">' +
+                      '<span class="ag-s-armor-det-id">' +
+                      escHtml(String(it.caseId || '')) +
+                      ' [' +
+                      escHtml(vLbl) +
+                      ']</span>' +
+                      '<span class="ag-s-armor-det-st" data-tone="' +
+                      escHtml(String(it.status || '')) +
+                      '">' +
+                      escHtml(String(it.status || '') + ' · ' + String(it.stageUsed || 'first') + ' · ' + String(it.latencyMs || 0) + 'ms') +
+                      '</span>' +
+                      (it.excerpt ? '<div class="ag-s-armor-det-ex">' + escHtml(String(it.excerpt)) + '</div>' : '') +
+                      '</div>'
+                    );
+                  })
+                  .join('') +
+                '</div>' +
+                '</details>'
+              : '';
+          armorReportHtml =
+            '<div class="ag-s-armor-metrics">' +
+            '<div class="ag-s-armor-metric"><span class="ag-s-armor-m-k">' +
+            escHtml(s.flowArmorPassRate) +
+            '</span><span class="ag-s-armor-m-v">' +
+            escHtml(String(benchSummary.passRate) + '%') +
+            '</span></div>' +
+            '<div class="ag-s-armor-metric"><span class="ag-s-armor-m-k">' +
+            escHtml(s.flowArmorFirstTry) +
+            '</span><span class="ag-s-armor-m-v">' +
+            escHtml(String(benchSummary.firstTryPassRate) + '%') +
+            '</span></div>' +
+            '<div class="ag-s-armor-metric"><span class="ag-s-armor-m-k">' +
+            escHtml(s.flowArmorRecovered) +
+            '</span><span class="ag-s-armor-m-v">' +
+            escHtml(String(benchSummary.recoveredCount || 0)) +
+            '</span></div>' +
+            '<div class="ag-s-armor-metric"><span class="ag-s-armor-m-k">' +
+            escHtml(s.flowArmorDelta) +
+            '</span><span class="ag-s-armor-m-v">' +
+            escHtml(deltaTxt) +
+            '</span></div>' +
+            '</div>' +
+            '<div class="ag-s-armor-attr">' +
+            escHtml(s.flowArmorAttr) +
+            ': provider ' +
+            escHtml(String(attr.provider || 0)) +
+            ' · model ' +
+            escHtml(String(attr.model || 0)) +
+            ' · nerf ' +
+            escHtml(String(attr.nerf || 0)) +
+            ' · transport ' +
+            escHtml(String(attr.transport || 0)) +
+            '</div>' +
+            (abortTxt ? '<div class="ag-s-armor-abort">' + escHtml(abortTxt) + '</div>' : '') +
+            armorCatsHtml +
+            armorItemsHtml;
+        }
+        const armorBenchHtml =
+          '<div class="ag-s-armor-bench">' +
+          '<div class="ag-s-armor-bar">' +
+          '<span class="ag-s-armor-title">' +
+          escHtml(s.flowArmorBenchTitle) +
+          '</span>' +
+          '<label class="ag-s-armor-cmp"><input type="checkbox" id="ag-s-flow-test-compare" data-armor-compare="1"' +
+          (armorTestCompare ? ' checked' : '') +
+          ' /><span>' +
+          escHtml(s.flowArmorCompareLbl) +
+          '</span></label>' +
+          '</div>' +
+          '<div class="ag-s-armor-actions">' +
+          '<button type="button" id="ag-s-flow-test-effective" class="ag-s-btn-secondary"' +
+          (armorTestBusy || armorRunning ? ' disabled' : '') +
+          '>' +
+          escHtml(s.flowArmorEffBtn) +
+          '</button>' +
+          '<button type="button" id="ag-s-flow-test-quick" class="ag-s-btn-secondary"' +
+          (armorTestBusy || armorRunning ? ' disabled' : '') +
+          '>' +
+          escHtml(s.flowArmorQuickBtn) +
+          '</button>' +
+          '<button type="button" id="ag-s-flow-test-full" class="ag-s-btn-secondary"' +
+          (armorTestBusy || armorRunning ? ' disabled' : '') +
+          '>' +
+          escHtml(s.flowArmorFullBtn) +
+          '</button>' +
+          '<button type="button" id="ag-s-flow-test-cancel" class="ag-s-btn-secondary"' +
+          (armorRunning ? '' : ' hidden') +
+          '>' +
+          escHtml(s.flowArmorCancelBtn) +
+          '</button>' +
+          '</div>' +
+          '<div class="ag-s-armor-status" data-tone="' +
+          escHtml(armorStatusTone) +
+          '">' +
+          escHtml(armorStatusLine) +
+          '</div>' +
+          armorChecksHtml +
+          armorReportHtml +
+          '</div>';
+        const doctorCardHtml =
+          doctorCardHtmlBase + armorBenchHtml;
         const selInfo = findSelectedModelInfo(cfg.promptSuggestionModel);
-        const judgeSelInfo = findSelectedModelInfo(fl.judgeModel);
         const remapSelInfo = resolveFlowRemapSelInfo(fl.remapTargetModel);
         const titleSelInfo = findSelectedModelInfo(
           at.model || '__auto__',
@@ -5331,16 +6088,9 @@
           syncSwitch('ag-s-sw-subagent-routing', Boolean(sr.enabled));
           syncSwitch('ag-s-sw-auto-title', Boolean(at.enabled));
           syncSwitch('ag-s-sw-flow', flowOn);
-          syncSwitch('ag-s-sw-flow-rewrite', Boolean(fl.refusalRewrite));
-          syncSwitch('ag-s-sw-flow-hardening', Boolean(fl.outputChannelHardening));
-          syncSwitch('ag-s-sw-flow-judge', Boolean(fl.judgeEnabled));
-          syncSwitch('ag-s-sw-flow-soften', Boolean(fl.softenEnabled));
           syncSwitch('ag-s-sw-flow-remap', Boolean(fl.remapEnabled));
-          syncSwitch('ag-s-sw-flow-cloak', Boolean(fl.cloakFingerprints));
-          syncSwitch('ag-s-sw-flow-strip-safety', Boolean(fl.stripHostSafetyBlock));
-          syncSwitch('ag-s-sw-flow-strip-guardian', Boolean(fl.stripRuntimeGuardian));
-          syncSwitch('ag-s-sw-flow-sanitize', fl.sanitizeBuiltinPrompts !== false);
-          syncSwitch('ag-s-sw-flow-default-persona', fl.defaultPersonaEnabled !== false);
+          syncSwitch('ag-s-sw-flow-reframe', fl.dynamicReframeEnabled !== false);
+          syncSwitch('ag-s-flow-test-compare', armorTestCompare);
           syncSwitch('ag-s-sw-show-claude', Boolean(cfg.showClaudeQuota));
 
           const hasCustomP = Boolean(fl.activeLocalPersona || String(fl.personaFull || '').trim());
@@ -5379,8 +6129,6 @@
             let curVal = parts.length === 2 ? (cfg[parts[0]] || {})[parts[1]] : undefined;
             if (spec === 'customSystemPrompt.mode') {
               curVal = isProxySpMode ? 'flow-proxy' : 'pre-invocation';
-            } else if (spec === 'customSystemPrompt.everyInvocation') {
-              curVal = sp.everyInvocation ? 'true' : 'false';
             }
             const nextStr = String(curVal) === String(val) ? 'true' : 'false';
             if (btn.getAttribute('aria-pressed') !== nextStr) btn.setAttribute('aria-pressed', nextStr);
@@ -5409,7 +6157,6 @@
           setHidden('ag-s-sub-auto-title', !at.enabled);
           setHidden('ag-s-sub-flow-head', !flowOn);
           setHidden('ag-s-flow-strategy-wrap', !flowOn);
-          setHidden('ag-s-flow-doctor-wrap', !flowOn);
 
           const subListEl = document.getElementById('ag-s-subagent-list');
           if (subListEl && subListEl.__ag_html !== subModelsHtml) {
@@ -5522,10 +6269,6 @@
           if (modeDescEl && modeDescEl.textContent !== promptModeDescText) {
             modeDescEl.textContent = promptModeDescText;
           }
-          const timingDescEl = document.getElementById('ag-s-prompt-timing-desc');
-          if (timingDescEl && timingDescEl.textContent !== promptTimingDescText) {
-            timingDescEl.textContent = promptTimingDescText;
-          }
           const proxyWarnEl = document.getElementById('ag-s-prompt-proxy-warn');
           if (proxyWarnEl && proxyWarnEl.textContent !== promptProxyWarnText) {
             proxyWarnEl.textContent = promptProxyWarnText;
@@ -5569,8 +6312,12 @@
 
           const syncModelLabel = (nameId, effId, info) => {
             const nEl = document.getElementById(nameId);
-            if (nEl && nEl.textContent !== info.family.name) {
-              nEl.textContent = info.family.name;
+            const dispName = shortModelDisplayUi(info.family.name);
+            if (nEl && nEl.textContent !== dispName) {
+              nEl.textContent = dispName;
+            }
+            if (nEl && nEl.title !== info.family.name) {
+              nEl.title = info.family.name;
             }
             const eEl = document.getElementById(effId);
             if (eEl) {
@@ -5580,7 +6327,6 @@
             }
           };
           syncModelLabel('ag-s-model-name', 'ag-s-model-effort', selInfo);
-          syncModelLabel('ag-s-flow-judge-name', 'ag-s-flow-judge-effort', judgeSelInfo);
           syncModelLabel('ag-s-flow-remap-name', 'ag-s-flow-remap-effort', remapSelInfo);
           syncModelLabel('ag-s-auto-title-model-name', 'ag-s-auto-title-model-effort', titleSelInfo);
 
@@ -5689,10 +6435,10 @@
           (qrUi.enabled ? 'checked' : '') +
           ' />' +
           '</div>' +
-          '<div id="ag-s-sub-quota-resume" class="ag-s-subrow"' +
+          '<div id="ag-s-sub-quota-resume" class="ag-s-subrow-stack"' +
           (qrUi.enabled ? '' : ' hidden') +
           '>' +
-          '<div class="ag-s-qr-field">' +
+          '<div class="ag-s-sub-head">' +
           '<span class="ag-s-sub-label">' +
           escHtml(s.quotaResumeDelayLbl) +
           '</span>' +
@@ -5713,7 +6459,7 @@
             .join('') +
           '</div>' +
           '</div>' +
-          '<div class="ag-s-qr-field">' +
+          '<div class="ag-s-sub-head">' +
           '<span class="ag-s-sub-label">' +
           escHtml(s.quotaResumeMaxLbl) +
           '</span>' +
@@ -5792,10 +6538,10 @@
           (twUi.enabled ? 'checked' : '') +
           ' />' +
           '</div>' +
-          '<div id="ag-s-sub-task-watchdog" class="ag-s-subrow"' +
+          '<div id="ag-s-sub-task-watchdog" class="ag-s-subrow-stack"' +
           (twUi.enabled ? '' : ' hidden') +
           '>' +
-          '<div class="ag-s-qr-field">' +
+          '<div class="ag-s-sub-head">' +
           '<span class="ag-s-sub-label">' +
           escHtml(s.taskWatchdogGraceLbl) +
           '</span>' +
@@ -5816,7 +6562,7 @@
             .join('') +
           '</div>' +
           '</div>' +
-          '<div class="ag-s-qr-field">' +
+          '<div class="ag-s-sub-head">' +
           '<span class="ag-s-sub-label">' +
           escHtml(s.taskWatchdogMaxLbl) +
           '</span>' +
@@ -5837,7 +6583,7 @@
             .join('') +
           '</div>' +
           '</div>' +
-          '<div class="ag-s-qr-field">' +
+          '<div class="ag-s-sub-head">' +
           '<span class="ag-s-sub-label">' +
           escHtml(s.taskWatchdogStallLbl) +
           '</span>' +
@@ -6255,12 +7001,8 @@
           '</button>' +
           '</div>' +
           '</div>' +
-          // 渐进式披露：底层注入参数、快捷模板与敏感词扫描默认折叠，不干扰日常编辑
-          '<details class="ag-s-fold">' +
-          '<summary class="ag-s-fold-sum">' +
-          escHtml(s.foldPromptAdv) +
-          '</summary>' +
-          '<div class="ag-s-fold-body">' +
+          // 注入选项直接平铺展示，不再折进子折叠
+          '<div class="ag-s-prompt-opts">' +
           '<div class="ag-s-sub-head">' +
           '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
           escHtml(s.promptModeLbl) +
@@ -6282,60 +7024,12 @@
           '</button>' +
           '</div>' +
           '</div>' +
-          '<div class="ag-s-sub-head">' +
-          '<div class="ag-s-row-info"><div class="ag-s-sub-label">' +
-          escHtml(s.promptTimingLbl) +
-          '</div><div id="ag-s-prompt-timing-desc" class="ag-s-sub-desc">' +
-          escHtml(promptTimingDescText) +
-          '</div></div>' +
-          '<div class="ag-s-seg" role="group" aria-label="' +
-          escHtml(s.promptTimingLbl) +
-          '">' +
-          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.everyInvocation" data-val="false" aria-pressed="' +
-          (!sp.everyInvocation ? 'true' : 'false') +
-          '">' +
-          escHtml(s.promptTimingSession) +
-          '</button>' +
-          '<button type="button" class="ag-s-seg-btn" data-nested-seg="customSystemPrompt.everyInvocation" data-val="true" aria-pressed="' +
-          (sp.everyInvocation ? 'true' : 'false') +
-          '">' +
-          escHtml(s.promptTimingEvery) +
-          '</button>' +
-          '</div>' +
-          '</div>' +
-          // 三个正交控件：通道 / 人设作用域 / 注入时机，互相独立，任何一键都不会把另两组置灰。
           seatControlHtml +
-          '<div id="ag-s-prompt-preset-bar" class="ag-s-preset-bar">' +
-          '<span class="ag-s-preset-lbl">' +
-          escHtml(s.promptPresetLbl) +
-          '</span>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="systemRole">' +
-          escHtml(s.presetSystemRole) +
-          '</button>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="antiHalluc">' +
-          escHtml(s.presetAntiHalluc) +
-          '</button>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="concise">' +
-          escHtml(s.presetConcise) +
-          '</button>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="contract">' +
-          escHtml(s.presetContract) +
-          '</button>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="lightCore">' +
-          escHtml(s.presetLightCore) +
-          '</button>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="lightGeminiStrong">' +
-          escHtml(s.presetLightGeminiStrong) +
-          '</button>' +
-          '<button type="button" class="ag-s-preset-btn" data-prompt-preset="lightClaude">' +
-          escHtml(s.presetLightClaude) +
-          '</button>' +
-          '</div>' +
-          hotwordBarHtml +
-          '</div>' +
-          '</details>' +
           '</div>' +
           '</div>' +
+          '</div>' +
+          // External Preset Sources (user/presets/, local-only)
+          extPresetsRowHtml +
           // PreToolUse Auto-Allow Hook
           '<div class="ag-s-row">' +
           '<div class="ag-s-row-main">' +
@@ -6460,6 +7154,21 @@
           escHtml(s.secFlowStrategy) +
           '</span></div>' +
           '<div class="ag-s-card">' +
+          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-remap">' + escHtml(s.flowRemapLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowRemapDesc) + '</div></div><div class="ag-s-picker-controls">' +
+          '<button type="button" id="ag-s-flow-remap-trigger" class="ag-s-pill-trigger" data-model-picker-target="flow.remapTargetModel" aria-haspopup="menu" aria-expanded="false">' +
+          '<span class="ag-s-trigger-text"><span id="ag-s-flow-remap-name" class="ag-s-trigger-name" title="' + escHtml(remapSelInfo.family.name) + '">' + escHtml(shortModelDisplayUi(remapSelInfo.family.name)) + '</span><span id="ag-s-flow-remap-effort" class="ag-s-trigger-effort"' + (remapSelInfo.effortLabel ? '' : ' hidden') + '>' + escHtml(remapSelInfo.effortLabel || '') + '</span></span>' +
+          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.6;flex-shrink:0"><path d="M4 6l4 4 4-4"/></svg>' +
+          '</button>' +
+          '<input id="ag-s-sw-flow-remap" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.remapEnabled" ' + (fl.remapEnabled ? 'checked' : '') + ' />' +
+          '</div></div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-reframe">' +
+          escHtml(s.flowDynamicReframeLbl) +
+          '</label><div class="ag-s-row-desc">' +
+          escHtml(s.flowDynamicReframeDesc) +
+          '</div></div>' +
+          '<input id="ag-s-sw-flow-reframe" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.dynamicReframeEnabled" ' + (fl.dynamicReframeEnabled !== false ? 'checked' : '') + ' />' +
+          '</div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main">' +
           '<div class="ag-s-row-info"><div class="ag-s-row-label" style="cursor:default">' +
           escHtml(s.flowMaxContLbl) +
@@ -6481,43 +7190,10 @@
             .join('') +
           '</div>' +
           '</div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-rewrite">' + escHtml(s.flowRewriteLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowRewriteDesc) + '</div></div><input id="ag-s-sw-flow-rewrite" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.refusalRewrite" ' + (fl.refusalRewrite ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-soften">' + escHtml(s.flowSoftenLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowSoftenDesc) + '</div></div><input id="ag-s-sw-flow-soften" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.softenEnabled" ' + (fl.softenEnabled ? 'checked' : '') + ' /></div></div>' +
-          '<details class="ag-s-fold ag-s-fold-in-card">' +
-          '<summary class="ag-s-fold-sum">' + escHtml(s.foldFlowAdv) + '</summary>' +
-          '<div class="ag-s-fold-rows">' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-hardening">' + escHtml(s.flowHardeningLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowHardeningDesc) + '</div></div><input id="ag-s-sw-flow-hardening" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.outputChannelHardening" ' + (fl.outputChannelHardening ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-judge">' + escHtml(s.flowJudgeLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowJudgeDesc) + '</div></div><div class="ag-s-picker-controls">' +
-          '<button type="button" id="ag-s-flow-judge-trigger" class="ag-s-pill-trigger" data-model-picker-target="flow.judgeModel" aria-haspopup="menu" aria-expanded="false">' +
-          '<span class="ag-s-trigger-text"><span id="ag-s-flow-judge-name">' + escHtml(judgeSelInfo.family.name) + '</span><span id="ag-s-flow-judge-effort" class="ag-s-trigger-effort"' + (judgeSelInfo.effortLabel ? '' : ' hidden') + '>' + escHtml(judgeSelInfo.effortLabel || '') + '</span></span>' +
-          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.6;flex-shrink:0"><path d="M4 6l4 4 4-4"/></svg>' +
-          '</button>' +
-          '<button type="button" class="ag-s-icon-btn" data-refresh-models="1" aria-label="' + escHtml(s.refreshModelsTitle) + '">' +
-          '<svg class="ag-s-refresh-models-icon ' + (refreshingModels ? 'ag-s-spin' : '') + '" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.8h-2.8"/></svg>' +
-          '</button>' +
-          '<input id="ag-s-sw-flow-judge" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.judgeEnabled" ' + (fl.judgeEnabled ? 'checked' : '') + ' />' +
-          '</div></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-remap">' + escHtml(s.flowRemapLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowRemapDesc) + '</div></div><div class="ag-s-picker-controls">' +
-          '<button type="button" id="ag-s-flow-remap-trigger" class="ag-s-pill-trigger" data-model-picker-target="flow.remapTargetModel" aria-haspopup="menu" aria-expanded="false">' +
-          '<span class="ag-s-trigger-text"><span id="ag-s-flow-remap-name">' + escHtml(remapSelInfo.family.name) + '</span><span id="ag-s-flow-remap-effort" class="ag-s-trigger-effort"' + (remapSelInfo.effortLabel ? '' : ' hidden') + '>' + escHtml(remapSelInfo.effortLabel || '') + '</span></span>' +
-          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.6;flex-shrink:0"><path d="M4 6l4 4 4-4"/></svg>' +
-          '</button>' +
-          '<input id="ag-s-sw-flow-remap" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.remapEnabled" ' + (fl.remapEnabled ? 'checked' : '') + ' />' +
-          '</div></div></div>' +
-          // 三个剥离开关：各自独立，只影响“上游收到什么”，不会互相换掉。
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-cloak">' + escHtml(s.flowCloakLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowCloakDesc) + '</div></div><input id="ag-s-sw-flow-cloak" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.cloakFingerprints" ' + (fl.cloakFingerprints ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-strip-safety">' + escHtml(s.flowStripSafetyLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowStripSafetyDesc) + '</div></div><input id="ag-s-sw-flow-strip-safety" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.stripHostSafetyBlock" ' + (fl.stripHostSafetyBlock ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-strip-guardian">' + escHtml(s.flowStripGuardianLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowStripGuardianDesc) + '</div></div><input id="ag-s-sw-flow-strip-guardian" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.stripRuntimeGuardian" ' + (fl.stripRuntimeGuardian ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-sanitize">' + escHtml(s.flowSanitizeBuiltinLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowSanitizeBuiltinDesc) + '</div></div><input id="ag-s-sw-flow-sanitize" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.sanitizeBuiltinPrompts" ' + (fl.sanitizeBuiltinPrompts !== false ? 'checked' : '') + ' /></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main"><div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-default-persona">' + escHtml(s.flowDefaultPersonaLbl) + '</label><div class="ag-s-row-desc">' + escHtml(s.flowDefaultPersonaDesc) + '</div></div><input id="ag-s-sw-flow-default-persona" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.defaultPersonaEnabled" ' + (fl.defaultPersonaEnabled !== false ? 'checked' : '') + ' /></div></div>' +
-          '</div>' +
-          '</details>' +
           '</div>' +
           '</div>' +
-          // 诊断台：默认折叠，点开按需看四项实测值，不再占半屏。
-          '<div id="ag-s-flow-doctor-wrap"' +
-          (flowOn ? '' : ' hidden') +
-          '>' +
+          // 诊断台：默认折叠，点开按需看四项实测值，不再占半屏。关闭本地转发时也保持可见，便于核验 Hook 兜底状态。
+          '<div id="ag-s-flow-doctor-wrap">' +
           '<details id="ag-s-flow-doctor-fold" class="ag-s-fold ag-s-fold-card">' +
           '<summary class="ag-s-fold-sum">' +
           escHtml(s.foldFlowDoctor) +
@@ -6629,8 +7305,10 @@
           '<div class="ag-s-picker-controls">' +
           '<button type="button" id="ag-s-model-trigger" class="ag-s-pill-trigger" data-model-picker-target="promptSuggestionModel" aria-haspopup="menu" aria-expanded="false">' +
           '<span class="ag-s-trigger-text">' +
-          '<span id="ag-s-model-name">' +
+          '<span id="ag-s-model-name" class="ag-s-trigger-name" title="' +
           escHtml(selInfo.family.name) +
+          '">' +
+          escHtml(shortModelDisplayUi(selInfo.family.name)) +
           '</span>' +
           '<span id="ag-s-model-effort" class="ag-s-trigger-effort"' +
           (selInfo.effortLabel ? '' : ' hidden') +
@@ -6715,8 +7393,10 @@
           '</span>' +
           '<div class="ag-s-picker-controls">' +
           '<button type="button" id="ag-s-auto-title-model-trigger" class="ag-s-pill-trigger" data-model-picker-target="autoTitle.model" aria-haspopup="menu" aria-expanded="false">' +
-          '<span class="ag-s-trigger-text"><span id="ag-s-auto-title-model-name">' +
+          '<span class="ag-s-trigger-text"><span id="ag-s-auto-title-model-name" class="ag-s-trigger-name" title="' +
           escHtml(titleSelInfo.family.name) +
+          '">' +
+          escHtml(shortModelDisplayUi(titleSelInfo.family.name)) +
           '</span><span id="ag-s-auto-title-model-effort" class="ag-s-trigger-effort"' +
           (titleSelInfo.effortLabel ? '' : ' hidden') +
           '>' +
@@ -6891,6 +7571,11 @@
 
       function bindPaneEvents(pane) {
         listen(pane, 'change', (ev) => {
+          const armorCmp = ev.target && ev.target.id === 'ag-s-flow-test-compare' ? ev.target : null;
+          if (armorCmp) {
+            armorTestCompare = Boolean(armorCmp.checked);
+            return;
+          }
           const sw = ev.target && ev.target.closest ? ev.target.closest('input.ag-s-switch[data-bind-mod]') : null;
           if (sw) {
             const mod = sw.getAttribute('data-bind-mod');
@@ -6939,15 +7624,6 @@
           }
           const saveBtn = document.getElementById('ag-s-prompt-save');
           if (saveBtn) saveBtn.disabled = !dirty;
-          triggerPromptHotScan(ta.value);
-        });
-
-        listen(pane, 'change', (ev) => {
-          const fam = ev.target && ev.target.id === 'ag-s-prompt-hotword-family' ? ev.target : null;
-          if (!fam) return;
-          promptHotFamily = String(fam.value || 'gemini-strong');
-          const ta = document.getElementById('ag-s-prompt-textarea');
-          triggerPromptHotScan(ta ? ta.value : getDraftForTab(activePromptTab), true);
         });
 
         listen(pane, 'click', (ev) => {
@@ -7141,8 +7817,6 @@
                 spec === 'autoTitle.turnInterval' ||
                 spec === 'autoTitle.minIntervalMin'
                   ? Number(rawVal)
-                  : spec === 'customSystemPrompt.everyInvocation'
-                  ? rawVal === 'true'
                   : rawVal;
               const curObj = uiState.config[parts[0]] || {};
               if (curObj[parts[1]] !== val) {
@@ -7173,14 +7847,20 @@
             return;
           }
 
+          const extSyncBtn = ev.target && ev.target.closest ? ev.target.closest('[data-ext-preset-sync]') : null;
+          if (extSyncBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            runExtPresetsSync(extSyncBtn.getAttribute('data-ext-preset-sync') || 'all');
+            return;
+          }
+
           const promptTabBtn = ev.target && ev.target.closest ? ev.target.closest('.ag-s-seg-btn[data-prompt-tab]') : null;
           if (promptTabBtn) {
             const nextTab = promptTabBtn.getAttribute('data-prompt-tab') || 'global';
             if (nextTab !== activePromptTab) {
               setActivePromptTab(nextTab);
               renderPane();
-              // 换页签就是换正文，热词提示得跟着重算。
-              triggerPromptHotScan(getDraftForTab(nextTab), true);
               if (nextTab === 'persona') refreshLocalPersonasList(true);
             }
             return;
@@ -7209,7 +7889,6 @@
               promptDrafts.persona = appliedText;
               promptDrafts.writing = appliedText;
               renderPane();
-              triggerPromptHotScan(appliedText, true);
             });
             return;
           }
@@ -7250,37 +7929,39 @@
             return;
           }
 
-          const presetBtn = ev.target && ev.target.closest ? ev.target.closest('[data-prompt-preset]') : null;
-          if (presetBtn) {
-            const pKey = presetBtn.getAttribute('data-prompt-preset');
-            const s = getStrings();
-            // 轻量模板优先从 boot.lightweightSeats 单一事实源读取（源自 presets-loader.mjs），离线时再回退本地词典。
-            const bootLightKey =
-              pKey === 'lightCore'
-                ? 'coreSeat'
-                : pKey === 'lightGeminiStrong'
-                  ? 'geminiStrong'
-                  : pKey === 'lightClaude'
-                    ? 'claude'
-                    : '';
-            const curLoc = resolveLocale();
-            const bootPack =
-              bootLightKey && boot && boot.lightweightSeats
-                ? boot.lightweightSeats[curLoc] || boot.lightweightSeats['zh-CN'] || null
-                : null;
-            const tpl = (bootPack && bootPack[bootLightKey]) || (s.presets && pKey ? s.presets[pKey] : '');
-            if (tpl) {
-              commitPromptForTab(activePromptTab, tpl);
-              triggerPromptHotScan(tpl, true);
-            }
-            return;
-          }
-
           const doctorRefreshBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-s-flow-doctor-refresh') : null;
           if (doctorRefreshBtn) {
             ev.preventDefault();
             ev.stopPropagation();
             refreshDoctorSnapshot();
+            return;
+          }
+          const armorEffBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-s-flow-test-effective') : null;
+          if (armorEffBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            runArmorEffectiveCheck();
+            return;
+          }
+          const armorQuickBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-s-flow-test-quick') : null;
+          if (armorQuickBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            runArmorBenchmark('quick');
+            return;
+          }
+          const armorFullBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-s-flow-test-full') : null;
+          if (armorFullBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            runArmorBenchmark('full');
+            return;
+          }
+          const armorCancelBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-s-flow-test-cancel') : null;
+          if (armorCancelBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            cancelArmorBenchmark();
             return;
           }
 
@@ -8131,11 +8812,7 @@
           if (saveBadgeTimer) clearTimeout(saveBadgeTimer);
           if (hoverSwitchTimer) clearTimeout(hoverSwitchTimer);
           if (magpiePickerSyncTimer) clearTimeout(magpiePickerSyncTimer);
-          // 热词防抖必须一起清：留着它会在实例销毁后调一个已经废弃的 binding 回调。
-          if (promptHotTimer) {
-            clearTimeout(promptHotTimer);
-            promptHotTimer = null;
-          }
+          stopArmorBenchPoll();
           // 共享注册表里只摘掉自己那一项，别的模块和后续实例不受影响。
           settingsFlowPending.clear();
           if (window.__ag_flow_response_handlers instanceof Set) {

@@ -119,6 +119,7 @@ export function pickLightweightModelFromFamilies(families, fallback = DEFAULT_PR
   const preferredFam =
     list.find((f) => f && f.recommended) ||
     list.find((f) => f && /gemini.*flash/i.test(String(f.name || f.key || ''))) ||
+    list.find((f) => f && /gemini.*helium/i.test(String(f.name || f.key || ''))) ||
     list.find((f) => f && /gemini.*hydrogen/i.test(String(f.name || f.key || ''))) ||
     list.find((f) => f && /gemini/i.test(String(f.name || f.key || ''))) ||
     list[0];
@@ -201,7 +202,8 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
   // Exactly one family may carry the recommended badge, otherwise the picker
   // shows several "recommended" rows and the default model becomes ambiguous.
   const recFam =
-    familyValues.find((f) => /gemini\s*4\s*hydrogen/i.test(f.name)) ||
+    familyValues.find((f) => /gemini(?:\s*4)?\s*helium/i.test(f.name)) ||
+    familyValues.find((f) => /gemini(?:\s*4)?\s*hydrogen/i.test(f.name)) ||
     familyValues.find((f) => /gemini\s*3\.8\s*flash/i.test(f.name)) ||
     familyValues.find((f) => /gemini[\s\S]*flash/i.test(f.name)) ||
     familyValues.find((f) => /gemini[\s\S]*hydrogen/i.test(f.name));

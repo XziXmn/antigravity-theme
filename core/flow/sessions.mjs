@@ -432,13 +432,28 @@ export function createFlowSessionStore({
     };
   }
 
-  function observeOutcome(origTrajectoryId, { verdict = 'pass', actions = [], model = '', ms = 0, detail = '' } = {}) {
+  function observeOutcome(
+    origTrajectoryId,
+    { verdict = 'pass', actions = [], model = '', ms = 0, detail = '', diag = null } = {}
+  ) {
     const key = String(origTrajectoryId || '__global__').trim() || '__global__';
     const now = nowFn();
     const st = liveRuntime(key, now) || freshRuntime(key, now);
     st.lastVerdict = verdict;
     st.lastActions = Array.isArray(actions) ? actions.slice(-8) : [];
     st.lastDetail = String(detail || '');
+    if (diag && typeof diag === 'object') {
+      st.lastDiag = {
+        channel: String(diag.channel || 'none'),
+        position: String(diag.position || 'none'),
+        injectedChars: Number(diag.injectedChars || 0),
+        autoPresets: Array.isArray(diag.autoPresets) ? diag.autoPresets.slice(0, 6) : [],
+        personaSource: String(diag.personaSource || 'none'),
+        personaName: String(diag.personaName || ''),
+        sanitizedCount: Number(diag.sanitizedCount || 0),
+        hostStrippedBlocks: Number(diag.hostStrippedBlocks || 0)
+      };
+    }
     st.model = String(model || '');
     st.ms = Number(ms) || 0;
     st.updatedAt = now;

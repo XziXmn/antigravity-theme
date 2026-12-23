@@ -20,7 +20,7 @@ const MODEL_PRICING_TABLE = [
   { match: /sonnet/i, input: 3.0, cacheRead: 0.3, output: 15.0 },
   { match: /haiku/i, input: 0.8, cacheRead: 0.08, output: 4.0 },
   { match: /neon|2\.5[- ]?pro|ultra/i, input: 1.25, cacheRead: 0.31, output: 10.0 },
-  { match: /hydrogen|carbon|argon/i, input: 1.25, cacheRead: 0.31, output: 10.0 },
+  { match: /hydrogen|helium|carbon|argon/i, input: 1.25, cacheRead: 0.31, output: 10.0 },
   { match: /flash/i, input: 0.15, cacheRead: 0.0375, output: 0.6 },
   { match: /gpt[-_ ]?oss|120b/i, input: 0.5, cacheRead: 0.125, output: 1.5 }
 ];
@@ -134,7 +134,7 @@ export function classifyModelQuotaPool(modelName = '', actualModelId = '') {
   if (s.includes('claude') || s.includes('gpt') || s.includes('opus') || s.includes('sonnet') || s.includes('haiku') || s.includes('120b')) {
     return 'claude-gpt';
   }
-  if (s.includes('gemini') || s.includes('neon') || s.includes('hydrogen') || s.includes('carbon') || s.includes('argon') || s.includes('flash') || s.includes('pro')) {
+  if (s.includes('gemini') || s.includes('neon') || s.includes('hydrogen') || s.includes('helium') || s.includes('carbon') || s.includes('argon') || s.includes('flash') || s.includes('pro')) {
     return 'gemini';
   }
   return 'other';
