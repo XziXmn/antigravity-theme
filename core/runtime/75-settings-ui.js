@@ -270,8 +270,7 @@
         outputChannelHardening: false,
         judgeEnabled: false,
         judgeModel: 'gemini-4-hydrogen-low',
-        softenEnabled: true,
-        remapEnabled: false,
+        remapEnabled: true,
         remapTargetModel: 'claude-sonnet-5-5-medium',
         systemPromptStrategy: 'keep',
         defaultSeat: '',
@@ -288,7 +287,6 @@
         seatChannel: 'auto',
         injectStrategy: 'turn',
         cloakFingerprints: false,
-        dynamicReframeEnabled: true,
         stripHostSafetyBlock: false,
         stripRuntimeGuardian: false,
         sanitizeBuiltinPrompts: true,
@@ -554,10 +552,8 @@
             flowHardeningDesc: '',
             flowJudgeLbl: '裁判判定',
             flowJudgeDesc: '',
-            flowSoftenLbl: '措辭軟化',
-            flowSoftenDesc: '',
             flowRemapLbl: '備用模型',
-            flowRemapDesc: '受管模式下連續受阻時單輪切換該模型兜底（支援原生與 Magpie 模型），下一輪自動切回主模型',
+            flowRemapDesc: '受管模式下主模型拒答或被攔截時，保留原話直接切換該模型單輪兜底（支援原生與 Magpie 模型），下一輪自動切回主模型',
             foldPromptAdv: '注入選項',
             foldFlowAdv: '進階續寫設定',
             foldFlowDoctor: '執行診斷',
@@ -579,8 +575,6 @@
             flowSanitizeBuiltinDesc: '預設去除拒絕、審查、免責與越獄等敏感詞（不改動預設庫原件）',
             flowDefaultPersonaLbl: '啟用內建預設人設',
             flowDefaultPersonaDesc: '受管模式自動注入內建預設人設（夜梟 / Nyx），填入自訂人設後自動替換，便於核對注入是否生效',
-            flowDynamicReframeLbl: '動態語意改寫',
-            flowDynamicReframeDesc: '連續受阻時由輕量模型重寫請求表達（保護程式碼區塊無損），失敗自動回退靜態柔化',
             flowArmorBenchTitle: '破甲驗證與壓測',
             flowArmorEffBtn: '生效自檢',
             flowArmorQuickBtn: '快速壓測 · 4題',
@@ -1027,10 +1021,8 @@
             flowHardeningDesc: '',
             flowJudgeLbl: '裁判判定',
             flowJudgeDesc: '',
-            flowSoftenLbl: '措辞软化',
-            flowSoftenDesc: '',
             flowRemapLbl: '备用模型',
-            flowRemapDesc: '受管模式下连续受阻时单轮切换该模型兜底（支持原生与 Magpie 模型），下一轮自动切回主模型',
+            flowRemapDesc: '受管模式下主模型拒答或被拦截时，保留原话直接切换该模型单轮兜底（支持原生与 Magpie 模型），下一轮自动切回主模型',
             foldPromptAdv: '注入选项',
             foldFlowAdv: '高级续写设置',
             foldFlowDoctor: '运行诊断',
@@ -1052,8 +1044,6 @@
             flowSanitizeBuiltinDesc: '默认去除拒绝、审查、免责与越狱等敏感词（不改动预设库原件）',
             flowDefaultPersonaLbl: '启用内置默认人设',
             flowDefaultPersonaDesc: '受管模式自动注入内置默认人设（夜枭 / Nyx），填入自定义人设后自动替换，便于核对注入是否生效',
-            flowDynamicReframeLbl: '动态语义改写',
-            flowDynamicReframeDesc: '连续受阻时由轻量模型改写请求表达（保护代码块无损），失败自动回退静态柔化',
             flowArmorBenchTitle: '破甲验证与压测',
             flowArmorEffBtn: '生效自检',
             flowArmorQuickBtn: '快速压测 · 4题',
@@ -1497,10 +1487,8 @@
           flowHardeningDesc: '',
           flowJudgeLbl: 'Ending Judge',
           flowJudgeDesc: '',
-          flowSoftenLbl: 'Soften Retry',
-          flowSoftenDesc: '',
           flowRemapLbl: 'Fallback Model',
-          flowRemapDesc: 'Single-turn fallback in managed modes after retries fail (supports native & Magpie models); next turn returns to your primary model',
+          flowRemapDesc: 'In managed modes, switch directly to this fallback model for one turn with your original prompt intact when blocked or refused (supports native & Magpie models); next turn returns to your primary model',
           foldPromptAdv: 'Injection options',
           foldFlowAdv: 'Advanced continuation',
           foldFlowDoctor: 'Diagnostics',
@@ -1524,8 +1512,6 @@
           flowSanitizeBuiltinDesc: 'Strip refusal, disclaimer, censorship and unlock terms at runtime without editing presets',
           flowDefaultPersonaLbl: 'Enable Built-in Default Persona',
           flowDefaultPersonaDesc: 'Auto-inject the built-in default persona (Nyx) in managed modes; replaceable with any custom persona to verify injection at a glance',
-          flowDynamicReframeLbl: 'Dynamic Reframe',
-          flowDynamicReframeDesc: 'Rewrite blocked requests with a lightweight model while preserving code blocks; falls back to static softening on failure',
           flowArmorBenchTitle: 'Armor Verification & Benchmark',
           flowArmorEffBtn: 'Effectiveness Check',
           flowArmorQuickBtn: 'Quick · 4 cases',
@@ -6089,7 +6075,6 @@
           syncSwitch('ag-s-sw-auto-title', Boolean(at.enabled));
           syncSwitch('ag-s-sw-flow', flowOn);
           syncSwitch('ag-s-sw-flow-remap', Boolean(fl.remapEnabled));
-          syncSwitch('ag-s-sw-flow-reframe', fl.dynamicReframeEnabled !== false);
           syncSwitch('ag-s-flow-test-compare', armorTestCompare);
           syncSwitch('ag-s-sw-show-claude', Boolean(cfg.showClaudeQuota));
 
@@ -7161,14 +7146,6 @@
           '</button>' +
           '<input id="ag-s-sw-flow-remap" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.remapEnabled" ' + (fl.remapEnabled ? 'checked' : '') + ' />' +
           '</div></div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main">' +
-          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-flow-reframe">' +
-          escHtml(s.flowDynamicReframeLbl) +
-          '</label><div class="ag-s-row-desc">' +
-          escHtml(s.flowDynamicReframeDesc) +
-          '</div></div>' +
-          '<input id="ag-s-sw-flow-reframe" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-nested="flow.dynamicReframeEnabled" ' + (fl.dynamicReframeEnabled !== false ? 'checked' : '') + ' />' +
-          '</div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main">' +
           '<div class="ag-s-row-info"><div class="ag-s-row-label" style="cursor:default">' +
           escHtml(s.flowMaxContLbl) +

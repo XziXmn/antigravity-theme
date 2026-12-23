@@ -968,7 +968,7 @@ test('429 cooldown: one rate-limited model never blocks another', async () => {
       defaultSeat: 'DEFAULT_SEAT',
       judgeEnabled: false,
       refusalRewrite: false,
-      softenEnabled: false,
+      remapEnabled: false,
       // 续写会让同一份请求再打几次上游，计数断言就失去意义了。
       maxContinuations: 0
     }),

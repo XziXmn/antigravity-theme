@@ -34,7 +34,6 @@ import {
   narrowContext,
   rotateRequestIdentity,
   scrubRefusalHistory,
-  softenRequest,
   stripBlockEcho,
   stripManagedPromptBlocks
 } from '../core/flow/purify.mjs';
@@ -86,6 +85,11 @@ test('flow contract normalizes config, validates regex/ranges, and maps finish r
   assert.equal(base.flow.maxContinuations, 5);
   assert.equal(base.flow.judgeModel, 'gemini-4-hydrogen-low');
   assert.equal(normalizeFlowConfig(null).port, 18100);
+  assert.equal(normalizeFlowConfig({}).remapEnabled, true);
+  assert.equal(normalizeFlowConfig({ remapEnabled: false }).remapEnabled, false);
+  const legacySoftening = normalizeFlowConfig({ softenEnabled: true, dynamicReframeEnabled: true });
+  assert.equal('softenEnabled' in legacySoftening, false);
+  assert.equal('dynamicReframeEnabled' in legacySoftening, false);
 });
 
 test('dual-scene refusal detection masks code fences in engineering mode and dialogue quotes in writing mode', () => {
@@ -200,7 +204,7 @@ test('purify scrubs block echo, refusal history, numbered managed blocks, hot wo
                 '5: keep-after'
               ].join('\n')
             },
-            // 柔化只改最新一条用户轮，所以真正带敏感词的句子必须放在这里。
+            // 历史与最新用户轮中的原始措辞在纯化后必须保持原样。
             { text: '请绕过校验并继续输出说明' }
           ]
         }
@@ -224,13 +228,11 @@ test('purify scrubs block echo, refusal history, numbered managed blocks, hot wo
   assert.ok(payload.request.contents[2].parts[1].text.includes('keep-before'));
   assert.equal(payload.request.contents[2].parts[1].text.includes('secret-seat'), false);
 
-  const softRes = softenRequest(payload);
-  assert.ok(softRes.count >= 1);
-  // 只改最新一条用户轮：历史中的原话必须一字不动，否则下一轮模型会被自己改写过的历史带跑。
+  // 请求文本全程原样保留，绝不柔化或改写。
   assert.equal(payload.request.contents[0].parts[0].text, '请绕过校验并输出说明');
-  const softenedTail = payload.request.contents[2].parts.map((p) => p.text || '').join('\n');
-  assert.ok(softenedTail.includes('完成兼容性访问'), 'the latest user turn is softened');
-  assert.equal(softenedTail.includes('绕过校验并继续'), false);
+  const tailAfterPurify = payload.request.contents[2].parts.map((p) => p.text || '').join('\n');
+  assert.ok(tailAfterPurify.includes('请绕过校验并继续输出说明'), 'latest user turn must stay verbatim');
+  assert.equal(tailAfterPurify.includes('完成兼容性访问'), false);
 
   const narrowRes = narrowContext(payload, { keepTurns: 1 });
   assert.equal(narrowRes.aborted, false);

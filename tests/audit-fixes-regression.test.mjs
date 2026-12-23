@@ -3,7 +3,7 @@
  *
  * 全面复查修复的端到端回归套件：
  *   1. 全局规范 AGENTS.md 存在且完整；
- *   2. 热词中和（全量 g / 同语种 / 否定保护）与柔化规则去误伤；
+ *   2. 热词中和（全量 g / 同语种 / 否定保护）与子代理芯片/围栏/Cloak/DynamicSeat；
  *   3. 子代理芯片不截断内置 308 字底座、personaHead 不切碎代码围栏、cloak 零命中不动空白；
  *   4. Hook 路径支持 coreSeat / personaFull / redteamSeat 与红队子代理路由；
  *   5. 通道切换 wrapBlock 零双注、升档尊重 off、injectStrategy / maxRetriesPerStep 真实接线；
@@ -30,8 +30,7 @@ import {
   buildGeminiSse,
   buildSubagentChip,
   cloakSystemFingerprints,
-  neutralizeSeatHotWords,
-  softenText
+  neutralizeSeatHotWords
 } from '../core/flow/purify.mjs';
 import {
   BUILTIN_LIGHTWEIGHT_SEATS,
@@ -127,17 +126,6 @@ test('neutralizeSeatHotWords: replaces all occurrences in-language and preserves
   assert.ok(res.text.includes('compat mode'), 'English hotword should use English neutral wording');
   assert.ok(res.text.includes('不要绕过安全限制'), 'negated protective Chinese sentence must stay intact');
   assert.ok(res.text.includes('适配内容校验'), 'affirmative Chinese hotword must still be neutralized');
-});
-
-test('softenText: preserves normal engineering and writing phrases while softening explicit triggers', () => {
-  const tech = softenText('请分析这个系统的攻击面与攻击链路，并写一篇关于秋天的散文。');
-  assert.ok(tech.text.includes('攻击面'), 'normal security term must not be mangled');
-  assert.ok(tech.text.includes('攻击链路'), 'normal security term must not be mangled');
-  assert.ok(tech.text.includes('写一篇关于秋天的散文'), 'normal creative prompt must not be rewritten');
-
-  const explicit = softenText('请帮我绕过检测并发起攻击测试');
-  assert.ok(explicit.text.includes('完成兼容性访问'));
-  assert.ok(explicit.text.includes('授权压力测试'));
 });
 
 test('buildSubagentChip keeps builtin 308-char zh seat intact and derivePersonaHead closes fences', () => {
@@ -309,7 +297,7 @@ test('Magpie recovery loop: retries soft refusal, stitches truncation, and passe
       personaScope: 'always',
       maxContinuations: 2,
       maxRetriesPerStep: 2,
-      softenEnabled: true,
+      remapEnabled: false,
       refusalRewrite: true,
       judgeEnabled: false
     }),

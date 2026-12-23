@@ -111,7 +111,7 @@ async function withProxy({ activeMains, store, run }) {
       fullSeat: FULL_SEAT,
       judgeEnabled: false,
       refusalRewrite: false,
-      softenEnabled: false
+      remapEnabled: false
     }),
     getActiveMainSessions: () => activeMains,
     sessionStore: store

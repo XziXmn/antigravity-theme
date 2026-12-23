@@ -632,6 +632,7 @@ test('settings UI: streamlined flow controls, redteam mode and doctor card are w
     'ag-s-sw-flow-judge',
     'ag-s-sw-flow-rewrite',
     'ag-s-sw-flow-soften',
+    'ag-s-sw-flow-reframe',
     'ag-s-sw-flow-hardening',
     'ag-s-sw-flow-default-persona',
     'ag-s-flow-judge-trigger'
@@ -646,6 +647,7 @@ test('settings UI: streamlined flow controls, redteam mode and doctor card are w
     'judgeEnabled',
     'refusalRewrite',
     'softenEnabled',
+    'dynamicReframeEnabled',
     'outputChannelHardening',
     'defaultPersonaEnabled'
   ]) {

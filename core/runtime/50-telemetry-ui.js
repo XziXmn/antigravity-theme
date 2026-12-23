@@ -393,7 +393,7 @@
     }
     if (
       m !== 'default' &&
-      (acts.includes('dynamic-reframe') || acts.includes('staging-rewrite')) &&
+      acts.includes('staging-rewrite') &&
       (v === 'staged' || v === 'pass' || v === 'continued')
     ) {
       return { kind: 'reframed', text: statusMap.reframed || 'Reframed', className: 'is-reframed' };

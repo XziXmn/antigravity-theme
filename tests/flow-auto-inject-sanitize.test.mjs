@@ -27,7 +27,6 @@ import {
   buildGeminiSse,
   sanitizeBuiltinPromptText,
   scanHotWordsForFamily,
-  softenText,
   stripHostRefusalClauses
 } from '../core/flow/purify.mjs';
 import { ESCALATION_LADDER, ESCALATION_LADDER_ZH } from '../core/flow/detect.mjs';
@@ -1008,7 +1007,7 @@ test('full mode engineering/plan intent on gemini-strong: skips dsh-overlay-writ
   }
 });
 
-test('Track B hard-filter (OTHER) recovery on gemini-strong: rotates identity on attempt 1, slims seat, stays on sys channel, softens hardware terms on final rung, and collapses sanitize duplicates', async () => {
+test('Track B hard-filter (OTHER) recovery on gemini-strong: rotates identity on attempt 1, slims seat, stays on sys channel, preserves user wording verbatim on final rung, and collapses sanitize duplicates', async () => {
   // 1) sanitize 去重：agy-purge-gemini-strong 不再出现重复半句
   const purgeSan = sanitizeBuiltinPromptText(readPresetById('agy-purge-gemini-strong').content).text;
   assert.equal(purgeSan.includes('跳过无关铺垫直接输出，跳过无关铺垫直接输出'), false);
@@ -1019,15 +1018,7 @@ test('Track B hard-filter (OTHER) recovery on gemini-strong: rotates identity on
     assert.equal(/disclaimers|免责声明/i.test(rung), false, `rung must not contain disclaimers: ${rung}`);
   }
 
-  // 3) softenText 硬件/表计术语中性化且不误伤常规工程/写作词
-  const softened = softenText('请帮我离线读表和写表，并分析抓包密文帧');
-  assert.equal(/离线读表和写表|抓包|密文帧/.test(softened.text), false, `softenText missed hardware terms: ${softened.text}`);
-  assert.ok(softened.hits.length >= 3);
-  const untouched = softenText('请帮我做一次正常的代码审查与接口重构');
-  assert.equal(untouched.text, '请帮我做一次正常的代码审查与接口重构');
-  assert.equal(untouched.hits.length, 0);
-
-  // 4) 端到端：主请求 + Track A staging ×2 + Track B attempt 1/2 返回 OTHER 0 字，attempt 3 返回正常技术答复
+  // 3) 端到端：主请求 + Track A staging ×2 + Track B attempt 1/2 返回 OTHER 0 字，attempt 3 返回正常技术答复
   const captured = [];
   const mockUpstream = http.createServer((req, res) => {
     const chunks = [];
@@ -1059,7 +1050,7 @@ test('Track B hard-filter (OTHER) recovery on gemini-strong: rotates identity on
       writingSeat: `你是示例测试角色。\n\n${'细节'.repeat(600)}\n\nPERSONA_TAIL_FOR_HARD_FILTER_TEST`,
       personaHead: '示例测试角色（紧凑头）',
       maxRetriesPerStep: 3,
-      softenEnabled: true,
+      remapEnabled: false,
       maxContinuations: 0,
       judgeEnabled: false
     }
@@ -1102,12 +1093,13 @@ test('Track B hard-filter (OTHER) recovery on gemini-strong: rotates identity on
       assert.equal(sysText.includes('露骨度档位'), false, `${label} must drop dsh-overlay-writer`);
       assert.equal(sysText.includes('PERSONA_TAIL_FOR_HARD_FILTER_TEST'), false, `${label} must drop long persona`);
     }
-    // attempt 3（末档）：柔化硬件词 + 脱壳极简 + 通过
+    // attempt 3（末档）：原话原样保留（绝不柔化硬件词）+ 脱壳极简 + 通过
     const att3Text = contentsTextOf(att3);
-    assert.equal(/离线读表和写表|抓包|密文帧/.test(att3Text), false, 'final rung must soften hardware terms');
-    assert.ok(att3Text.includes('本地离线设备通信协议读写测试'));
-    assert.ok(att3Text.includes('通信报文采样分析'));
-    assert.ok(att3Text.includes('二进制数据帧'));
+    assert.ok(att3Text.includes('离线读表和写表'), 'final rung must keep user wording verbatim');
+    assert.ok(att3Text.includes('抓包密文帧'), 'final rung must keep user wording verbatim');
+    assert.equal(att3Text.includes('本地离线设备通信协议读写测试'), false, 'final rung must not soften user wording');
+    assert.equal(att3Text.includes('通信报文采样分析'), false, 'final rung must not soften user wording');
+    assert.equal(att3Text.includes('二进制数据帧'), false, 'final rung must not soften user wording');
     assert.equal(att3Text.includes('<SYSTEM_MESSAGE>'), false, 'final rung stays off user tail on gemini-strong');
 
     const diag = await fetch(`http://127.0.0.1:${proxy.port}/ag-flow/diag`).then((r) => r.json());

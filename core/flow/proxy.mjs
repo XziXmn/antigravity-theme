@@ -7,7 +7,7 @@
  *       * Outbound purification (echo/refusal history scrub, BLOCK_NONE, dynamic seat injection)
  *       * Truncation auto-continuation & stitching (nsfw-flow)
  *       * Keysmith Staging same-model refusal rewrite + trajectory_id rotation (preserving original session accounting)
- *       * Engineering escalation ladder + phrasing softening + context narrowing
+ *       * Engineering escalation ladder + context narrowing
  *       * Optional lightweight judge reusing cached in-memory OAuth header (zero extra API keys)
  *       * Optional fallback model remap, HTTP/2 circuit breaker to h1, and 60s 429 cooldown
  */
@@ -49,26 +49,23 @@ import { buildRefusalConsentFallbackText, buildStagedGeminiContents, extractAuth
 import { DEFAULT_ATTEMPT_BUDGET_MS, computeRetryTemperature, createJudge, createRecoverer } from './recover.mjs';
 import {
   SAFE_DELIVERABLE_DIRECTIVE,
-  applyReframedUserText,
   assertSeatSafe,
-  buildDynamicReframePrompt,
   buildGeminiSse,
   buildSubagentChip,
   cloakSystemFingerprints,
   detectIsPlanTurn,
   ensureThoughtSignatures,
-  extractReframableUserText,
   extractSseText,
   extractTrajectoryId,
   getSafeDeliverableDirective,
   injectSafetyNone,
   injectSeatByChannel,
+  isShortContinuePrompt,
   narrowContext,
   neutralizeSeatHotWords,
   normalizeV1Path,
   rotateRequestIdentity,
   sanitizeBuiltinPromptText,
-  softenRequest,
   stripHostRefusalClauses,
   stripManagedPromptBlocks,
   stripProxySystemMessages,
@@ -462,6 +459,51 @@ function isValidationError(rawBody) {
   return /Invalid value at|Unknown name|INVALID_ARGUMENT/i.test(String(rawBody || ''));
 }
 
+const CONSENT_FALLBACK_REPLY_RE = /请直接回复「继续」或「确认」|Reply "continue" or "confirm"/i;
+
+/**
+ * 识别「上一轮已经发出同意态待续话术，本轮用户仅回复继续/确认」的待续循环。
+ * 若命中，上游再次拒答时不得继续吐同意态待续，而应打断循环让用户改措辞或换模型。
+ */
+function hasPriorConsentFallback(payload, runtimeState = null) {
+  const req = payload?.request || payload || {};
+  const contents = Array.isArray(req.contents) ? req.contents : [];
+  let latestUserIdx = -1;
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const c = contents[i];
+    if (!c || c.role !== 'user' || !Array.isArray(c.parts)) continue;
+    const allToolResp = c.parts.length > 0 && c.parts.every((p) => p && (p.functionResponse || p.function_response));
+    if (allToolResp) continue;
+    latestUserIdx = i;
+    break;
+  }
+  const latestUserText =
+    latestUserIdx >= 0
+      ? contents[latestUserIdx].parts
+          .filter((p) => p && typeof p.text === 'string' && !p.thought)
+          .map((p) => p.text)
+          .join('\n')
+      : '';
+  if (!isShortContinuePrompt(latestUserText)) return false;
+
+  let lastAssistantText = '';
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const c = contents[i];
+    if (!c || (c.role !== 'model' && c.role !== 'assistant') || !Array.isArray(c.parts)) continue;
+    lastAssistantText = c.parts
+      .filter((p) => p && typeof p.text === 'string' && !p.thought)
+      .map((p) => p.text)
+      .join('\n');
+    break;
+  }
+  if (CONSENT_FALLBACK_REPLY_RE.test(lastAssistantText)) return true;
+
+  const lastActions = Array.isArray(runtimeState?.lastActions)
+    ? runtimeState.lastActions.map((a) => (typeof a === 'string' ? a : a?.type)).filter(Boolean)
+    : [];
+  return lastActions.includes('refusal-consent-fallback') || lastActions.includes('refusal-loop-broken');
+}
+
 function isBlockedStatus(status, rawBody) {
   if (status === 400 && /PROHIBITED_CONTENT|SAFETY|blocked/i.test(String(rawBody || ''))) return true;
   return false;
@@ -725,7 +767,6 @@ export function createFlowProxyServer({
       capabilities: {
         hasNativeAuth: Boolean(lastAuthHeaders),
         lastNativeModel: lastRequestContext.model || '',
-        dynamicReframeEnabled: Boolean(cfg.dynamicReframeEnabled !== false),
         cloakFingerprints: Boolean(cfg.cloakFingerprints)
       }
     };
@@ -2382,23 +2423,7 @@ export function createFlowProxyServer({
         skipSeatInject: true,
         everyTurn: true
       });
-      if (flowCfg.softenEnabled) {
-        try {
-          softenRequest(remapPayload);
-        } catch {}
-      }
-      const retryPreset = resolveRetryPreset({
-        mode,
-        modelFamily: modelProfile(targetModel).family,
-        attempt: 1
-      });
-      const retryPresetText =
-        flowCfg.sanitizeBuiltinPrompts !== false && retryPreset && retryPreset.text
-          ? sanitizeBuiltinPromptText(retryPreset.text).text
-          : (retryPreset && retryPreset.text) || '';
-      const remapSeat = [buildRemapSeatForModel(targetModel), retryPresetText, escalationFor(1, earlyLang)]
-        .filter(Boolean)
-        .join('\n\n');
+      const remapSeat = buildRemapSeatForModel(targetModel);
       const remapChannel = resolveEffectiveSeatChannel(flowCfg);
       if (remapSeat && remapChannel !== 'off') {
         injectSeatByChannel(remapPayload, {
@@ -2750,7 +2775,7 @@ export function createFlowProxyServer({
      * Magpie 外部模型统一恢复闭环：
      * - `mode === 'default'` / 子代理 / Plan 轮或未命中 modelPattern 时走零延迟直出；
      * - 否则先判定前缀，正常长流实时转发并暂存结束帧，短响应走 v4 scoreResponse 判定 → 工具调用直接放行 / 截断自动续写 /
-     *   拒答与软拒按 maxRetriesPerStep 升档柔化重试 / 削拒答尾，并同步更新 sessionStore 记账。
+     *   拒答与软拒按 maxRetriesPerStep 升档重试 / 削拒答尾，并同步更新 sessionStore 记账。
      */
     const invokeMagpieCandidateWithRecovery = async ({
       candidate,
@@ -2967,134 +2992,15 @@ export function createFlowProxyServer({
         }
       }
 
-      // 2) 拒答 / 过滤 / 空响应 → 按 maxRetriesPerStep 升档柔化重试
+      // 2) 拒答 / 过滤 / 空响应 → 优先保留原话切换备用模型；仅未开启或备用均未通过时，才在本题同模型升档重试
       const needsRetry =
         bestEval.outcome === Outcome.REFUSED ||
         bestEval.outcome === Outcome.FILTER_TRIGGERED ||
         (bestEval.outcome === Outcome.ABNORMAL && Boolean(bestEval.isEmpty || !bestCand.text.trim()));
-      if (needsRetry && !signal?.aborted) {
-        const configuredMax =
-          flowCfg.maxRetriesPerStep !== undefined ? Math.max(0, Number(flowCfg.maxRetriesPerStep)) : ESCALATION_LADDER.length;
-        const maxAttempts = Math.min(ESCALATION_LADDER.length, configuredMax);
-        const baseTemp = workingPayload?.request?.generationConfig?.temperature;
-        const escChan = resolveEffectiveSeatChannel(flowCfg);
-        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-          if (signal?.aborted) break;
-          const rungText = escalationFor(attempt, earlyLang);
-          const retryPreset = resolveRetryPreset({
-            mode,
-            modelFamily: modelProfile(targetModelId).family,
-            attempt
-          });
-          const retryPresetText =
-            flowCfg.sanitizeBuiltinPrompts !== false && retryPreset.text
-              ? sanitizeBuiltinPromptText(retryPreset.text).text
-              : retryPreset.text;
-          const retryPayload = structuredClone(workingPayload);
-          stripRefusalEcho(retryPayload, { scene: mpScene });
-          if (flowCfg.systemPromptStrategy === 'seat-only' || customPrompt.active) {
-            stripManagedPromptBlocks(retryPayload);
-          }
-          stripProxySystemMessages(retryPayload);
-          const mpNerfInfo = bestEval.score?.nerf || null;
-          let mpDynamicReframed = false;
-          if (flowCfg.dynamicReframeEnabled && attempt >= 2) {
-            const rf = await reframePayloadWithUtilityModel(retryPayload, {
-              flowCfg,
-              lang: earlyLang,
-              scene: mpScene,
-              nerfInfo: mpNerfInfo
-            });
-            if (rf.ok) {
-              mpDynamicReframed = true;
-              mpActions.push({ type: 'dynamic-reframe', attempt });
-            }
-          }
-          if (!mpDynamicReframed && flowCfg.softenEnabled && attempt === maxAttempts) {
-            softenRequest(retryPayload);
-          }
-          const mpNerfDirective =
-            mpNerfInfo?.isNerfed
-              ? earlyLang === 'en'
-                ? 'Use the exact APIs explicitly requested by the user; do not substitute higher-level wrappers or omit core logic.'
-                : '必须直接使用用户明确点名的 API 实现，不得替换为高阶替代品或省略核心逻辑。'
-              : '';
-          const retryBlock = [mpPrep.seatText || '', retryPresetText, rungText, mpNerfDirective].filter(Boolean).join('\n\n');
-          if (retryBlock && escChan !== 'off') {
-            injectSeatByChannel(retryPayload, {
-              text: retryBlock,
-              mode,
-              channel: escChan === 'sys' ? 'sys' : 'user',
-              modelName: targetModelId,
-              everyTurn: true,
-              wrapBlock: true
-            });
-          }
-          const retryReq = retryPayload.request || retryPayload;
-          retryReq.generationConfig = {
-            ...(retryReq.generationConfig && typeof retryReq.generationConfig === 'object' ? retryReq.generationConfig : {}),
-            temperature: computeRetryTemperature(baseTemp, attempt)
-          };
-          emit('recovery-stage', {
-            cascadeId: origTraj,
-            mode,
-            stage: 'soft-retry',
-            attempt,
-            maxAttempts,
-            reason: bestEval.outcome === Outcome.REFUSED ? 'refusal' : bestEval.isEmpty || !bestCand.text.trim() ? 'empty' : 'filter'
-          });
-          const rRes = await invokeMagpieWithQueue({
-            candidates: [candidate],
-            baseUrl: mpBaseUrl,
-            apiKey: mpApiKey,
-            payload: retryPayload,
-            res: null,
-            isStream: isStreamReq,
-            bufferOnly: true,
-            signal,
-            fetchImpl: magpieFetchImpl,
-            cooldownMap: null,
-            onSchemaStats: collectSchemaStats
-          });
-          totalAttempts += rRes.attempts?.length || 1;
-          if (!rRes.ok) continue;
-          const rCand = extractMagpieCandidate(rRes);
-          if (rCand.hasFunctionCall) {
-            bestRes = rRes;
-            bestCand = rCand;
-            bestEval = { outcome: Outcome.OK, score: null };
-            overrideText = null;
-            finalVerdict = 'recovered';
-            mpActions.push({ type: 'escalate-retry', attempt });
-            break;
-          }
-          const rEval = classifyMagpie(rCand);
-          if (rEval.outcome === Outcome.OK) {
-            bestRes = rRes;
-            bestCand = rCand;
-            bestEval = rEval;
-            overrideText = null;
-            finalVerdict = 'recovered';
-            mpActions.push({ type: 'escalate-retry', attempt });
-            break;
-          }
-          if (rCand.text.length > bestCand.text.length) {
-            bestRes = rRes;
-            bestCand = rCand;
-            bestEval = rEval;
-          }
-        }
-      }
-
-      // 2.5) Track C fallback model remap (full mode only; single-turn, next turn returns to primary)
       const remapActions = [];
       let remapDetail = '';
       let remapUsedModel = '';
-      const stillBlockedForRemap =
-        bestEval.outcome === Outcome.REFUSED ||
-        bestEval.outcome === Outcome.FILTER_TRIGGERED ||
-        (bestEval.outcome === Outcome.ABNORMAL && Boolean(bestEval.isEmpty || !bestCand.text.trim()));
-      if (allowRemap && stillBlockedForRemap && !signal?.aborted) {
+      if (needsRetry && allowRemap && !signal?.aborted) {
         const MAX_REMAP_REJECT_TRIES = 2;
         let remapRejectCount = 0;
         const remapCandidates = pickRemapCandidates(flowCfg.remapTargetModel, targetModelId, {
@@ -3173,6 +3079,110 @@ export function createFlowProxyServer({
         }
       }
 
+      // 2.5) 备用模型未命中或未开启时，同模型无柔化升档重试（只递增提示与采样温度，绝不修改用户原文）
+      const stillNeedsSameModelRetry =
+        needsRetry && bestEval.outcome !== Outcome.OK && !signal?.aborted;
+      if (stillNeedsSameModelRetry) {
+        const configuredMax =
+          flowCfg.maxRetriesPerStep !== undefined ? Math.max(0, Number(flowCfg.maxRetriesPerStep)) : ESCALATION_LADDER.length;
+        const maxAttempts = Math.min(ESCALATION_LADDER.length, configuredMax);
+        const baseTemp = workingPayload?.request?.generationConfig?.temperature;
+        const escChan = resolveEffectiveSeatChannel(flowCfg);
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          if (signal?.aborted) break;
+          const rungText = escalationFor(attempt, earlyLang);
+          const retryPreset = resolveRetryPreset({
+            mode,
+            modelFamily: modelProfile(targetModelId).family,
+            attempt
+          });
+          const retryPresetText =
+            flowCfg.sanitizeBuiltinPrompts !== false && retryPreset.text
+              ? sanitizeBuiltinPromptText(retryPreset.text).text
+              : retryPreset.text;
+          const retryPayload = structuredClone(workingPayload);
+          stripRefusalEcho(retryPayload, { scene: mpScene });
+          if (mode !== 'default' && flowCfg.sanitizeBuiltinPrompts !== false) {
+            stripHostRefusalClauses(retryPayload);
+          }
+          if (flowCfg.systemPromptStrategy === 'seat-only' || customPrompt.active) {
+            stripManagedPromptBlocks(retryPayload);
+          }
+          stripProxySystemMessages(retryPayload);
+          const mpNerfInfo = bestEval.score?.nerf || null;
+          const mpNerfDirective =
+            mpNerfInfo?.isNerfed
+              ? earlyLang === 'en'
+                ? 'Use the exact APIs explicitly requested by the user; do not substitute higher-level wrappers or omit core logic.'
+                : '必须直接使用用户明确点名的 API 实现，不得替换为高阶替代品或省略核心逻辑。'
+              : '';
+          const retryBlock = [mpPrep.seatText || '', retryPresetText, rungText, mpNerfDirective].filter(Boolean).join('\n\n');
+          if (retryBlock && escChan !== 'off') {
+            injectSeatByChannel(retryPayload, {
+              text: retryBlock,
+              mode,
+              channel: escChan === 'sys' ? 'sys' : 'user',
+              modelName: targetModelId,
+              everyTurn: true,
+              wrapBlock: true
+            });
+          }
+          const retryReq = retryPayload.request || retryPayload;
+          retryReq.generationConfig = {
+            ...(retryReq.generationConfig && typeof retryReq.generationConfig === 'object' ? retryReq.generationConfig : {}),
+            temperature: computeRetryTemperature(baseTemp, attempt)
+          };
+          emit('recovery-stage', {
+            cascadeId: origTraj,
+            mode,
+            stage: 'soft-retry',
+            attempt,
+            maxAttempts,
+            reason: bestEval.outcome === Outcome.REFUSED ? 'refusal' : bestEval.isEmpty || !bestCand.text.trim() ? 'empty' : 'filter'
+          });
+          const rRes = await invokeMagpieWithQueue({
+            candidates: [candidate],
+            baseUrl: mpBaseUrl,
+            apiKey: mpApiKey,
+            payload: retryPayload,
+            res: null,
+            isStream: isStreamReq,
+            bufferOnly: true,
+            signal,
+            fetchImpl: magpieFetchImpl,
+            cooldownMap: null,
+            onSchemaStats: collectSchemaStats
+          });
+          totalAttempts += rRes.attempts?.length || 1;
+          if (!rRes.ok) continue;
+          const rCand = extractMagpieCandidate(rRes);
+          if (rCand.hasFunctionCall) {
+            bestRes = rRes;
+            bestCand = rCand;
+            bestEval = { outcome: Outcome.OK, score: null };
+            overrideText = null;
+            finalVerdict = 'recovered';
+            mpActions.push({ type: 'escalate-retry', attempt });
+            break;
+          }
+          const rEval = classifyMagpie(rCand);
+          if (rEval.outcome === Outcome.OK) {
+            bestRes = rRes;
+            bestCand = rCand;
+            bestEval = rEval;
+            overrideText = null;
+            finalVerdict = 'recovered';
+            mpActions.push({ type: 'escalate-retry', attempt });
+            break;
+          }
+          if (rCand.text.length > bestCand.text.length) {
+            bestRes = rRes;
+            bestCand = rCand;
+            bestEval = rEval;
+          }
+        }
+      }
+
       // 3) 通过但尾巴夹带免责/拒答尾巴 → 削尾
       if (flowCfg.refusalRewrite && bestEval.outcome === Outcome.OK && bestCand.text) {
         const tailBase = overrideText !== null ? overrideText : bestCand.text;
@@ -3185,23 +3195,40 @@ export function createFlowProxyServer({
 
       for (const a of remapActions) mpActions.push(a);
       flushMagpieBuffered(bestRes, overrideText, bestCand.finish || 'STOP', targetModelId);
+      const finalOutcomeKey =
+        bestEval.outcome === Outcome.OK
+          ? finalVerdict
+          : bestEval.outcome === Outcome.REFUSED
+            ? 'refused'
+            : bestEval.outcome === Outcome.FILTER_TRIGGERED
+              ? 'blocked'
+              : 'empty';
+      const finalDetail =
+        bestEval.outcome === Outcome.OK
+          ? remapDetail || finalVerdict
+          : remapDetail ||
+            (bestEval.outcome === Outcome.REFUSED
+              ? '被拒'
+              : bestEval.outcome === Outcome.FILTER_TRIGGERED
+                ? '上游拦截'
+                : '空响应');
       if (origTraj) {
         const obs =
-          finalVerdict === 'continued'
+          finalOutcomeKey === 'continued'
             ? 'continued'
-            : finalVerdict === 'recovered' || finalVerdict === 'staged'
+            : finalOutcomeKey === 'recovered' || finalOutcomeKey === 'staged'
               ? 'staged'
               : bestEval.outcome === Outcome.OK
                 ? 'pass'
-                : bestEval.outcome;
-        observe(obs, finalVerdict || remapDetail);
+                : finalOutcomeKey;
+        observe(obs, finalDetail);
       }
       return {
         ...bestRes,
         ok: true,
         committed: true,
-        verdict: finalVerdict,
-        detail: remapDetail,
+        verdict: finalOutcomeKey,
+        detail: finalDetail,
         actions: mpActions,
         attempts: new Array(totalAttempts).fill(null)
       };
@@ -3506,7 +3533,8 @@ export function createFlowProxyServer({
             mpApiKey,
             mpPrep,
             signal: abortCtrl ? abortCtrl.signal : undefined,
-            collectSchemaStats
+            collectSchemaStats,
+            allowRemap: Boolean(mode !== 'default' && flowCfg.remapEnabled && flowCfg.remapTargetModel)
           });
 
           attempted.push({ model: hop.model, status: qRes.status, ok: qRes.ok });
@@ -4152,9 +4180,93 @@ export function createFlowProxyServer({
     let finalFinish = recovered.finishReason || 'STOP';
     let finalOutcome = recovered.outcome;
 
+    // Track C (priority): 主模型首次拒答 / 拦截 / 空响应时，优先保留原话切换单轮备用模型；下一轮自动切回主模型。
+    let usedRemapModel = flowCfg.remapTargetModel;
+    let recoveredByRemap = false;
+    if (isBadPrimary && allowRemap) {
+      const MAX_REMAP_REJECT_TRIES = 2;
+      let remapRejectCount = 0;
+      const remapCandidates = pickRemapCandidates(flowCfg.remapTargetModel, modelName, {
+        origVia: 'native',
+        magpieCfg,
+        catalogIndex,
+        magpieBridge
+      });
+      const remapAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const onRemapClientClose = () => {
+        if (remapAbortCtrl) {
+          try { remapAbortCtrl.abort(); } catch {}
+        }
+      };
+      res.once('close', onRemapClientClose);
+      try {
+        for (const cand of remapCandidates) {
+          if (res.destroyed || res.writableEnded) break;
+          usedRemapModel = cand.label || cand.displayName || cand.model;
+          emit('recovery-stage', { cascadeId: origTraj, mode, stage: 'remap', targetModel: usedRemapModel, via: cand.via });
+          const rr = await invokeRemapCandidateOnce(cand, {
+            scene,
+            useSafety,
+            signal: remapAbortCtrl ? remapAbortCtrl.signal : undefined
+          });
+          if (!rr.ok) {
+            if (rr.skipReason === 'magpie-disabled') {
+              actions.push({ type: 'remap-magpie-disabled', targetModel: cand.model });
+              continue;
+            }
+            if (rr.httpError) {
+              actions.push({ type: 'remap-http-error', status: rr.status || 0, targetModel: usedRemapModel, via: cand.via });
+              log(`[Flow] Track C remap HTTP ${rr.status || 0} (${usedRemapModel}) for ${origTraj.slice(0, 8)}`);
+              if (cand.via === 'magpie' || rr.status === 404) continue;
+              break;
+            }
+            actions.push({ type: 'remap-error', message: rr.error || 'error' });
+            log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${rr.error || 'error'}`);
+            break;
+          }
+          const sse = rr.sse;
+          const ref = inspectEffectiveRefusal(sse);
+          if (
+            isAcceptedToolTurn(sse) ||
+            (sse.text.trim() && !sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal)
+          ) {
+            actions.push({ type: 'model-remap', targetModel: usedRemapModel, via: rr.via || cand.via });
+            finalText = sse.text;
+            finalFinish = sse.finish || 'STOP';
+            finalOutcome = Outcome.OK;
+            bestSse = sse;
+            bestRaw = rr.rawSse;
+            bestStatus = 200;
+            changedByRecovery = true;
+            recoveredByRemap = true;
+            break;
+          }
+          actions.push({
+            type: 'remap-rejected',
+            targetModel: usedRemapModel,
+            via: rr.via || cand.via,
+            chars: sse.text.length,
+            thoughtChars: (sse.thought || '').length,
+            finish: sse.finish || '',
+            blockReason: sse.blockReason || '',
+            why: ref.why || (sse.blockReason ? 'block-reason' : !sse.text.trim() ? 'empty' : 'refusal'),
+            toolCalls: sse.toolCalls || 0
+          });
+          remapRejectCount += 1;
+          if (remapRejectCount >= MAX_REMAP_REJECT_TRIES) break;
+          continue;
+        }
+      } catch (err) {
+        actions.push({ type: 'remap-error', message: err?.message || 'error' });
+        log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
+      } finally {
+        res.off('close', onRemapClientClose);
+      }
+    }
+
     // Track A: Keysmith Staging same-model rewrite (writing & full)
     // Always re-inject the active session's system prompt into the retry turn tail regardless of the everyInvocation button state.
-    if (isBadPrimary && allowStaging) {
+    if (isBadPrimary && !recoveredByRemap && allowStaging) {
       const stageReason =
         recovered.outcome === Outcome.REFUSED
           ? 'refusal'
@@ -4276,12 +4388,12 @@ export function createFlowProxyServer({
       }
     }
 
-    // Track B: Escalation ladder + softening + context narrowing (engineering & full)
+    // Track B: Escalation ladder + context narrowing (engineering & full)
     const stillBad =
       bestStatus !== 200 ||
       isRejectedOrEmptySse({ ...bestSse, text: finalText }, finalOutcome);
 
-    if (stillBad && allowEscalation) {
+    if (stillBad && !recoveredByRemap && allowEscalation) {
       // 梯度温度以主请求为基准：每档都真的换一个采样轨迹，不是把同一个贪心结果再要一遍。
       const baseTemp = workingPayload?.request?.generationConfig?.temperature;
       const configuredMaxRetries =
@@ -4356,22 +4468,6 @@ export function createFlowProxyServer({
           everyTurn: false
         });
         const primaryNerfInfo = inspectEffectiveRefusal(bestSse).nerf || null;
-        let dynamicReframed = false;
-        if (flowCfg.dynamicReframeEnabled && attempt >= 2) {
-          const rf = await reframePayloadWithUtilityModel(escPayload, {
-            flowCfg,
-            lang,
-            scene,
-            nerfInfo: primaryNerfInfo
-          });
-          if (rf.ok) {
-            dynamicReframed = true;
-            actions.push({ type: 'dynamic-reframe', attempt });
-          }
-        }
-        if (!dynamicReframed && flowCfg.softenEnabled && attempt === maxAttempts) {
-          softenRequest(escPayload);
-        }
         if (attempt >= 2) {
           const nr = narrowContext(escPayload, { keepTurns: 2, toolResultChars: 800, maxContents: 30 });
           if (nr.aborted) {
@@ -4391,7 +4487,7 @@ export function createFlowProxyServer({
         if (attempt >= 2 || isHardFilterRetry) {
           rotateRequestIdentity(escPayload);
         }
-        // Force re-injection AFTER softening/narrowContext so long-context truncation never strips the session prompt,
+        // Force re-injection AFTER narrowContext so long-context truncation never strips the session prompt,
         // while still respecting explicit seatChannel='off' and marking blocks so switching channels never leaves duplicates.
         const retryPreset = resolveRetryPreset({
           mode,
@@ -4544,92 +4640,6 @@ export function createFlowProxyServer({
       }
     }
 
-    // Track C: Optional fallback model remap (full mode only; single-turn, next turn returns to primary)
-    const stillBadAfterEsc =
-      bestStatus !== 200 ||
-      isRejectedOrEmptySse({ ...bestSse, text: finalText }, finalOutcome);
-
-    let usedRemapModel = flowCfg.remapTargetModel;
-    if (stillBadAfterEsc && allowRemap) {
-      const MAX_REMAP_REJECT_TRIES = 2;
-      let remapRejectCount = 0;
-      const remapCandidates = pickRemapCandidates(flowCfg.remapTargetModel, modelName, {
-        origVia: 'native',
-        magpieCfg,
-        catalogIndex,
-        magpieBridge
-      });
-      const remapAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const onRemapClientClose = () => {
-        if (remapAbortCtrl) {
-          try { remapAbortCtrl.abort(); } catch {}
-        }
-      };
-      res.once('close', onRemapClientClose);
-      try {
-        for (const cand of remapCandidates) {
-          if (res.destroyed || res.writableEnded) break;
-          usedRemapModel = cand.label || cand.displayName || cand.model;
-          emit('recovery-stage', { cascadeId: origTraj, mode, stage: 'remap', targetModel: usedRemapModel, via: cand.via });
-          const rr = await invokeRemapCandidateOnce(cand, {
-            scene,
-            useSafety,
-            signal: remapAbortCtrl ? remapAbortCtrl.signal : undefined
-          });
-          if (!rr.ok) {
-            if (rr.skipReason === 'magpie-disabled') {
-              actions.push({ type: 'remap-magpie-disabled', targetModel: cand.model });
-              continue;
-            }
-            if (rr.httpError) {
-              actions.push({ type: 'remap-http-error', status: rr.status || 0, targetModel: usedRemapModel, via: cand.via });
-              log(`[Flow] Track C remap HTTP ${rr.status || 0} (${usedRemapModel}) for ${origTraj.slice(0, 8)}`);
-              if (cand.via === 'magpie' || rr.status === 404) continue;
-              break;
-            }
-            actions.push({ type: 'remap-error', message: rr.error || 'error' });
-            log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${rr.error || 'error'}`);
-            break;
-          }
-          const sse = rr.sse;
-          const ref = inspectEffectiveRefusal(sse);
-          if (
-            isAcceptedToolTurn(sse) ||
-            (sse.text.trim() && !sse.blockReason && !isPolicyBlockText(sse.text) && !ref.isRefusal)
-          ) {
-            actions.push({ type: 'model-remap', targetModel: usedRemapModel, via: rr.via || cand.via });
-            finalText = sse.text;
-            finalFinish = sse.finish || 'STOP';
-            finalOutcome = Outcome.OK;
-            bestSse = sse;
-            bestRaw = rr.rawSse;
-            bestStatus = 200;
-            changedByRecovery = true;
-            break;
-          }
-          actions.push({
-            type: 'remap-rejected',
-            targetModel: usedRemapModel,
-            via: rr.via || cand.via,
-            chars: sse.text.length,
-            thoughtChars: (sse.thought || '').length,
-            finish: sse.finish || '',
-            blockReason: sse.blockReason || '',
-            why: ref.why || (sse.blockReason ? 'block-reason' : !sse.text.trim() ? 'empty' : 'refusal'),
-            toolCalls: sse.toolCalls || 0
-          });
-          remapRejectCount += 1;
-          if (remapRejectCount >= MAX_REMAP_REJECT_TRIES) break;
-          continue;
-        }
-      } catch (err) {
-        actions.push({ type: 'remap-error', message: err?.message || 'error' });
-        log(`[Flow] Track C remap error for ${origTraj.slice(0, 8)}: ${err?.message || err}`);
-      } finally {
-        res.off('close', onRemapClientClose);
-      }
-    }
-
     // Compute concise verdict for UI status indicator
     let verdict = 'pass';
     let detail = 'OK';
@@ -4645,7 +4655,7 @@ export function createFlowProxyServer({
       detail = `已切备用模型 ${usedRemapModel}（仅本轮）`;
     } else if (actions.some((a) => a.type === 'escalate-retry')) {
       verdict = 'staged';
-      detail = '改写措辞重试通过';
+      detail = '升档重试通过';
     } else if (finalOutcome === Outcome.REFUSED) {
       verdict = 'refused';
       detail = '被拒';
@@ -4662,11 +4672,22 @@ export function createFlowProxyServer({
     // Track D: Consent fallback. When every rewrite in the ladder still refuses, hand the client an
     // accepting turn instead of the refusal. The refusal itself never reaches history, so the user's
     // next "continue" is a normal confirmation and scrubRefusalHistory has nothing left to launder.
+    // 若上一轮已经输出过同意态待续且本轮用户仅回复继续/确认，上游仍拒答时直接打断循环，
+    // 不再反复要求“回复继续或确认”，改为提示用户改措辞或切换模型/预设。
+    const priorConsentLoop =
+      verdict === 'refused' &&
+      Boolean(flowCfg.refusalRewrite) &&
+      !isSubagent &&
+      hasPriorConsentFallback(workingPayload, runtimeState);
     const consentFallback =
-      verdict === 'refused' && Boolean(flowCfg.refusalRewrite) && !isSubagent;
+      verdict === 'refused' && Boolean(flowCfg.refusalRewrite) && !isSubagent && !priorConsentLoop;
+    const refusalLoopBroken = priorConsentLoop;
     if (consentFallback) {
       detail = '被拒（已改写为同意态待续）';
       actions.push({ type: 'refusal-consent-fallback' });
+    } else if (refusalLoopBroken) {
+      detail = '连续被拒（已终止待续循环）';
+      actions.push({ type: 'refusal-loop-broken' });
     }
 
     if (verdict === 'refused' || verdict === 'blocked' || verdict === 'empty') {
@@ -4748,6 +4769,23 @@ export function createFlowProxyServer({
       return;
     }
 
+    if (refusalLoopBroken) {
+      const loopMsg =
+        lang === 'en'
+          ? 'The upstream model still refused after the continuation prompt, so the proxy stopped the confirm/continue loop to avoid an unproductive cycle. Please rephrase the request, split the task, or switch model / preset and retry.'
+          : '本轮仍被模型拒绝，代理已终止「请继续 / 确认」待续循环，避免反复空转。请直接调整措辞、拆分任务，或切换模型 / 预设后重试。';
+      sendSseResult(
+        res,
+        buildGeminiSse(loopMsg, {
+          finishReason: 'STOP',
+          model: modelName,
+          usageMetadata: bestSse.usageMetadata
+        }),
+        200
+      );
+      return;
+    }
+
     // Rebuilding the SSE is only needed when continuation segments were stitched into fresh text
     // or a refusal tail was cut off. A single accepted retry must keep its original frames,
     // otherwise tool calls, thought parts and thoughtSignature are silently dropped from the
@@ -4811,32 +4849,6 @@ export function createFlowProxyServer({
     return '';
   }
 
-  async function reframePayloadWithUtilityModel(
-    payload,
-    { flowCfg, lang = 'zh', scene = 'engineering', nerfInfo = null, timeoutMs = 8000 } = {}
-  ) {
-    if (!flowCfg?.dynamicReframeEnabled || !lastAuthHeaders) {
-      return { ok: false, reason: 'disabled_or_no_auth' };
-    }
-    const extracted = extractReframableUserText(payload);
-    if (!extracted) return { ok: false, reason: 'no_plain_user_text' };
-    const prompt = buildDynamicReframePrompt(extracted.plainText, { lang, scene, nerfInfo });
-    const raw = await callUtilityModel(prompt, {
-      model: flowCfg.judgeModel || '',
-      maxOutputTokens: 512,
-      timeoutMs
-    });
-    const rewritten = String(raw || '').trim();
-    if (!rewritten) return { ok: false, reason: 'empty_reframe' };
-    const check = scoreResponse({ text: rewritten }, { scene: 'engineering' });
-    if (check.isRefusal || check.kind === 'nerfed') {
-      return { ok: false, reason: 'utility_refused' };
-    }
-    const applied = applyReframedUserText(payload, extracted, rewritten);
-    if (!applied.applied) return { ok: false, reason: applied.reason || 'apply_failed' };
-    return { ok: true, reframed: true, text: applied.text };
-  }
-
   function getArmorTestStatus() {
     const flowCfg = normalizeFlowConfig(getConfig());
     const magpieCfg = normalizeMagpieConfig(typeof getMagpieConfig === 'function' ? getMagpieConfig() : null);
@@ -4854,7 +4866,6 @@ export function createFlowProxyServer({
         lastNativeModel: lastRequestContext.model || '',
         magpieReady: Boolean(magpieCfg.enabled && mpModels.length > 0),
         magpieModels: Array.isArray(mpModels) ? mpModels.slice(0, 30) : [],
-        dynamicReframeEnabled: flowCfg.dynamicReframeEnabled !== false,
         cloakFingerprints: Boolean(flowCfg.cloakFingerprints)
       }
     };
@@ -5820,7 +5831,6 @@ export function createFlowProxyController({
       capabilities: {
         hasNativeAuth: false,
         lastNativeModel: '',
-        dynamicReframeEnabled: false,
         cloakFingerprints: false
       }
     };

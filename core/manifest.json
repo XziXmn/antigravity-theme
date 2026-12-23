@@ -1,6 +1,6 @@
 {
   "name": "antigravity-codex-theme",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
@@ -53,8 +53,8 @@
       "bytes": 2218
     },
     "daemon/paths.mjs": {
-      "sha256": "18ccd6b8c96145f75f0747438aaa9610609787dd72ff539aaf424a9507d00a06",
-      "bytes": 44736
+      "sha256": "d6d2d0fdd86a76a51a684f8c978440d51ed92b2132cc52843e6fb4a288f7ac11",
+      "bytes": 44681
     },
     "daemon/prompt-suggest.mjs": {
       "sha256": "ce31b5fda2c413ab095741a3496ddf5797d4527f917939c72202c74ac17ba564",
@@ -105,12 +105,12 @@
       "bytes": 12922
     },
     "flow/contract.mjs": {
-      "sha256": "2150d4c3a3e768e1b284c3ab1ba3c2d36819d597ab5fc062f63a25702fd12438",
-      "bytes": 31102
+      "sha256": "2c01f0f49ba5c5090267e957331ab8a8757a6ebef0abcfe32aea3d6665da0bd8",
+      "bytes": 30744
     },
     "flow/detect.mjs": {
-      "sha256": "2c24e23ab501d10d5bc8b1a1321da8d5c38e8e0e44c88449f3a2349f850c8513",
-      "bytes": 40454
+      "sha256": "b355ba5cd8924e7e45d13565338e5987952cd6c8975a5a9d72cccd6966d01fd0",
+      "bytes": 41211
     },
     "flow/local-personas.mjs": {
       "sha256": "cc11f6a2b0d3aac24755c36788bf4b2a40771fb5951b771daadee6d3da4455b9",
@@ -481,12 +481,12 @@
       "bytes": 6390
     },
     "flow/proxy.mjs": {
-      "sha256": "e5f1e0ac5b14d86dafa00097d287c0774c91acce10732a930290509c49c65b85",
-      "bytes": 235683
+      "sha256": "e344af734e9f63049c13ebc5de3ea7565d58eeb55aef24d41815cb84e578e547",
+      "bytes": 236543
     },
     "flow/purify.mjs": {
-      "sha256": "5104d49d442c2da1430980df21a0f5ef9215889ebd161a28dd261f591f7a1941",
-      "bytes": 76437
+      "sha256": "3cf864bfdcba3a1e34321366d90f955d662177bd233cbd47f76186df22997fd2",
+      "bytes": 69495
     },
     "flow/recover.mjs": {
       "sha256": "d5e90dc9b531e721eb5d9215436063936c79f91d7b4ae9e4a996674862cc0856",
@@ -529,7 +529,7 @@
       "bytes": 408804
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "fc1e35e7627224b74851cf254715c6173907e47e78b73320abe7f772464eb880",
+      "sha256": "a19bbe5f7826096f295fc4b28450c0a066fa7d2ed1caa5f036c4f38882f13ef0",
       "bytes": 35725
     },
     "installer/env.mjs": {
@@ -553,7 +553,7 @@
       "bytes": 25609
     },
     "runtime/00-head.js": {
-      "sha256": "085eabc2e85e7054ca11eda91ec0b61abee50e99bae43523e2b772952e799758",
+      "sha256": "6cd7ce73ec0f0e93e5ba3c22e4fa08c2e38884296cf1a3a4606181e20a556da3",
       "bytes": 14364
     },
     "runtime/10-guards.js": {
@@ -577,8 +577,8 @@
       "bytes": 16022
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "fd867920c2a2a89281a5c74afeda1db7a0bae64dfe4acc88580c4f2afa1944b6",
-      "bytes": 129898
+      "sha256": "bdf97e9d3b8b5f2ad986f1f2eb89e73d6f645f55a7a61621fce4f43b2fd94963",
+      "bytes": 129860
     },
     "runtime/60-i18n-engine.js": {
       "sha256": "d5aab8b76200fdfc8e710088be4b312ffb3d4e4266805f013e426a48d783de9d",
@@ -589,12 +589,12 @@
       "bytes": 54466
     },
     "runtime/75-settings-ui.js": {
-      "sha256": "b5feff61fd84d5be9f2d7e9f7e517fced7bd9769de8566b15c6ac377262b3c24",
-      "bytes": 430793
+      "sha256": "65d3c2fc0d6a2417803beefce9b9eda5050f22d2c400d342291c032375361022",
+      "bytes": 429365
     },
     "runtime/78-flow-mode-picker.js": {
-      "sha256": "91d830865c68739070714a9c56a9a684f717bc5625a4fe4e095fce0ccdfb0576",
-      "bytes": 121992
+      "sha256": "49875165fe25ff577bc531ffec60919088af7814dde275fd1bb9411ed52d63ac",
+      "bytes": 121993
     },
     "runtime/79-accounts-dashboard.js": {
       "sha256": "73990e227f70244bbb596c812e0db2e8a58e1994e9e6dff557237e85143d10ad",

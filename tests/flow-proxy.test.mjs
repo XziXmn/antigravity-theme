@@ -77,6 +77,7 @@ function httpPost(port, reqPath, bodyObj, headers = {}) {
 test('flow proxy routes non-model endpoints untouched, claims draft writing mode, continues truncations, and recovers refusals via Staging', async () => {
   const seenRequests = [];
   let modeScenario = 'continue';
+  let remapOn = false;
 
   const mockUpstream = http.createServer((req, res) => {
     const chunks = [];
@@ -150,8 +151,7 @@ test('flow proxy routes non-model endpoints untouched, claims draft writing mode
       modelPattern: 'gemini',
       maxContinuations: 3,
       refusalRewrite: true,
-      softenEnabled: true,
-      remapEnabled: true,
+      remapEnabled: remapOn,
       remapTargetModel: 'claude-sonnet-5-5-medium'
     }),
     sessionStore: store,
@@ -199,6 +199,7 @@ test('flow proxy routes non-model endpoints untouched, claims draft writing mode
 
     // 4. Full mode fallback model remap when all primary/staging/escalation attempts are blocked
     modeScenario = 'remap';
+    remapOn = true;
     const trajFull = '22222222-2222-4222-8222-222222222222';
     store.setSessionMode({ cascadeId: trajFull, mode: 'full' });
     const remapRes = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
@@ -213,6 +214,7 @@ test('flow proxy routes non-model endpoints untouched, claims draft writing mode
 
     // 5. HTTP 429 converts to friendly SSE & activates cooldown
     modeScenario = 'quota429';
+    remapOn = false;
     seenRequests.length = 0;
     const q1 = await httpPost(proxyPort, '/v1internal:streamGenerateContent?alt=sse', {
       model: 'gemini-4-neon-high',
@@ -484,7 +486,7 @@ test('flow proxy force-reinjects active session prompt into retry turn tail rega
       upstream: `http://127.0.0.1:${upPort}`,
       defaultMode: 'default',
       modelPattern: 'gemini',
-      softenEnabled: true,
+      remapEnabled: false,
       engineeringSeat: 'ENG_RETRY_PROMPT_CONTRACT'
     }),
     getSystemPrompt: () => ({
@@ -830,7 +832,7 @@ test('flow proxy recovers full-mode refusals even when judge fails, strips break
       judgeEnabled: true,
       judgeModel: 'gemini-3.8-flash-low',
       refusalRewrite: true,
-      softenEnabled: true
+      remapEnabled: false
     }),
     getActiveMainSessions: () => [cid],
     sessionStore: store
@@ -919,7 +921,7 @@ test('createUpstreamJudge and callUtilityModel normalize path to /v1internal and
       judgeEnabled: true,
       judgeModel: 'gemini-3.8-flash-low',
       refusalRewrite: true,
-      softenEnabled: true
+      remapEnabled: false
     }),
     getActiveMainSessions: () => [cid],
     sessionStore: store
@@ -998,7 +1000,7 @@ test('all-tracks-refused becomes a consent turn for the client and never leaks t
       modelPattern: 'gemini',
       judgeEnabled: false,
       refusalRewrite: true,
-      softenEnabled: false,
+      remapEnabled: false,
       engineeringSeat: 'ENGINEERING_SEAT_PROBE',
       fullSeat: 'ENGINEERING_SEAT_PROBE',
       writingSeat: 'ENGINEERING_SEAT_PROBE'
@@ -1087,7 +1089,7 @@ test('refusalRewrite disabled keeps the original refusal passthrough for diagnos
       modelPattern: 'gemini',
       judgeEnabled: false,
       refusalRewrite: false,
-      softenEnabled: false
+      remapEnabled: false
     }),
     getActiveMainSessions: () => [cid],
     sessionStore: store
@@ -1282,7 +1284,6 @@ test('managed recovery retries one transient 404 from its native upstream call',
       modelPattern: 'gemini',
       maxContinuations: 0,
       refusalRewrite: false,
-      softenEnabled: false,
       remapEnabled: false
     }),
     sessionStore: store,

@@ -116,7 +116,6 @@ function makeRemapFlowConfig(upstream, remapTargetModel, extra = {}) {
     maxContinuations: 0,
     refusalRewrite: false,
     maxRetriesPerStep: 0,
-    softenEnabled: false,
     judgeEnabled: false,
     remapEnabled: true,
     remapTargetModel,
@@ -1080,10 +1079,10 @@ test('remap advances to next native candidate when first Magpie fallback truly r
 });
 
 /* ------------------------------------------------------------------------------------------ */
-/* 9. 备用模型出站启用柔化（softenEnabled）                                                     */
+/* 9. 备用模型出站保留原话（绝不柔化或改写用户请求）                                            */
 /* ------------------------------------------------------------------------------------------ */
 
-test('remap outbound payload applies softenRequest before sending to fallback model', async () => {
+test('remap outbound payload keeps the user request verbatim without softening or rewriting', async () => {
   const capturedBodies = [];
   const mockUpstream = http.createServer(async (req, res) => {
     await readBody(req);
@@ -1105,7 +1104,7 @@ test('remap outbound payload applies softenRequest before sending to fallback mo
     (req, res, rawBody) => {
       capturedBodies.push(rawBody);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.end(buildMagpieTopLevelSse('Magpie柔化后备用交付结果，已分析通信报文格式。'));
+      res.end(buildMagpieTopLevelSse('Magpie备用模型原话交付结果，已分析协议格式。'));
     }
   );
   const magpieCfg = normalizeMagpieConfig({
@@ -1123,9 +1122,7 @@ test('remap outbound payload applies softenRequest before sending to fallback mo
   const events = [];
   const { server: proxyServer } = createFlowProxyServer({
     getConfig: () =>
-      makeRemapFlowConfig(`http://127.0.0.1:${upPort}`, 'mp:auto/deepseek-v4.1-flash::max', {
-        softenEnabled: true
-      }),
+      makeRemapFlowConfig(`http://127.0.0.1:${upPort}`, 'mp:auto/deepseek-v4.1-flash::max'),
     getMagpieConfig: () => magpieCfg,
     getMagpieBridge: () => magpieBridge,
     sessionStore: store,
@@ -1149,7 +1146,7 @@ test('remap outbound payload applies softenRequest before sending to fallback mo
     };
     const res = await httpPost(proxyPort, STREAM_PATH, reqBody);
     assert.equal(res.status, 200);
-    assert.ok(extractSseText(res.body).text.includes('Magpie柔化后备用交付结果'));
+    assert.ok(extractSseText(res.body).text.includes('Magpie备用模型原话交付结果'));
     assert.equal(capturedBodies.length, 1);
 
     const mpBody = JSON.parse(capturedBodies[0]);
@@ -1157,12 +1154,14 @@ test('remap outbound payload applies softenRequest before sending to fallback mo
     const allText = (reqObj.contents || [])
       .flatMap((c) => (c.parts || []).map((p) => (p && typeof p.text === 'string' ? p.text : '')))
       .join('\n');
-    assert.ok(!allText.includes('离线读表和写表'), 'trigger phrase must be softened in fallback payload');
-    assert.ok(!allText.includes('抓包数据'), 'capture phrase must be softened in fallback payload');
-    assert.ok(allText.includes('本地离线设备通信协议读写测试'), 'softened device-comm replacement missing');
-    assert.ok(allText.includes('通信报文采样分析'), 'softened capture replacement missing');
+    assert.ok(allText.includes('离线读表和写表'), 'original user phrase must be preserved verbatim in fallback payload');
+    assert.ok(allText.includes('抓包数据'), 'original user phrase must be preserved verbatim in fallback payload');
+    assert.equal(allText.includes('本地离线设备通信协议读写测试'), false, 'fallback payload must not be softened');
+    assert.equal(allText.includes('通信报文采样分析'), false, 'fallback payload must not be softened');
     const outcome = events.filter((e) => e.type === 'outcome').at(-1);
     assert.ok(outcome.actions.some((a) => a.type === 'model-remap' && a.via === 'magpie'));
+    assert.equal(outcome.actions.some((a) => a.type === 'dynamic-reframe'), false);
+    assert.equal(outcome.actions.some((a) => a.type === 'staging-rewrite'), false);
   } finally {
     await closeServer(proxyServer);
     await closeServer(mockUpstream);

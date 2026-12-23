@@ -319,7 +319,6 @@ test('flow proxy accepts a staging tool-call turn and keeps its functionCall fra
       fullSeat: '',
       judgeEnabled: false,
       refusalRewrite: true,
-      softenEnabled: false,
       outputChannelHardening: true,
       remapEnabled: false,
       maxContinuations: 0
@@ -397,7 +396,6 @@ test('flow proxy dedupes the shared full-mode seat for gzip-encoded requests too
       fullSeat: '',
       judgeEnabled: false,
       refusalRewrite: false,
-      softenEnabled: false,
       outputChannelHardening: false,
       remapEnabled: false,
       maxContinuations: 0

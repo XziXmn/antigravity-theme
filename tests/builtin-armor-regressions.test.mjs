@@ -212,8 +212,6 @@ test('Track C remap fallback works in writing and engineering managed modes (not
       modelPattern: '*',
       maxContinuations: 0,
       refusalRewrite: false,
-      maxRetriesPerStep: 0,
-      softenEnabled: false,
       judgeEnabled: false,
       remapEnabled: true,
       remapTargetModel: 'claude-sonnet-5-5-medium',
@@ -320,7 +318,6 @@ test('doctor reports writerLease.alive=true while proxy lease is active and fals
         maxContinuations: 0,
         refusalRewrite: false,
         maxRetriesPerStep: 0,
-        softenEnabled: false,
         judgeEnabled: false,
         customSystemPrompt: { enabled: false, mode: 'flow-proxy', text: '', everyInvocation: false }
       }),

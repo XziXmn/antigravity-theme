@@ -76,9 +76,7 @@ export const DEFAULT_FLOW_CONFIG = Object.freeze({
   judgeEnabled: false,
   judgeModel: DEFAULT_JUDGE_MODEL,
   judgeTimeoutMs: 20000,
-  softenEnabled: true,
-  dynamicReframeEnabled: true,
-  remapEnabled: false,
+  remapEnabled: true,
   remapTargetModel: DEFAULT_REMAP_MODEL,
   systemPromptStrategy: 'keep',
   defaultSeat: '',
@@ -381,9 +379,7 @@ export function normalizeFlowConfig(raw) {
     judgeEnabled: Boolean(src.judgeEnabled),
     judgeModel,
     judgeTimeoutMs,
-    softenEnabled: src.softenEnabled !== false,
-    dynamicReframeEnabled: src.dynamicReframeEnabled !== false,
-    remapEnabled: Boolean(src.remapEnabled),
+    remapEnabled: src.remapEnabled !== false,
     remapTargetModel,
     systemPromptStrategy,
     defaultSeat,
@@ -455,8 +451,6 @@ export function sanitizeFlowPatch(base, patch) {
     const n = Number(p.judgeTimeoutMs);
     if (Number.isFinite(n) && n >= 1000 && n <= 120000) merged.judgeTimeoutMs = Math.round(n);
   }
-  if (typeof p.softenEnabled === 'boolean') merged.softenEnabled = p.softenEnabled;
-  if (typeof p.dynamicReframeEnabled === 'boolean') merged.dynamicReframeEnabled = p.dynamicReframeEnabled;
   if (typeof p.remapEnabled === 'boolean') merged.remapEnabled = p.remapEnabled;
   if (typeof p.remapTargetModel === 'string') {
     const m = p.remapTargetModel.trim();

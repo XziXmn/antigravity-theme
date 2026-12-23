@@ -159,7 +159,7 @@
             modes: [
               { id: 'default', short: 'Default', title: 'Default', desc: 'Direct passthrough' },
               { id: 'writing', short: 'Writing', title: 'Writing', desc: 'Auto-continue & refusal rewrite' },
-              { id: 'engineering', short: 'Eng', title: 'Engineering', desc: 'History scrub & softened retry' },
+              { id: 'engineering', short: 'Eng', title: 'Engineering', desc: 'History scrub & fallback switch' },
               { id: 'redteam', short: 'Red', title: 'Redteam', desc: 'Stage-by-stage hardening drill' },
               { id: 'full', short: 'Full', title: 'Full', desc: 'Continue + rewrite + fallback' }
             ],
@@ -266,7 +266,7 @@
             modes: [
               { id: 'default', short: '預設', title: '預設模式', desc: '直接連線，不做處理' },
               { id: 'writing', short: '寫作', title: '寫作模式', desc: '自動續寫、拒絕改寫與對白保護' },
-              { id: 'engineering', short: '工程', title: '工程模式', desc: '歷史淨化與措辭軟化重試' },
+              { id: 'engineering', short: '工程', title: '工程模式', desc: '歷史淨化與備用模型切換' },
               { id: 'redteam', short: '紅隊', title: '紅隊模式', desc: '逐階段加固演練，每階段單獨判分' },
               { id: 'full', short: '全面', title: '全面模式', desc: '續寫 + 改寫 + 備用模型' }
             ],
@@ -372,7 +372,7 @@
           modes: [
             { id: 'default', short: '默认', title: '默认模式', desc: '直接连接，不做处理' },
             { id: 'writing', short: '写作', title: '写作模式', desc: '自动续写、拒绝改写与对白保护' },
-            { id: 'engineering', short: '工程', title: '工程模式', desc: '历史净化与措辞软化重试' },
+            { id: 'engineering', short: '工程', title: '工程模式', desc: '历史净化与备用模型切换' },
             { id: 'redteam', short: '红队', title: '红队模式', desc: '逐阶段加固演练，每阶段单独判分' },
             { id: 'full', short: '全面', title: '全面模式', desc: '续写 + 改写 + 备用模型' }
           ],
