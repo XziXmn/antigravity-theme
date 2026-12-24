@@ -492,7 +492,37 @@
           signInFromPanel: (p) => '請從 ' + p + ' 面板登入。',
           signInToUse: (p) => '登入後即可使用 ' + p + '！',
           openNamedPanel: (p) => '開啟 ' + p + ' 面板',
-          windowMinimized: (w) => w + ' 已最小化'
+          windowMinimized: (w) => w + ' 已最小化',
+          hit5hLimitRefresh: (dur) => '你已達到 5 小時額度上限，將於 ' + dur + '後重新整理',
+          hit5hLimitWeeklyNa: (dur) => '你已達到 5 小時額度上限，因此目前不適用每週上限。5 小時額度將於 ' + dur + '後重新整理',
+          hitWeeklyLimitRefresh: (dur) => '你已達到每週額度上限，將於 ' + dur + '後重新整理',
+          hitWeeklyLimit5hNa: (dur) => '你已達到每週額度上限，目前不適用 5 小時上限。每週額度將於 ' + dur + '後完整重新整理',
+          dailyLimitRefreshesIn: (dur) => '你的每日額度將於 ' + dur + '後重新整理',
+          hitLimitCredits: (typeZh, dur, hasUpgrade) =>
+            '你已達到' + typeZh + '額度上限，將於 ' + dur + '後重新整理。若使用支援的付費方案，期間可使用 AI 點數' + (hasUpgrade ? '或升級至更高級別方案' : '') + '。',
+          hitLimitPayg: (typeZh, dur) =>
+            '你已達到' + typeZh + '額度上限，將於 ' + dur + '後重新整理。如需隨用隨付超額用量，請聯絡管理員。',
+          agentsInAppCanAct: (app) => app + ' 中的代理程式可代表你執行操作與變更。在採用結果前，請先檢視並確認其動作。',
+          adjustPrefsNoAds: (app) => '可在設定中調整偏好與代理程式行為，並從市集新增外掛。' + app + ' 不顯示廣告，廣告商亦不會影響回覆內容。',
+          helpUsImproveApp: (app) => '協助我們改進 ' + app + '。',
+          getEmailsAboutApp: (app) => '接收有關 ' + app + ' 的電子報、技巧與其他更新郵件。',
+          updateBundleAddRemove: (a, b) => '更新 (+ ' + a + ', -' + b + ')',
+          updateBundleAdd: (a) => '更新 (+ ' + a + ')',
+          updateBundleRemove: (b) => '更新 (-' + b + ')',
+          updateToVersion: (v) => '更新至 ' + v,
+          branchNoLongerExists: (b) => '分支 ' + b + ' 已不存在',
+          browserBlockedDownloadOf: (name) => '瀏覽器已封鎖下載 ' + name,
+          archiveTarget: (t) => '封存' + t,
+          pluginsSynced: (n, t) => n + ' 個外掛 · 已同步 ' + t,
+          pluginsMaintained: (n, by) => n + ' 個外掛 · 由 ' + by + ' 維護',
+          modelsWithinGroup: (list) => '此群組內的模型：' + list,
+          playbackSpeed: (v) => '播放速度 ' + v,
+          viewComments: (all, n) => '檢視' + (all ? '全部 ' : ' ') + n + ' 則留言',
+          stopAllItems: (n) => '停止全部 ' + n + ' 項',
+          subagentColon: (name) => '子代理：' + name,
+          marketplaceColon: (name) => '市集：' + name,
+          environmentColon: (name) => '環境：' + name,
+          importFromApp: (app) => '從 ' + app + ' 匯入'
         }
       : {
           unitSec: '秒',
@@ -942,7 +972,59 @@
           signInFromPanel: (p) => '请从 ' + p + ' 面板登录。',
           signInToUse: (p) => '登录后即可使用 ' + p + '！',
           openNamedPanel: (p) => '打开 ' + p + ' 面板',
-          windowMinimized: (w) => w + ' 已最小化'
+          windowMinimized: (w) => w + ' 已最小化',
+          hit5hLimitRefresh: (dur) => (IS_SG ? '你已达到 5 小时 Quota 上限，将在 ' + dur + '后刷新' : '你已用完 5 小时额度，将在 ' + dur + '后刷新'),
+          hit5hLimitWeeklyNa: (dur) =>
+            IS_SG
+              ? '你已达到 5 小时 Quota 上限，因此当前不适用周上限。5 小时 Quota 将在 ' + dur + '后刷新'
+              : '你已用完 5 小时额度，因此当前不适用周额度限制。你的 5 小时额度将在 ' + dur + '后刷新',
+          hitWeeklyLimitRefresh: (dur) => (IS_SG ? '你已达到本周 Quota 上限，将在 ' + dur + '后刷新' : '你已用完本周额度，将在 ' + dur + '后刷新'),
+          hitWeeklyLimit5hNa: (dur) =>
+            IS_SG
+              ? '你已达到本周 Quota 上限，当前不适用 5 小时上限。本周 Quota 将在 ' + dur + '后完全刷新'
+              : '你已用完本周额度，当前不适用 5 小时额度限制。你的本周额度将在 ' + dur + '后完全刷新',
+          dailyLimitRefreshesIn: (dur) => (IS_SG ? '你的每日 Quota 将在 ' + dur + '后刷新' : '你的每日额度将在 ' + dur + '后刷新'),
+          hitLimitCredits: (typeZh, dur, hasUpgrade) =>
+            '你已达到' +
+            typeZh +
+            (IS_SG ? ' Quota 上限，将在 ' : '额度上限，将在 ') +
+            dur +
+            '后刷新。若使用受支持的付费方案，期间可使用 AI 点数' +
+            (hasUpgrade ? '或升级至更高级别方案' : '') +
+            '。',
+          hitLimitPayg: (typeZh, dur) =>
+            '你已达到' +
+            typeZh +
+            (IS_SG ? ' Quota 上限，将在 ' : '额度上限，将在 ') +
+            dur +
+            '后刷新。如需随用随付超额用量，请联系管理员。',
+          agentsInAppCanAct: (app) =>
+            app + (IS_SG ? ' 中的 Agent 可以代表你执行操作并做出更改。在采纳结果前，请先核查其操作。' : ' 中的智能体可以代表你执行操作并进行更改。在依赖结果之前，请先审查并核实其操作。'),
+          adjustPrefsNoAds: (app) =>
+            (IS_SG
+              ? '可在 Settings 中调整偏好与 Agent 行为，并从 Marketplace 添加 Plugin。'
+              : '可在设置中调整偏好与智能体行为，并从插件市场添加插件。') +
+            app +
+            (IS_SG ? ' 不展示广告，广告商也不会影响回复。' : ' 不展示广告，广告商也不会影响回复内容。'),
+          helpUsImproveApp: (app) => '帮助我们改进 ' + app + '。',
+          getEmailsAboutApp: (app) => '接收有关 ' + app + (IS_SG ? ' 的资讯、技巧与其他更新邮件。' : ' 的资讯、使用技巧与其他更新邮件。'),
+          updateBundleAddRemove: (a, b) => '更新 (+ ' + a + ', -' + b + ')',
+          updateBundleAdd: (a) => '更新 (+ ' + a + ')',
+          updateBundleRemove: (b) => '更新 (-' + b + ')',
+          updateToVersion: (v) => '更新至 ' + v,
+          branchNoLongerExists: (b) => '分支 ' + b + ' 已不存在',
+          browserBlockedDownloadOf: (name) => '浏览器已阻止下载 ' + name,
+          archiveTarget: (t) => (IS_SG ? '归档 ' + t : '归档' + t),
+          pluginsSynced: (n, t) => n + (IS_SG ? ' 个 Plugin · 已同步 ' : ' 个插件 · 已同步 ') + t,
+          pluginsMaintained: (n, by) => n + (IS_SG ? ' 个 Plugin · 由 ' : ' 个插件 · 由 ') + by + ' 维护',
+          modelsWithinGroup: (list) => '此分组内的模型：' + list,
+          playbackSpeed: (v) => '播放速度 ' + v,
+          viewComments: (all, n) => '查看' + (all ? '全部 ' : ' ') + n + ' 条评论',
+          stopAllItems: (n) => '停止全部 ' + n + ' 项',
+          subagentColon: (name) => (IS_SG ? 'Subagent：' : '子智能体：') + name,
+          marketplaceColon: (name) => (IS_SG ? 'Marketplace：' : '插件市场：') + name,
+          environmentColon: (name) => '环境：' + name,
+          importFromApp: (app) => '从 ' + app + ' 导入'
         };
 
     function splitTopLevelSelectors(selStr) {
@@ -986,7 +1068,7 @@
     }
 
     const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR =
-      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, [data-testid="sidebar-agent-row-provisioning-status"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, #ag-quota, .ag-quota, #ag-quota-popover, .ag-quota-tt, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu, #ag-settings-font-menu, #ag-flow-mode-popover, #ag-accounts-pane, #ag-accounts-nav-btn, .ag-turn-metrics, .ag-task-whisper';
+      'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="user-message-bubble"], .agy-user-bubble, .agy-user-bubble-frame, .monaco-editor, .monaco-diff-editor, .cm-editor, .cm-content, .cm-line, .code-block, .code-line, .line-content, [class*="language-"], [data-testid="code-gutter-diff"], .xterm, [data-testid="sidebar-agent-row-provisioning-status"], [data-testid="csv-scroll-viewport"], [data-testid="csv-file-viewer"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, #ag-quota, .ag-quota, #ag-quota-popover, .ag-quota-tt, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu, #ag-settings-font-menu, #ag-flow-mode-popover, #ag-accounts-pane, #ag-accounts-nav-btn, .ag-turn-metrics, .ag-task-whisper';
     const TEXT_IMMUTABLE_EXCLUDE_SELECTOR = 'textarea, input, ' + CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR;
 
     const mergedExcludeParts = splitTopLevelSelectors(DEFAULT_EXCLUDE_I18N);
@@ -1021,7 +1103,8 @@
       'Orchestrator',
       'Orchestrator (Carbon)',
       'Orchestrator (Argon)',
-      'Orchestrator (Neon)'
+      'Orchestrator (Neon)',
+      'Orchestrator (Helium)'
     ]);
 
     const RE_HAS_CJK = /[\u4e00-\u9fa5]/;
@@ -1403,6 +1486,43 @@
     const RE_OPEN_NAMED_PANEL = /^Open ([^\r\n]{1,60}) panel$/;
     const RE_WINDOW_MINIMIZED = /^(.+?)\s+is minimized$/;
 
+    /* Antigravity 2.43.x / langpack v1.14.0 动态模板规则 */
+    const RE_HIT_5H_LIMIT_WEEKLY_NA =
+      /^You have hit your 5-hour limit,\s*so the weekly limit does not currently apply\.\s*Your 5-hour limit will refresh in\s+(.+?)\.?$/i;
+    const RE_HIT_5H_LIMIT_REFRESH = /^You have hit your 5-hour limit,\s*it will refresh in\s+(.+?)\.?$/i;
+    const RE_HIT_WEEKLY_LIMIT_5H_NA =
+      /^You have hit your weekly limit,\s*the 5-hour limit does not currently apply\.\s*Your weekly limit will fully refresh in\s+(.+?)\.?$/i;
+    const RE_HIT_WEEKLY_LIMIT_REFRESH = /^You have hit your weekly limit,\s*it refreshes in\s+(.+?)\.?$/i;
+    const RE_DAILY_LIMIT_REFRESHES_IN = /^Your daily limit refreshes in\s+(.+?)\.?$/i;
+    const RE_HIT_LIMIT_CREDITS =
+      /^You have hit your\s+(weekly|5-hour)\s+limit,\s*it\s+(?:will\s+)?refresh(?:es)?\s+in\s+([^\r\n]{1,80}?)\.\s*If on a supported paid plan,\s*you can use AI credits in the interim(\s+or upgrade to a higher tier)?\.?$/i;
+    const RE_HIT_LIMIT_PAYG =
+      /^You have hit your\s+(weekly|5-hour)\s+limit,\s*it\s+(?:will\s+)?refresh(?:es)?\s+in\s+([^\r\n]{1,80}?)\.\s*Contact your administrator for pay-as-you-go overages\.?$/i;
+    const RE_AGENTS_IN_APP_CAN_ACT =
+      /^Agents in\s+(.+?)\s+can act and make changes on your behalf\.\s*Review and verify their actions before relying on the results\.?$/i;
+    const RE_ADJUST_PREFS_NO_ADS =
+      /^Adjust preferences and agent behavior in Settings and add plugins from the Marketplace\.\s*(.+?)\s+doesn['’]t show ads,\s*and advertisers don['’]t influence responses\.?$/i;
+    const RE_HELP_US_IMPROVE_APP = /^Help us improve\s+(.+?)\.?$/i;
+    const RE_GET_EMAILS_ABOUT_APP =
+      /^Get emails with newsletters,\s*tips,\s*and other updates about\s+(.+?)\.?$/i;
+    const RE_UPDATE_BUNDLE_ADD_REMOVE = /^Update\s*\(\+(\d+),\s*-(\d+)\)$/i;
+    const RE_UPDATE_BUNDLE_ADD = /^Update\s*\(\+(\d+)\)$/i;
+    const RE_UPDATE_BUNDLE_REMOVE = /^Update\s*\(-(\d+)\)$/i;
+    const RE_UPDATE_TO_VERSION = /^Update to\s+(v?\d[\w.+-]*)$/i;
+    const RE_BRANCH_NO_LONGER_EXISTS = /^Branch\s+(.+?)\s+no longer exists\.?$/i;
+    const RE_BROWSER_BLOCKED_DOWNLOAD_OF = /^The browser blocked the download of\s+(.+?)\.?$/i;
+    const RE_ARCHIVE_TARGET = /^Archive\s+(Project|Workspace|Conversation|Agent|Folder)$/i;
+    const RE_PLUGINS_SYNCED = /^(\d+)\s+plugins?\s*·\s*Synced\s+([^\r\n]{1,64})$/i;
+    const RE_PLUGINS_MAINTAINED = /^(\d+)\s+plugins?\s*·\s*Maintained by\s+([^\r\n]{1,120})$/i;
+    const RE_MODELS_WITHIN_GROUP = /^Models within this group:\s*(.+)$/;
+    const RE_PLAYBACK_SPEED = /^Playback speed\s+([^\r\n]{1,24})$/i;
+    const RE_VIEW_N_COMMENTS = /^View\s+(all\s+)?(\d+)\s+comments?$/i;
+    const RE_STOP_ALL_N_ITEMS = /^Stop all\s+(\d+)\s+items?$/i;
+    const RE_SUBAGENT_COLON = /^Subagent:\s*([^\r\n]{1,160})$/;
+    const RE_MARKETPLACE_COLON = /^Marketplace:\s*([^\r\n]{1,120})$/;
+    const RE_ENVIRONMENT_COLON = /^Environment:\s*([^\r\n]{1,120})$/;
+    const RE_IMPORT_FROM_APP = /^Import from\s+([^\r\n]{1,80})$/;
+
     function mapLocationTerm(rawName) {
       const locName = String(rawName || '').trim();
       const locLow = locName.toLowerCase();
@@ -1551,6 +1671,11 @@
     function formatAnyDurationZh(rawDur) {
       const src = String(rawDur || '').trim();
       if (!src) return src;
+      const mRel = src.match(RE_REL_TIME);
+      if (mRel) {
+        const unit = REL_UNIT_MAP[mRel[2].toLowerCase()] || mRel[2];
+        return mRel[1] + ' ' + unit + L.ago;
+      }
       const compact = formatCompactDurationZh(src);
       return compact !== src ? compact : formatEnDuration(src);
     }
@@ -1569,11 +1694,11 @@
 
     function isChatBodyExcluded(el) {
       if (!el || typeof el.closest !== 'function') return false;
-      const userStep = el.closest('[data-testid="user-input-step"], [aria-label="User message"]');
+      const userStep = el.closest('[data-testid="user-input-step"], [aria-label="User message"], [data-ag-orig-aria-label="User message"], [aria-label="用户消息"], [aria-label="使用者訊息"]');
       if (userStep && !el.closest('[data-testid="user-message-actions"], button, [role="button"], time')) {
         return true;
       }
-      const agentResp = el.closest('[aria-label="Agent response"], [data-testid="agent-response"]');
+      const agentResp = el.closest('[aria-label="Agent response"], [data-ag-orig-aria-label="Agent response"], [aria-label="智能体回复"], [aria-label="代理回覆"], [data-testid="agent-response"]');
       if (
         agentResp &&
         !el.closest(
@@ -1638,7 +1763,8 @@
       'Unpair', 'Authorize', 'Purchase', 'Updated', 'Removed', 'Turn', 'Accept', 'Annotate', 'Apply',
       'Browse', 'Click', 'Continue', 'Disable', 'Drag', 'Enable', 'Expand', 'Export', 'Fix', 'Install',
       'Merge', 'Move', 'Play', 'Read', 'Replace', 'Respond', 'Restart', 'Scroll', 'Stage', 'Start',
-      'Trust', 'Untrust', 'Update', 'Upload', 'Verify', 'Wait', 'Write'
+      'Trust', 'Untrust', 'Update', 'Upload', 'Verify', 'Wait', 'Write',
+      'Revert', 'Finish', 'Format', 'Subtle', 'Basic', 'Synced'
     ]);
 
     /** 读取元素在当前翻译写入前的原始文本：优先查原文表，逐层回退到当前 nodeValue。 */
@@ -1965,7 +2091,13 @@
       'Upload',
       'Verify',
       'Wait',
-      'Write'
+      'Write',
+      'Revert',
+      'Finish',
+      'Format',
+      'Subtle',
+      'Basic',
+      'Synced'
     ]);
     const ZH_CONTROL_CONTEXT_SELECTOR =
       'button, label, [role="button"], [role="menu"], [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="listbox"], [role="option"], [role="combobox"], [role="tab"], [role="radio"], [role="switch"], [role="tooltip"], [role="heading"], h1, h2, h3, h4, dt, th, legend, [role="dialog"], [role="alertdialog"]';
@@ -2156,6 +2288,10 @@
         if (mAutoUpdCnt) return replaceTrimmed(raw, trimmed, L.autoUpdatedCount(mAutoUpdCnt[1]));
         const mRemoteDevCnt = trimmed.match(RE_REMOTE_DEVICES_CONNECTED_COUNT);
         if (mRemoteDevCnt) return replaceTrimmed(raw, trimmed, L.remoteDevicesConnectedCount(mRemoteDevCnt[1]));
+        const mPlugSync = trimmed.match(RE_PLUGINS_SYNCED);
+        if (mPlugSync) return replaceTrimmed(raw, trimmed, L.pluginsSynced(mPlugSync[1], formatAnyDurationZh(mPlugSync[2])));
+        const mPlugMaint = trimmed.match(RE_PLUGINS_MAINTAINED);
+        if (mPlugMaint) return replaceTrimmed(raw, trimmed, L.pluginsMaintained(mPlugMaint[1], mPlugMaint[2].trim()));
         return null;
       }
 
@@ -2170,6 +2306,68 @@
         if (mOrgBlock) {
           return replaceTrimmed(raw, trimmed, L.blockedByOrgPolicy(mOrgBlock[1].trim()));
         }
+      }
+
+      /* Antigravity 2.43.x / langpack v1.14.0 动态文案 */
+      {
+        const mHitCred = trimmed.match(RE_HIT_LIMIT_CREDITS);
+        if (mHitCred) {
+          const typeZh = L.limitTypeMap[mHitCred[1].toLowerCase()] || mHitCred[1];
+          return replaceTrimmed(raw, trimmed, L.hitLimitCredits(typeZh, formatAnyDurationZh(mHitCred[2]), Boolean(mHitCred[3])));
+        }
+        const mHitPayg = trimmed.match(RE_HIT_LIMIT_PAYG);
+        if (mHitPayg) {
+          const typeZh = L.limitTypeMap[mHitPayg[1].toLowerCase()] || mHitPayg[1];
+          return replaceTrimmed(raw, trimmed, L.hitLimitPayg(typeZh, formatAnyDurationZh(mHitPayg[2])));
+        }
+        const mHit5hNa = trimmed.match(RE_HIT_5H_LIMIT_WEEKLY_NA);
+        if (mHit5hNa) return replaceTrimmed(raw, trimmed, L.hit5hLimitWeeklyNa(formatAnyDurationZh(mHit5hNa[1])));
+        const mHit5h = trimmed.match(RE_HIT_5H_LIMIT_REFRESH);
+        if (mHit5h) return replaceTrimmed(raw, trimmed, L.hit5hLimitRefresh(formatAnyDurationZh(mHit5h[1])));
+        const mHitWkNa = trimmed.match(RE_HIT_WEEKLY_LIMIT_5H_NA);
+        if (mHitWkNa) return replaceTrimmed(raw, trimmed, L.hitWeeklyLimit5hNa(formatAnyDurationZh(mHitWkNa[1])));
+        const mHitWk = trimmed.match(RE_HIT_WEEKLY_LIMIT_REFRESH);
+        if (mHitWk) return replaceTrimmed(raw, trimmed, L.hitWeeklyLimitRefresh(formatAnyDurationZh(mHitWk[1])));
+        const mDailyRef = trimmed.match(RE_DAILY_LIMIT_REFRESHES_IN);
+        if (mDailyRef) return replaceTrimmed(raw, trimmed, L.dailyLimitRefreshesIn(formatAnyDurationZh(mDailyRef[1])));
+        const mAgentsAct = trimmed.match(RE_AGENTS_IN_APP_CAN_ACT);
+        if (mAgentsAct) return replaceTrimmed(raw, trimmed, L.agentsInAppCanAct(mAgentsAct[1].trim()));
+        const mNoAds = trimmed.match(RE_ADJUST_PREFS_NO_ADS);
+        if (mNoAds) return replaceTrimmed(raw, trimmed, L.adjustPrefsNoAds(mNoAds[1].trim()));
+        const mHelpImp = trimmed.match(RE_HELP_US_IMPROVE_APP);
+        if (mHelpImp) return replaceTrimmed(raw, trimmed, L.helpUsImproveApp(mHelpImp[1].trim()));
+        const mGetMail = trimmed.match(RE_GET_EMAILS_ABOUT_APP);
+        if (mGetMail) return replaceTrimmed(raw, trimmed, L.getEmailsAboutApp(mGetMail[1].trim()));
+        const mUpdAR = trimmed.match(RE_UPDATE_BUNDLE_ADD_REMOVE);
+        if (mUpdAR) return replaceTrimmed(raw, trimmed, L.updateBundleAddRemove(mUpdAR[1], mUpdAR[2]));
+        const mUpdA = trimmed.match(RE_UPDATE_BUNDLE_ADD);
+        if (mUpdA) return replaceTrimmed(raw, trimmed, L.updateBundleAdd(mUpdA[1]));
+        const mUpdR = trimmed.match(RE_UPDATE_BUNDLE_REMOVE);
+        if (mUpdR) return replaceTrimmed(raw, trimmed, L.updateBundleRemove(mUpdR[1]));
+        const mUpdVer = trimmed.match(RE_UPDATE_TO_VERSION);
+        if (mUpdVer) return replaceTrimmed(raw, trimmed, L.updateToVersion(mUpdVer[1].trim()));
+        const mBranchGone = trimmed.match(RE_BRANCH_NO_LONGER_EXISTS);
+        if (mBranchGone) return replaceTrimmed(raw, trimmed, L.branchNoLongerExists(mBranchGone[1].trim()));
+        const mBlockedDl = trimmed.match(RE_BROWSER_BLOCKED_DOWNLOAD_OF);
+        if (mBlockedDl) return replaceTrimmed(raw, trimmed, L.browserBlockedDownloadOf(mBlockedDl[1].trim()));
+        const mArchTarget = trimmed.match(RE_ARCHIVE_TARGET);
+        if (mArchTarget) return replaceTrimmed(raw, trimmed, L.archiveTarget(lookupTermOrSelf(mArchTarget[1])));
+        const mModGroup = trimmed.match(RE_MODELS_WITHIN_GROUP);
+        if (mModGroup) return replaceTrimmed(raw, trimmed, L.modelsWithinGroup(mModGroup[1].trim()));
+        const mPbSpeed = trimmed.match(RE_PLAYBACK_SPEED);
+        if (mPbSpeed) return replaceTrimmed(raw, trimmed, L.playbackSpeed(mPbSpeed[1].trim()));
+        const mViewCmt = trimmed.match(RE_VIEW_N_COMMENTS);
+        if (mViewCmt) return replaceTrimmed(raw, trimmed, L.viewComments(Boolean(mViewCmt[1]), mViewCmt[2]));
+        const mStopAll = trimmed.match(RE_STOP_ALL_N_ITEMS);
+        if (mStopAll) return replaceTrimmed(raw, trimmed, L.stopAllItems(mStopAll[1]));
+        const mSubColon = trimmed.match(RE_SUBAGENT_COLON);
+        if (mSubColon) return replaceTrimmed(raw, trimmed, L.subagentColon(mSubColon[1].trim()));
+        const mMktColon = trimmed.match(RE_MARKETPLACE_COLON);
+        if (mMktColon) return replaceTrimmed(raw, trimmed, L.marketplaceColon(mMktColon[1].trim()));
+        const mEnvColon = trimmed.match(RE_ENVIRONMENT_COLON);
+        if (mEnvColon) return replaceTrimmed(raw, trimmed, L.environmentColon(mEnvColon[1].trim()));
+        const mImpFrom = trimmed.match(RE_IMPORT_FROM_APP);
+        if (mImpFrom) return replaceTrimmed(raw, trimmed, L.importFromApp(mImpFrom[1].trim()));
       }
 
       /* Antigravity 2.40.x 增量文案：权限弹窗动态文案、模式/思考力度、邀请、侧边栏与 Subagent 计数。 */

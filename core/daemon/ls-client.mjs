@@ -131,6 +131,7 @@ export function parseLsAvailableModelFamilies(rawJson) {
   const families = [];
   for (const fam of familyMap.values()) {
     const hasDistinctEfforts = fam.entries.length > 1 && fam.entries.every((e) => Boolean(e.effKey));
+    const isHelium = /gemini.*helium/i.test(fam.name) || /gemini.*helium/i.test(fam.key);
     const isFlash = /gemini.*flash/i.test(fam.name) || /gemini.*flash/i.test(fam.key);
     const isHydrogen = /gemini.*hydrogen/i.test(fam.name) || /gemini.*hydrogen/i.test(fam.key);
     if (hasDistinctEfforts) {
@@ -143,6 +144,7 @@ export function parseLsAvailableModelFamilies(rawJson) {
         key: fam.key,
         name: fam.name,
         recommended: false,
+        _isHelium: isHelium,
         _isFlash: isFlash,
         _isHydrogen: isHydrogen,
         defaultEffort: defaultEntry ? defaultEntry.label : '',
@@ -154,6 +156,7 @@ export function parseLsAvailableModelFamilies(rawJson) {
         key: fam.key,
         name: first.displayName,
         recommended: false,
+        _isHelium: isHelium,
         _isFlash: isFlash,
         _isHydrogen: isHydrogen,
         singleId: first.id,
@@ -162,9 +165,11 @@ export function parseLsAvailableModelFamilies(rawJson) {
     }
   }
 
+  const hasHelium = families.some((f) => f._isHelium);
   const hasFlash = families.some((f) => f._isFlash);
   for (const f of families) {
-    f.recommended = hasFlash ? f._isFlash : f._isHydrogen;
+    f.recommended = hasHelium ? f._isHelium : hasFlash ? f._isFlash : f._isHydrogen;
+    delete f._isHelium;
     delete f._isFlash;
     delete f._isHydrogen;
   }

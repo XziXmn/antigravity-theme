@@ -87,6 +87,12 @@ test('Assembled runtime JS and CSS parts pass syntax validation and define Codex
     /\.ag-turn-metrics\s*\{[^}]*margin-right:\s*auto/i.test(css),
     'Per-turn metrics badge must push native copy/thumbs/time controls to the right edge'
   );
+  assert.ok(
+    css.includes(':not(.agy-split-send *)') &&
+      /\.agy-split-send[\s\S]*?--ag-send-btn-bg/.test(css) &&
+      /\.agy-split-send\s+button\s*\{[^}]*background-color:\s*transparent\s*!important;[^}]*border:\s*none\s*!important/i.test(css),
+    '00-base.css must style 2.43.x .agy-split-send as a unified pill without darkening its chevron icon or adding an inner border seam'
+  );
 
   // Enforce concentric composer tray & inner card corner geometry (outerRadius = innerRadius + outerPadding + outerBorder)
   for (const styleFile of ['00-base.css', '20-dark-codex.css']) {

@@ -68,6 +68,18 @@ export const DEFAULT_MODEL_FAMILIES = Object.freeze([
     ]
   },
   {
+    key: 'gemini-helium',
+    name: 'Gemini Helium',
+    recommended: false,
+    defaultEffort: 'Low',
+    efforts: [
+      { label: 'Low', id: 'gemini-helium-low' },
+      { label: 'Medium', id: 'gemini-helium-medium' },
+      { label: 'High', id: 'gemini-helium-high' },
+      { label: 'Extra High', id: 'gemini-helium-xhigh' }
+    ]
+  },
+  {
     key: 'gemini-4-carbon',
     name: 'Gemini 4 Carbon',
     recommended: false,

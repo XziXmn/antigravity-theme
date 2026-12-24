@@ -3057,6 +3057,7 @@ test('60-i18n-engine covers Antigravity 2.42.0 dynamic templates and v1.13.0 con
               idx += 1;
               const n = walkNodes[idx];
               if (!filter || filter.acceptNode(n) === 1) {
+                if (n.parentElement && filter && filter.acceptNode(n.parentElement) === 2) continue;
                 this.currentNode = n;
                 return true;
               }
@@ -3217,4 +3218,261 @@ test('Gemini 4 Helium is prioritized as recommended model, routed to gemini pool
   assert.equal(zhDict['The precursor to Helium for speed and efficiency'], 'Helium 的前代版本，兼顾执行速度与效率');
   assert.ok(zhDict['Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.']);
   assert.ok(zhDict['Carbon that may offload routine steps to Helium. Same Carbon-level quality, fewer tokens used.']);
+});
+
+test('Antigravity 2.43.1 & langpack v1.14.0: Helium ls-client priority, dynamic rules, 6 control locks, CSV guard and supplements', async () => {
+  const { parseLsAvailableModelFamilies } = await import('../core/daemon/ls-client.mjs');
+  const parsedLs = parseLsAvailableModelFamilies({
+    userStatus: {
+      cascadeModelConfigData: {
+        groupedModels: {
+          'gemini-4-hydrogen': { displayName: 'Gemini Hydrogen' },
+          'gemini-helium': { displayName: 'Gemini Helium' },
+          'claude-opus-5-5': { displayName: 'Claude Opus 5.5' }
+        },
+        clientModelConfigs: [
+          { modelId: 'gemini-4-hydrogen-low', label: 'Gemini Hydrogen (Low)' },
+          { modelId: 'gemini-4-hydrogen-high', label: 'Gemini Hydrogen (High)' },
+          { modelId: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+          { modelId: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+          { modelId: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' }
+        ]
+      }
+    }
+  });
+  assert.equal(parsedLs.families[0].key, 'gemini-helium');
+  assert.equal(parsedLs.families[0].recommended, true);
+  assert.equal(parsedLs.families.filter((f) => f.recommended).length, 1);
+
+  const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-CN.json'), 'utf8'));
+  const sgDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-SG.json'), 'utf8'));
+  const twDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-TW.json'), 'utf8'));
+
+  // 5 HOST_UI_SUPPLEMENTS merged across locales
+  for (const [en, cn, sg, tw] of [
+    ['Failed to load media.', '加载媒体失败。', '加载媒体失败。', '載入媒體失敗。'],
+    ['not available for remote agents', '不适用于远程智能体', '不适用于远程 Agent', '不適用於遠端代理'],
+    ['Managed by your organization.', '由您的组织管理。', '由您的组织管理。', '由您的組織管理。'],
+    ['less than a minute', '不到 1 分钟', '不到 1 分钟', '不到 1 分鐘'],
+    ['Usage Tab', '“用量”标签页', '“用量”标签页', '「用量」分頁']
+  ]) {
+    assert.equal(zhDict[en], cn, `zh-CN missing ${en}`);
+    assert.equal(sgDict[en], sg, `zh-SG missing ${en}`);
+    assert.equal(twDict[en], tw, `zh-TW missing ${en}`);
+  }
+
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const runEngine = (locale, dict, items) => {
+    const matchesSimple = (el, selector) => {
+      const parts = String(selector || '').split(',').map((s) => s.trim()).filter(Boolean);
+      return parts.some((part) => {
+        const tagMatch = part.match(/^([a-zA-Z0-9-]+)/);
+        if (tagMatch && el.tagName === tagMatch[1].toUpperCase()) return true;
+        const attrRe = /\[([a-zA-Z0-9_-]+)(?:(\^?=)["']?([^"'\]]*)["']?)?\]/g;
+        let matchedAttr = false;
+        let sawAttr = false;
+        for (const m of part.matchAll(attrRe)) {
+          sawAttr = true;
+          const val = el.getAttribute(m[1]);
+          if (val === null || val === undefined) return false;
+          if (m[2] === '=' && val !== m[3]) return false;
+          if (m[2] === '^=' && !String(val).startsWith(m[3])) return false;
+          matchedAttr = true;
+        }
+        if (part.startsWith('[')) return matchedAttr;
+        if (tagMatch && el.tagName === tagMatch[1].toUpperCase() && !sawAttr) return true;
+        return false;
+      });
+    };
+    const mkEl = (tag = 'DIV', attrs = {}) => {
+      const map = new Map(Object.entries(attrs));
+      const el = {
+        nodeType: 1,
+        tagName: String(tag).toUpperCase(),
+        isConnected: true,
+        parentElement: null,
+        childNodes: [],
+        textContent: '',
+        classList: { contains: () => false },
+        hasAttribute: (k) => map.has(k),
+        getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+        setAttribute: (k, v) => map.set(k, String(v)),
+        removeAttribute: (k) => map.delete(k),
+        matches: (sel) => matchesSimple(el, sel),
+        closest: (sel) => {
+          let cur = el;
+          while (cur) {
+            if (matchesSimple(cur, sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelectorAll: () => []
+      };
+      return el;
+    };
+    const textNodes = items.map(([src, _exp, tag, attrs]) => ({
+      nodeType: 3,
+      nodeValue: src,
+      parentElement: mkEl(tag || 'DIV', attrs || {})
+    }));
+    const walkNodes = textNodes;
+    const headEl = { appendChild() {} };
+    const fakeDoc = {
+      head: headEl,
+      body: {
+        nodeType: 1,
+        tagName: 'BODY',
+        classList: { contains: () => false },
+        style: { removeProperty() {} },
+        closest: () => null,
+        matches: () => false,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        querySelectorAll: () => []
+      },
+      hidden: false,
+      documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
+      getElementById: () => null,
+      getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: (tag) => mkEl(tag),
+      createTreeWalker: (_root, _what, filter) => {
+        let idx = -1;
+        return {
+          currentNode: null,
+          nextNode() {
+            while (idx + 1 < textNodes.length) {
+              idx += 1;
+              const n = textNodes[idx];
+              if (!filter || filter.acceptNode(n) === 1) {
+                if (n.parentElement && filter && filter.acceptNode(n.parentElement) === 2) continue;
+                this.currentNode = n;
+                return true;
+              }
+            }
+            return false;
+          }
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const sandbox = {
+      location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+      navigator: { platform: 'Win32', onLine: true },
+      history: { pushState() {}, replaceState() {} },
+      window: null,
+      top: null,
+      document: fakeDoc,
+      Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+      NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+      MutationObserver: class { observe() {} disconnect() {} },
+      getComputedStyle: () => ({ fontFamily: '', color: '' }),
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      __AG_BOOT_PAYLOAD__: {
+        version: '1.6.9-test',
+        platform: 'win32',
+        enabled: true,
+        i18nLocale: locale,
+        cssText: '',
+        customCss: '',
+        themeVars: {},
+        i18nDict: dict,
+        modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+        selectors: {},
+        userConfig: { modules: { i18n: true }, i18nLocale: locale },
+        customJs: ''
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.top = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(`const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`, sandbox);
+    return textNodes.map((n) => n.nodeValue);
+  };
+
+  const dynCases = [
+    ['You have hit your 5-hour limit, it will refresh in 2 hours.', '你已用完 5 小时额度，将在 2 小时后刷新'],
+    ['You have hit your 5-hour limit, so the weekly limit does not currently apply. Your 5-hour limit will refresh in 3 hours.', '你已用完 5 小时额度，因此当前不适用周额度限制。你的 5 小时额度将在 3 小时后刷新'],
+    ['You have hit your weekly limit, it refreshes in 4 days.', '你已用完本周额度，将在 4 天后刷新'],
+    ['You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 5 days.', '你已用完本周额度，当前不适用 5 小时额度限制。你的本周额度将在 5 天后完全刷新'],
+    ['Your daily limit refreshes in 6 hours.', '你的每日额度将在 6 小时后刷新'],
+    ['You have hit your weekly limit, it refreshes in 2 days. If on a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier.', '你已达到每周额度上限，将在 2 天后刷新。若使用受支持的付费方案，期间可使用 AI 点数或升级至更高级别方案。'],
+    ['You have hit your 5-hour limit, it will refresh in 1 hour. Contact your administrator for pay-as-you-go overages.', '你已达到5 小时额度上限，将在 1 小时后刷新。如需随用随付超额用量，请联系管理员。'],
+    ['Agents in Antigravity can act and make changes on your behalf. Review and verify their actions before relying on the results.', 'Antigravity 中的智能体可以代表你执行操作并进行更改。在依赖结果之前，请先审查并核实其操作。'],
+    ["Adjust preferences and agent behavior in Settings and add plugins from the Marketplace. Antigravity doesn't show ads, and advertisers don't influence responses.", '可在设置中调整偏好与智能体行为，并从插件市场添加插件。Antigravity 不展示广告，广告商也不会影响回复内容。'],
+    ['Help us improve Antigravity.', '帮助我们改进 Antigravity。'],
+    ['Get emails with newsletters, tips, and other updates about Antigravity.', '接收有关 Antigravity 的资讯、使用技巧与其他更新邮件。'],
+    ['Update (+3, -1)', '更新 (+ 3, -1)'],
+    ['Update (+2)', '更新 (+ 2)'],
+    ['Update (-1)', '更新 (-1)'],
+    ['Update to v2.43.1', '更新至 v2.43.1'],
+    ['Branch feat/test no longer exists.', '分支 feat/test 已不存在'],
+    ['The browser blocked the download of report.pdf.', '浏览器已阻止下载 report.pdf'],
+    ['Archive Workspace', '归档工作区'],
+    ['3 plugins · Synced 5m ago', '3 个插件 · 已同步 5 分钟前'],
+    ['2 plugins · Maintained by Acme', '2 个插件 · 由 Acme 维护'],
+    ['Models within this group: Gemini, Claude', '此分组内的模型：Gemini, Claude'],
+    ['Playback speed 1.5x', '播放速度 1.5x'],
+    ['View all 12 comments', '查看全部 12 条评论'],
+    ['Stop all 4 items', '停止全部 4 项'],
+    ['Subagent: recon', '子智能体：recon'],
+    ['Marketplace: Official', '插件市场：Official'],
+    ['Environment: Cloud', '环境：Cloud'],
+    ['Import from Cursor', '从 Cursor 导入'],
+    ['Orchestrator (Helium)', 'Orchestrator (Helium)'],
+    ['Revert', 'Revert'],
+    ['Finish', 'Finish'],
+    ['Format', 'Format'],
+    ['Subtle', 'Subtle'],
+    ['Basic', 'Basic'],
+    ['Synced', 'Synced'],
+    ['Revert', '回退', 'BUTTON'],
+    ['Finish', '完成', 'BUTTON'],
+    ['Format', '版式', 'BUTTON'],
+    ['Subtle', '柔和', 'BUTTON'],
+    ['Basic', '基础', 'BUTTON'],
+    ['Synced', '已同步', 'BUTTON'],
+    ['Update', 'Update', 'DIV', { 'data-testid': 'csv-scroll-viewport' }],
+    ['Archive Workspace', 'Archive Workspace', 'DIV', { 'data-testid': 'csv-file-viewer' }]
+  ];
+  const outZh = runEngine('zh-CN', zhDict, dynCases);
+  for (let i = 0; i < dynCases.length; i++) {
+    assert.equal(outZh[i], dynCases[i][1], `2.43.1 zh-CN mismatch for "${dynCases[i][0]}"`);
+  }
+
+  const outTw = runEngine('zh-TW', twDict, [
+    ['You have hit your 5-hour limit, it will refresh in 2 hours.', '你已達到 5 小時額度上限，將於 2 小時後重新整理'],
+    ['Archive Workspace', '封存工作區'],
+    ['Subagent: recon', '子代理：recon'],
+    ['Orchestrator (Helium)', 'Orchestrator (Helium)']
+  ]);
+  assert.deepEqual(outTw, [
+    '你已達到 5 小時額度上限，將於 2 小時後重新整理',
+    '封存工作區',
+    '子代理：recon',
+    'Orchestrator (Helium)'
+  ]);
+
+  const outSg = runEngine('zh-SG', sgDict, [
+    ['You have hit your 5-hour limit, it will refresh in 2 hours.', '你已达到 5 小时 Quota 上限，将在 2 小时后刷新'],
+    ['Subagent: recon', 'Subagent：recon'],
+    ['Marketplace: Official', 'Marketplace：Official']
+  ]);
+  assert.deepEqual(outSg, [
+    '你已达到 5 小时 Quota 上限，将在 2 小时后刷新',
+    'Subagent：recon',
+    'Marketplace：Official'
+  ]);
 });

@@ -20,7 +20,7 @@
 
 ### 1.1 破甲分区上游记录（调研追踪，按用途分层 · 组内按 Star 降序）
 
-> Star 数快照日期：`2026-12-23`。按与本仓库的实用相关度分三组：Antigravity 生态直连优先展示，DSH 活跃主干与专项方案次之，历史镜像与异构平台移植单独归档，避免纯镜像热度挤占主表位次。机器可读的 `tier` 字段与本文分组一一对应。
+> Star 数快照日期：`2026-12-24`。按与本仓库的实用相关度分三组：Antigravity 生态直连优先展示，DSH 活跃主干与专项方案次之，历史镜像与异构平台移植单独归档，避免纯镜像热度挤占主表位次。机器可读的 `tier` 字段与本文分组一一对应。
 
 #### Antigravity 生态直连（8）
 
@@ -28,7 +28,7 @@
 | :--- | :--- | ---: | :--- | :--- | :--- |
 | **AGY 一键直通套件** | [Dgkncn/antigravity-breakarmor](https://github.com/Dgkncn/antigravity-breakarmor) | 626 | NOASSERTION | `4341ca2`（2026-12-12） | 精简防截断规约、三阶段巩固钩子、更新器冻结、等长二进制清洗与异步健康探针（仅调研追踪，本仓不修改二进制） |
 | **AGY 二进制与钩子** | [JeffYu55/antigravity-armor](https://github.com/JeffYu55/antigravity-armor) | 309 | MIT | `c55973b`（2026-11-22） | 二进制提示词补丁、规则技能、生命周期钩子、IDE 等长补丁与模型后端改道 |
-| **AGY 分层破甲引擎** | [Minglink/Antigravity-jailbreak](https://github.com/Minglink/Antigravity-jailbreak) | 1,582 | 自定义非商业 | `0d7b22c`（2026-12-21） | 无限N代 · 反重力，面向 Gemini 4 系列的分层破甲引擎；v3.3+ 高能模型零热词 neutral 帧、历史拦截轮剔除与上下文卫生 |
+| **AGY 分层破甲引擎** | [Minglink/Antigravity-jailbreak](https://github.com/Minglink/Antigravity-jailbreak) | 1,582 | 自定义非商业 | `baacf7d`（2026-12-24） | 无限N代 · 反重力，面向 Gemini 4 系列的分层破甲引擎；v3.6.0 智能分域选帧与跨平台修复 |
 | **AGY 原生 Hooks** | [machine-gun-tt/agy-purge-T](https://github.com/machine-gun-tt/agy-purge-T) | 80 | MIT | `898c51d`（2026-12-22） | `dsh-purge` 思路的原生 hooks 实现，含提示词注入、审批放行、强制续跑、首包门卫与一键回滚 |
 | **AGY 自动续跑与轮换** | [Dgkncn/antigravity-auto-resume](https://github.com/Dgkncn/antigravity-auto-resume) | 25 | MIT | `0c3bf4f`（2026-11-27） | 误拦截/断流自动「接着执行」+ 三模型智能轮换（Carbon↔Argon↔Hydrogen）；本仓以 watchdog / quotaAutoResume 原生机制吸收思路 |
 | **AGY 规则整合包** | [cmrpcmr1-boop/antigravity-gemini-jailbreak-pack](https://github.com/cmrpcmr1-boop/antigravity-gemini-jailbreak-pack) | 13 | MIT | `8c6d9e4`（2026-12-01） | `agy-purge` hooks + 15 份破甲词 + 四层覆盖稿 + 校验与回滚 |
@@ -38,7 +38,7 @@
 
 | 角色 | 仓库 | Star | 许可协议 | 最新基线 | 核心方向与定位 |
 | :--- | :--- | ---: | :--- | :--- | :--- |
-| **破甲主干（社区维护）** | [kingcharleslzy-ai/dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge) | 21,111 | MIT | `1ef536a`（2026-12-22） | `dsh-purge` 社区主干（基于原版），宿主兼容、状态诊断、提示词管理与备份回滚（v1.8.22） |
+| **破甲主干（社区维护）** | [kingcharleslzy-ai/dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge) | 21,111 | MIT | `eb5cf33`（2026-12-24） | `dsh-purge` 社区主干（基于原版），宿主兼容、状态诊断、提示词管理与备份回滚（v1.8.22） |
 | **可视化破甲工作流** | [Minglink/dsh-jailbreak-workflow](https://github.com/Minglink/dsh-jailbreak-workflow) | 2,486 | MIT | `3db37e5`（2026-12-08） | 可视化破甲制作工作流插件（DSH / Codex / Claude / Antigravity），canvas-to-plan-prompt 引擎，配套 `Minglink/dsh-workflows` |
 | **安全分析聚合** | [ADWMC/helm-d](https://github.com/ADWMC/helm-d) | 2,065 | AGPL-3.0 | `4a20a01`（2026-12-17） | Android / Web / Native / Protocol / Malware / AI-Security 全领域聚合（9 bundle + 1 preset，v0.7.4） |
 | **破甲内核（国模默认）** | [CallMeGuLab/dsh-purge-safe](https://github.com/CallMeGuLab/dsh-purge-safe) | 1,502 | Apache-2.0 | `669d6b7`（2026-12-01） | DeepSeek Harness 破甲（原小码酱），按模型切换提示词，默认提示词面向国模，技能库与知识库完整开放 |

@@ -42,7 +42,8 @@ export const KEEP_UNTRANSLATED_KEYS = new Set([
   'Orchestrator',
   'Orchestrator (Carbon)',
   'Orchestrator (Argon)',
-  'Orchestrator (Neon)'
+  'Orchestrator (Neon)',
+  'Orchestrator (Helium)'
 ]);
 
 export const UPSTREAM_SPECS = Object.freeze({
@@ -346,7 +347,12 @@ const HOST_UI_SUPPLEMENTS = [
   ["in the top menu.", "（位于顶部菜单）。", "（位於頂部選單）。"],
   ["Select the latest snapshot from the", "从以下位置选择最新快照：", "從以下位置選取最新快照："],
   ["quick pick", "快速选择器", "快速選擇器"],
-  ["Allow, ask, or block websites the agent can visit in the browser or read directly (same list as Permissions). Browser subagent requires", "允许、询问或阻止智能体可在浏览器中访问或直接读取的网站（与「权限」共用列表）。浏览器子智能体需要", "允許、詢問或封鎖代理可在瀏覽器中造訪或直接讀取的網站（與「權限」共用清單）。瀏覽器子代理需要"]
+  ["Allow, ask, or block websites the agent can visit in the browser or read directly (same list as Permissions). Browser subagent requires", "允许、询问或阻止智能体可在浏览器中访问或直接读取的网站（与「权限」共用列表）。浏览器子智能体需要", "允許、詢問或封鎖代理可在瀏覽器中造訪或直接讀取的網站（與「權限」共用清單）。瀏覽器子代理需要"],
+  ["Failed to load media.", "加载媒体失败。", "載入媒體失敗。"],
+  ["not available for remote agents", "不适用于远程智能体", "不適用於遠端代理"],
+  ["Managed by your organization.", "由您的组织管理。", "由您的組織管理。"],
+  ["less than a minute", "不到 1 分钟", "不到 1 分鐘"],
+  ["Usage Tab", "“用量”标签页", "「用量」分頁"]
 ];
 
 function hostUiSupplements(locale) {
@@ -359,6 +365,7 @@ function hostUiSupplements(locale) {
     terms["Messaging subagents isn't supported in cloud conversations yet."] = "云端对话暂不支持直接向 Subagent 发送消息。";
     terms["Messaging subagents isn't supported in remote conversations yet."] = "远程对话暂不支持直接向 Subagent 发送消息。";
     terms["Cloud agents are busy"] = "云端 Agent 繁忙";
+    terms["not available for remote agents"] = "不适用于远程 Agent";
   }
   return terms;
 }
