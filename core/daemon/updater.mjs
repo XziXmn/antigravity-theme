@@ -103,34 +103,36 @@ export function diffManifestFiles(localManifest, remoteManifest) {
   return { changed, added, isSparseLocal, totalDiff: changed.length + added.length };
 }
 
-async function defaultFetchJson(url, { timeoutMs = 10000, headers = {} } = {}) {
-  const res = await fetch(url, {
-    headers: Object.assign(
-      // raw.githubusercontent.com sits behind Fastly, which happily serves a five-minute-old
-      // manifest next to freshly pushed files. Asking intermediaries not to reuse a copy is what
-      // keeps the version check honest right after a push.
-      { 'User-Agent': 'antigravity-theme-updater', 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-      headers
-    ),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} for ${url}`);
+function formatFetchError(err) {
+  if (!err) return new Error('Network error');
+  const code = err?.cause?.code || err?.code || '';
+  const msg = String(err?.message || err || 'Network error');
+  if (code && !msg.includes(String(code))) {
+    const out = new Error(`${msg} (${code})`, { cause: err });
+    if (err?.status !== undefined) out.status = err.status;
+    return out;
   }
-  return await res.json();
+  return err instanceof Error ? err : new Error(msg);
 }
 
-async function defaultFetchBuffer(url, { timeoutMs = 15000, signal = null } = {}) {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const reqSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'antigravity-theme-updater', 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-    signal: reqSignal
+function sleepAbortable(ms, signal = null) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} for ${url}`);
-  }
-  return Buffer.from(await res.arrayBuffer());
 }
 
 /**
@@ -138,12 +140,111 @@ async function defaultFetchBuffer(url, { timeoutMs = 15000, signal = null } = {}
  * update; a couple of retries with a short backoff makes the updater survive a flaky link while
  * still failing fast on a genuine 4xx (which will never succeed on retry).
  */
-function isRetryableFetchError(err) {
+function isRetryableFetchError(err, signal = null) {
+  if (signal?.aborted) return false;
+  if (err?.name === 'AbortError' && signal?.aborted) return false;
   const msg = String(err?.message || err || '');
-  const status = Number((msg.match(/HTTP (\d{3})/) || [, 0])[1]) || 0;
+  const status = Number(err?.status || (msg.match(/HTTP (\d{3})/) || [, 0])[1]) || 0;
   if (status === 429 || (status >= 500 && status <= 599)) return true;
   if (status >= 400 && status < 500) return false;
   return true; // transport failure / timeout / DNS
+}
+
+async function fetchWithRetry(
+  url,
+  {
+    timeoutMs = 10000,
+    headers = {},
+    signal = null,
+    maxRetries = 2,
+    delays = [400, 1000],
+    fetchImpl = fetch,
+    sleepImpl = sleepAbortable,
+    parseBody
+  }
+) {
+  const totalRetries = Math.max(0, Number.isFinite(maxRetries) ? Math.floor(maxRetries) : 0);
+  let lastErr = null;
+  for (let attempt = 0; attempt <= totalRetries; attempt += 1) {
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('Aborted', 'AbortError');
+    }
+    try {
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const reqSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+      const res = await fetchImpl(url, {
+        headers: Object.assign(
+          // raw.githubusercontent.com sits behind Fastly, which happily serves a five-minute-old
+          // manifest next to freshly pushed files. Asking intermediaries not to reuse a copy is what
+          // keeps the version check honest right after a push.
+          { 'User-Agent': 'antigravity-theme-updater', 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+          headers
+        ),
+        signal: reqSignal
+      });
+      if (!res.ok) {
+        const httpErr = new Error(`HTTP ${res.status} for ${url}`);
+        httpErr.status = res.status;
+        throw httpErr;
+      }
+      return await parseBody(res);
+    } catch (err) {
+      lastErr = formatFetchError(err);
+      if (attempt >= totalRetries || !isRetryableFetchError(lastErr, signal)) {
+        throw lastErr;
+      }
+      await sleepImpl(delays[Math.min(attempt, delays.length - 1)], signal);
+    }
+  }
+  throw lastErr;
+}
+
+export async function defaultFetchJson(
+  url,
+  {
+    timeoutMs = 10000,
+    headers = {},
+    signal = null,
+    maxRetries = 0,
+    delays = [400, 1000],
+    fetchImpl = fetch,
+    sleepImpl = sleepAbortable
+  } = {}
+) {
+  return await fetchWithRetry(url, {
+    timeoutMs,
+    headers,
+    signal,
+    maxRetries,
+    delays,
+    fetchImpl,
+    sleepImpl,
+    parseBody: (res) => res.json()
+  });
+}
+
+export async function defaultFetchBuffer(
+  url,
+  {
+    timeoutMs = 15000,
+    headers = {},
+    signal = null,
+    maxRetries = 0,
+    delays = [400, 1000],
+    fetchImpl = fetch,
+    sleepImpl = sleepAbortable
+  } = {}
+) {
+  return await fetchWithRetry(url, {
+    timeoutMs,
+    headers,
+    signal,
+    maxRetries,
+    delays,
+    fetchImpl,
+    sleepImpl,
+    parseBody: async (res) => Buffer.from(await res.arrayBuffer())
+  });
 }
 
 async function withFetchRetry(fn, { retries = 2, delays = [400, 1000] } = {}) {
@@ -152,8 +253,8 @@ async function withFetchRetry(fn, { retries = 2, delays = [400, 1000] } = {}) {
     try {
       return await fn();
     } catch (err) {
-      lastErr = err;
-      if (attempt === retries || !isRetryableFetchError(err)) break;
+      lastErr = formatFetchError(err);
+      if (attempt === retries || !isRetryableFetchError(lastErr)) break;
       await new Promise((r) => setTimeout(r, delays[Math.min(attempt, delays.length - 1)]));
     }
   }

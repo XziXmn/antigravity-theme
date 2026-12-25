@@ -460,13 +460,17 @@
     return { dotTone: 'is-idle', value: injectCopy.pending || (isTw ? '待發首輪' : isEn ? 'Pending' : '待发首轮') };
   }
 
+  function getTelemetryLoc() {
+    return typeof resolvePluginUiLocale === 'function' ? resolvePluginUiLocale() : I18N_LOCALE || 'zh-CN';
+  }
+
   function syncTooltipFlowOverlay(tt, paneKey) {
     if (!tt) return;
     const wrap = tt.querySelector('.ag-tt-wrap');
     if (!wrap) return;
     wrap.querySelectorAll('.ag-tt-flow-bar').forEach((el) => el.remove());
 
-    const loc = I18N_LOCALE || 'zh-CN';
+    const loc = getTelemetryLoc();
     const isEn = loc === 'en';
     const isTw = loc === 'zh-TW';
     const modeMap = isEn
@@ -687,7 +691,7 @@
     }
     const remMs = 300000 - (Date.now() - ts);
     if (remMs <= 0) {
-      el.textContent = I18N_LOCALE === 'en' ? 'Expired' : '已过 5m';
+      el.textContent = getTelemetryLoc() === 'en' ? 'Expired' : '已过 5m';
       return;
     }
     const sec = Math.ceil(remMs / 1000);
@@ -730,7 +734,8 @@
 
   function quotaWindowLabel(kind) {
     if (kind === 'weekly') {
-      return I18N_LOCALE === 'en' ? '7d' : I18N_LOCALE === 'zh-TW' ? '週額' : '周额';
+      const loc = getTelemetryLoc();
+      return loc === 'en' ? '7d' : loc === 'zh-TW' ? '週額' : '周额';
     }
     return '5h';
   }
@@ -744,12 +749,13 @@
     const pct = live && typeof live.pct === 'number' ? live.pct : null;
     const resetInSec = live && typeof live.resetInSec === 'number' ? live.resetInSec : 0;
     const resetTxt =
-      pct !== null && pct < 100 && resetInSec > 0 ? formatQuotaResetDuration(resetInSec, I18N_LOCALE) : '';
+      pct !== null && pct < 100 && resetInSec > 0 ? formatQuotaResetDuration(resetInSec, getTelemetryLoc()) : '';
     return { pct, resetInSec, disabled: false, resetTxt };
   }
 
   function buildTooltipQuotaSection(visibleGroups, nowMs) {
-    const secTitle = I18N_LOCALE === 'en' ? 'Quota' : I18N_LOCALE === 'zh-TW' ? '模型額度' : '模型额度';
+    const loc = getTelemetryLoc();
+    const secTitle = loc === 'en' ? 'Quota' : loc === 'zh-TW' ? '模型額度' : '模型额度';
     const only = visibleGroups.length === 1 ? visibleGroups[0] : null;
     const metaBits = [];
     if (only) {
@@ -763,7 +769,7 @@
       : '';
 
     const rows = [];
-    const sigParts = [I18N_LOCALE, planName];
+    const sigParts = [loc, planName];
     for (const g of visibleGroups) {
       const l5 = resolveQuotaWindowForTooltip(g.fiveHour, nowMs);
       const lw = resolveQuotaWindowForTooltip(g.weekly, nowMs);
@@ -785,10 +791,10 @@
         const poolPrefix = multi ? `${groupName} ` : '';
         const tipParts = [`${poolPrefix}${winLbl}`.trim()];
         if (win.disabled) {
-          tipParts.push(I18N_LOCALE === 'en' ? 'unavailable' : '不可用');
+          tipParts.push(loc === 'en' ? 'unavailable' : '不可用');
         } else if (pct !== null) {
-          tipParts.push(I18N_LOCALE === 'en' ? `${pct}% left` : `剩余 ${pct}%`);
-          if (resetTxt) tipParts.push(I18N_LOCALE === 'en' ? `resets in ${resetTxt}` : `${resetTxt} 后重置`);
+          tipParts.push(loc === 'en' ? `${pct}% left` : `剩余 ${pct}%`);
+          if (resetTxt) tipParts.push(loc === 'en' ? `resets in ${resetTxt}` : `${resetTxt} 后重置`);
         }
         inner.push(
           `<div class="ag-tt-quota-row${win.disabled ? ' is-disabled' : ''}" title="${escQuotaHtml(
@@ -813,7 +819,7 @@
     if (rows.length === 0) return null;
 
     const loading = window.__ag_quota_loading ? ' is-loading' : '';
-    const refreshTitle = I18N_LOCALE === 'en' ? 'Refresh quota' : '刷新额度';
+    const refreshTitle = loc === 'en' ? 'Refresh quota' : '刷新额度';
     const html =
       `<div class="ag-tt-quota-sec" data-quota-sig="${escQuotaHtml(sigParts.join('~'))}">` +
       `<div class="ag-tt-quota-hdr">` +
@@ -1661,8 +1667,9 @@
   }
 
   function formatNativeCompactFxText(fx) {
-    const isEn = I18N_LOCALE === 'en';
-    const isTw = I18N_LOCALE === 'zh-TW';
+    const loc = getTelemetryLoc();
+    const isEn = loc === 'en';
+    const isTw = loc === 'zh-TW';
     if (fx.phase === 'running') return isEn ? 'Compacting context…' : isTw ? '正在壓縮上下文…' : '正在压缩上下文…';
     const label = isEn ? 'Context compacted' : isTw ? '已完成上下文壓縮' : '已完成上下文压缩';
     return fx.compactSummaryKb > 0 ? label + ' · ' + fx.compactSummaryKb + ' KB' : label;
@@ -1799,7 +1806,7 @@
   };
 
   function taskWhisperLang() {
-    const loc = String(I18N_LOCALE || 'zh-CN');
+    const loc = String(getTelemetryLoc() || 'zh-CN');
     if (/^en/i.test(loc)) return 'en';
     if (/tw|hk|hant/i.test(loc)) return 'zh-TW';
     return 'zh-CN';
@@ -2342,7 +2349,7 @@
   // a disabled send button all abort instead of clobbering whatever the user was doing.
   // ---------------------------------------------------------------------------
   const AUTO_RESUME_BUSY_SEL =
-    '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
+    '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"], [aria-label^="取消 ("]';
   const AUTO_RESUME_EDITOR_SEL = '[data-lexical-editor="true"], [contenteditable="true"], textarea';
   const AUTO_RESUME_SEND_SEL = 'button[data-testid="send-button"]:not([disabled]), .agy-send-button:not([disabled])';
 

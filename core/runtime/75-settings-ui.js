@@ -459,9 +459,26 @@
       }
 
       function getActiveLocale() {
+        if (typeof resolvePluginUiLocale === 'function') {
+          return resolvePluginUiLocale(uiState.config.modules.i18n, uiState.config.i18nLocale);
+        }
         if (!uiState.config.modules.i18n) return 'en';
         const loc = uiState.config.i18nLocale || 'zh-CN';
         return loc === 'zh-TW' || loc === 'zh-SG' || loc === 'en' ? loc : 'zh-CN';
+      }
+
+      function formatUpdateErrorText(rawError, s) {
+        const msg = String(rawError || '').trim();
+        if (!msg) return s.updPillErr;
+        if (
+          !/hot-reload|热重载|熱重載/i.test(msg) &&
+          /(?:aborted due to timeout|TimeoutError|\bETIMEDOUT\b|UND_ERR_CONNECT_TIMEOUT|\btimed out\b|fetch failed|\bECONNRESET\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|^Network error$)/i.test(
+            msg
+          )
+        ) {
+          return s.updDescNetTimeout;
+        }
+        return msg.slice(0, 160);
       }
 
       function getStrings() {
@@ -540,6 +557,7 @@
             modI18nDesc: '',
             localeLbl: '介面語言',
             localeDesc: '',
+            localeDescHostActive: '已偵測到 Antigravity 官方中文生效，外掛 DOM 漢化已自動休眠（零掃描開銷）',
             locZhCn: '简体中文',
             locZhSg: '简中·英术',
             locZhTw: '繁體中文',
@@ -920,6 +938,8 @@
             updDescMainDiff: '遠端 main 分支有更新',
             updDescUpdating: '正在下載並驗證更新…',
             updDescApplied: '已更新，正在熱重載…',
+            updDescNetTimeout:
+              '連線 raw.githubusercontent.com 逾時或網路異常。背景服務預設不走系統代理，建議開啟代理的 TUN / 增強模式，或在終端執行 node ~/.gemini/antigravity/codex-theme/install.mjs update',
             updPillChecking: '檢查中…',
             updPillLatest: '已是最新',
             updPillAhead: '本機領先',
@@ -1009,6 +1029,7 @@
             modI18nDesc: '',
             localeLbl: '界面语言',
             localeDesc: '',
+            localeDescHostActive: '已检测到 Antigravity 官方中文生效，插件 DOM 汉化已自动休眠（零扫描开销）',
             locZhCn: '简体中文',
             locZhSg: '简中·英术',
             locZhTw: '繁體中文',
@@ -1389,6 +1410,8 @@
             updDescMainDiff: '远端 main 分支有更新',
             updDescUpdating: '正在下载并校验更新…',
             updDescApplied: '已更新，正在热重载…',
+            updDescNetTimeout:
+              '连接 raw.githubusercontent.com 超时或网络异常。后台服务默认不走系统代理，建议开启代理的 TUN / 增强模式，或在终端运行 node ~/.gemini/antigravity/codex-theme/install.mjs update',
             updPillChecking: '检查中…',
             updPillLatest: '已是最新',
             updPillAhead: '本地领先',
@@ -1475,6 +1498,7 @@
           modI18nDesc: '',
           localeLbl: 'Display Language',
           localeDesc: '',
+          localeDescHostActive: 'Antigravity native Chinese UI is active; plugin DOM translation is paused (zero scan overhead)',
           locZhCn: '简体中文',
           locZhSg: '简中·英术',
           locZhTw: '繁體中文',
@@ -1835,6 +1859,8 @@
           updDescMainDiff: 'Remote main branch has updates',
           updDescUpdating: 'Downloading and verifying…',
           updDescApplied: 'Updated; reloading window…',
+          updDescNetTimeout:
+            'Timed out or failed reaching raw.githubusercontent.com. The background daemon does not use the system proxy by default; enable TUN / Enhanced Mode or run node ~/.gemini/antigravity/codex-theme/install.mjs update',
           updPillChecking: 'Checking…',
           updPillLatest: 'Up to date',
           updPillAhead: 'Local ahead',
@@ -4341,7 +4367,7 @@
         window.__ag_settings_update_cache = Object.assign({}, uiState.update);
         renderPane();
 
-        const res = await callDaemonBinding('__agCheckPluginUpdate', {}, 20000);
+        const res = await callDaemonBinding('__agCheckPluginUpdate', {}, 32000);
         if (disposed) return;
         if (!res || !res.ok) {
           uiState.update = Object.assign({}, uiState.update, {
@@ -5237,7 +5263,7 @@
           descText = s.updDescMainDiff;
         } else if (u.status === 'error') {
           pillHtml = '<span class="ag-s-upd-pill" data-tone="err">' + escHtml(s.updPillErr) + '</span>';
-          descText = u.error ? String(u.error).slice(0, 140) : s.updPillErr;
+          descText = formatUpdateErrorText(u.error, s);
         }
 
         const showApply = u.status === 'update_available' || u.status === 'main_diff' || u.phase === 'updating';
@@ -6713,7 +6739,7 @@
           '<div class="ag-s-row-info"><div class="ag-s-row-label">' +
           escHtml(s.localeLbl) +
           '</div><div class="ag-s-row-desc">' +
-          escHtml(s.localeDesc) +
+          escHtml(typeof isHostNativeZhLocale === 'function' && isHostNativeZhLocale() ? s.localeDescHostActive : s.localeDesc) +
           '</div></div>' +
           '<div class="ag-s-seg" role="group" aria-label="' +
           escHtml(s.localeLbl) +
@@ -8788,9 +8814,26 @@
         try { document.removeEventListener('pointerdown', reArmOrchRoles, true); } catch {}
       });
 
+      const onHostLocaleChange = () => {
+        if (disposed) return;
+        const navLabel = document.querySelector('#ag-settings-nav-btn span');
+        if (navLabel) navLabel.textContent = getStrings().navTitle;
+        if (activeDlg && document.getElementById('ag-settings-pane')) {
+          renderPane();
+        }
+      };
+      if (!Array.isArray(window.__ag_on_host_locale_change)) {
+        window.__ag_on_host_locale_change = [];
+      }
+      window.__ag_on_host_locale_change.push(onHostLocaleChange);
+
       if (Array.isArray(window.__ag_cleanup_fns)) {
         window.__ag_cleanup_fns.push(() => {
           disposed = true;
+          if (Array.isArray(window.__ag_on_host_locale_change)) {
+            const idx = window.__ag_on_host_locale_change.indexOf(onHostLocaleChange);
+            if (idx >= 0) window.__ag_on_host_locale_change.splice(idx, 1);
+          }
           for (const t of bootSyncTimers) clearTimeout(t);
           if (scanTimer) clearTimeout(scanTimer);
           if (delayedScanTimer) {

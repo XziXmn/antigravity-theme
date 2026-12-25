@@ -104,6 +104,9 @@
   }
 
   function getLoc() {
+    if (typeof resolvePluginUiLocale === 'function') {
+      return resolvePluginUiLocale(undefined, window.__ag_settings_locale || boot.i18nLocale);
+    }
     const loc = String(window.__ag_settings_locale || boot.i18nLocale || 'zh-CN').trim();
     if (loc === 'en' || loc === 'zh-TW' || loc === 'zh-SG') return loc;
     return 'zh-CN';

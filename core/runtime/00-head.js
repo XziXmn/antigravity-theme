@@ -12,7 +12,7 @@
   if (window.top !== window && !IS_SWARM_PLUGIN_FRAME) return;
   if (!boot || typeof boot !== 'object') return;
 
-  const PATCH_VERSION = boot.version || '1.6.10';
+  const PATCH_VERSION = boot.version || '1.6.11';
   const COMPACT_AURORA_FX = boot.compactAuroraFx !== false;
   window.__ag_compact_aurora_fx = COMPACT_AURORA_FX;
   const CORE_HASH = String(boot.coreHash || '');
@@ -38,6 +38,54 @@
     },
     boot.modules || {}
   );
+
+  function getHostNativeLocale() {
+    try {
+      const docLang =
+        typeof document !== 'undefined' &&
+        document &&
+        document.documentElement &&
+        typeof document.documentElement.lang === 'string'
+          ? document.documentElement.lang.trim()
+          : '';
+      if (docLang) return docLang;
+    } catch {}
+    try {
+      const uiLang =
+        typeof chrome !== 'undefined' &&
+        chrome &&
+        chrome.i18n &&
+        typeof chrome.i18n.getUILanguage === 'function'
+          ? chrome.i18n.getUILanguage()
+          : '';
+      if (typeof uiLang === 'string' && uiLang.trim()) return uiLang.trim();
+    } catch {}
+    return '';
+  }
+
+  function isHostNativeZhLocale() {
+    return /^zh(?:[-_]|$)/i.test(getHostNativeLocale());
+  }
+
+  function resolvePluginUiLocale(i18nEnabled, configuredLocale) {
+    const enabled = i18nEnabled !== undefined ? Boolean(i18nEnabled) : Boolean(MODULES.i18n);
+    const raw = String(
+      configuredLocale !== undefined
+        ? configuredLocale
+        : (typeof window !== 'undefined' && window.__ag_settings_locale) || I18N_LOCALE || 'zh-CN'
+    ).trim();
+    if (enabled && raw !== 'en') {
+      return raw === 'zh-TW' || raw === 'zh-SG' ? raw : 'zh-CN';
+    }
+    if (isHostNativeZhLocale()) {
+      return /tw|hk|hant/i.test(getHostNativeLocale()) ? 'zh-TW' : 'zh-CN';
+    }
+    return 'en';
+  }
+
+  function isPluginZhUi(i18nEnabled, configuredLocale) {
+    return resolvePluginUiLocale(i18nEnabled, configuredLocale) !== 'en';
+  }
 
   const DEFAULT_PRESET = boot.preset || 'codex-pure-white';
   const DEFAULT_EXCLUDE_I18N =

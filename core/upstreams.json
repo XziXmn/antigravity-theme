@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-24T06:04:02.111Z",
+  "updatedAt": "2026-12-25T01:12:51.280Z",
   "upstreams": {
     "theme": {
       "id": "antigravity-codex-theme",
@@ -37,7 +37,8 @@
         "ea1cff4": "Daemon sync exception resilience & prompt-suggest workdir/brain cleanup polish",
         "cd4625d": "Unify agent wording and 2.41.3+ docs metadata",
         "f9b778c": "Adapt Antigravity 2.42.0/2.43.0 Helium model wording, Orchestrator false model-switch guard, and native suggested-input-tab-badge yield",
-        "ae550a0": "Antigravity 2.43.0/2.43.1 .agy-split-send pill CSS, 2.43.0 i18n supplements & dynamic rules"
+        "ae550a0": "Antigravity 2.43.0/2.43.1 .agy-split-send pill CSS, 2.43.0 i18n supplements & dynamic rules",
+        "0ab5aa3": "Host Chinese locale sync (isHostNativeZhLocale/resolvePluginUiLocale), updater fetch error cause.code & proxy TUN hint (Antigravity 2.43.1)"
       }
     },
     "langpack": {

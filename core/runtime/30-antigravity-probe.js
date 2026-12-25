@@ -8,22 +8,25 @@
     if (!s) return '';
     s = s
       .replace(/^(?:Select model|Model(?:\s+selector)?)(?:,\s*current)?:\s*/i, '')
-      .replace(/^模型(?:选择器)?(?:[，,]\s*当前)?[：:]\s*/, '')
+      .replace(/^(?:选择|選擇)?模型(?:选择器|選擇器)?(?:[，,]\s*(?:当前|目前))?[：:]\s*/, '')
       .trim();
     s = s
       .replace(/\.\s+(?:Applies\s+to|Model\s+cannot|Cannot\s+be|Disabled|Locked)[\s\S]*$/i, '')
-      .replace(/[。.]\s*(?:适用于|智能体运行期间|会话中途无法)[\s\S]*$/, '')
-      .replace(/,\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|Disabled|Locked)[\s\S]*$/i, '')
-      .replace(/(?:[.,]\s*|\s*[（(]\s*)(?:Applies\s+to\b|对(?:本轮|支线))[^）)]*[）)]?\s*$/i, '')
       .replace(
-        /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|智能体运行期间无法切换模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
+        /[。.]\s*(?:适用于|適用於|智能体(?:正在)?运行期间|智慧代理(?:正在)?執行期間|代理(?:正在)?執行期間|会话中途无法|對話進行中無法)[\s\S]*$/,
         ''
       )
-      .replace(/\s*,\s*[^,]+$/i, (m) =>
-        /(?:cannot|while|running|disabled|locked|unavailable|无法|运行期间)/i.test(m) ? '' : m
+      .replace(/,\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|Disabled|Locked)[\s\S]*$/i, '')
+      .replace(/(?:[.,]\s*|\s*[（(]\s*)(?:Applies\s+to\b|对(?:本轮|支线)|適用於|對(?:本輪|支線))[^）)]*[）)]?\s*$/i, '')
+      .replace(
+        /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|智能体(?:正在)?运行期间无法(?:切换|更改)模型|智慧代理(?:正在)?執行期間無法(?:切換|更改)模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
+        ''
+      )
+      .replace(/\s*[,，]\s*[^,，]+$/i, (m) =>
+        /(?:cannot|while|running|disabled|locked|unavailable|无法|無法|运行期间|執行期間)/i.test(m) ? '' : m
       )
       .trim();
-    if (/^(?:Select model|选择模型)$/i.test(s)) return '';
+    if (/^(?:Select model|选择模型|選擇模型)$/i.test(s)) return '';
     return s;
   }
 
@@ -33,6 +36,13 @@
       .replace(/\(\s*extra[\s_-]*high\s*\)|\bextra[\s_-]*high\b/g, 'extrahigh')
       .replace(/\(\s*x[\s_-]*high\s*\)|\bx[\s_-]*high\b/g, 'extrahigh')
       .replace(/\(\s*extra\s*\)|\bextra\b/g, 'extrahigh')
+      .replace(/[（(]\s*(?:极高|極高)\s*[）)]|(?:\s+|(?<=[a-z0-9]))(?:极高|極高)(?=\s|$)/g, 'extrahigh')
+      .replace(/[（(]\s*最大\s*[）)]|(?:\s+|(?<=[a-z0-9]))最大(?=\s|$)/g, 'max')
+      .replace(/[（(]\s*(?:最小|最低)\s*[）)]|(?:\s+|(?<=[a-z0-9]))(?:最小|最低)(?=\s|$)/g, 'minimal')
+      .replace(/[（(]\s*持久\s*[）)]|(?:\s+|(?<=[a-z0-9]))持久(?=\s|$)/g, 'persistent')
+      .replace(/[（(]\s*高\s*[）)]|(?:\s+|(?<=[a-z0-9]))高(?=\s|$)/g, 'high')
+      .replace(/[（(]\s*中\s*[）)]|(?:\s+|(?<=[a-z0-9]))中(?=\s|$)/g, 'medium')
+      .replace(/[（(]\s*低\s*[）)]|(?:\s+|(?<=[a-z0-9]))低(?=\s|$)/g, 'low')
       .replace(/[^a-z0-9]+/g, '');
   }
 
@@ -84,7 +94,10 @@
         let f = el[fk];
         for (let i = 0; i < 6 && f; i++, f = f.return) {
           const al = f.memoizedProps && f.memoizedProps['aria-label'];
-          if (typeof al === 'string' && /^(?:Select model|Model(?:\s+selector)?)(?:,\s*current)?:/i.test(al)) {
+          if (
+            typeof al === 'string' &&
+            /^(?:Select model|Model(?:\s+selector)?|选择模型|選擇模型|模型)(?:[,，]\s*(?:current|当前|目前))?[:：]/i.test(al)
+          ) {
             const cleaned = cleanModelLabel(al);
             if (cleaned) return cleaned;
           }

@@ -12,6 +12,16 @@
     } catch (e) {}
     window.__ag_i18n_observer = null;
   }
+  if (window.__ag_doc_lang_observer) {
+    try {
+      window.__ag_doc_lang_observer.disconnect();
+    } catch (e) {}
+    window.__ag_doc_lang_observer = null;
+  }
+
+  const hostZhAtBoot = typeof isHostNativeZhLocale === 'function' ? isHostNativeZhLocale() : false;
+  window.__ag_host_i18n_active = hostZhAtBoot;
+  window.__ag_apply_i18n_yield = null;
 
   const ACTIVE_LOCALE = typeof I18N_LOCALE === 'string' && I18N_LOCALE ? I18N_LOCALE : 'zh-CN';
   const I18N_ACTIVE = Boolean(MODULES.i18n && ACTIVE_LOCALE !== 'en');
@@ -2955,14 +2965,18 @@
     };
     patchedArrayMap.__agPatchedArrayMap = true;
 
-    if (origArrayMap) {
-      Object.defineProperty(Array.prototype, 'map', {
-        value: patchedArrayMap,
-        writable: true,
-        configurable: true,
-        enumerable: false
-      });
-    }
+    const installPatchedArrayMap = () => {
+      if (origArrayMap && Array.prototype.map !== patchedArrayMap) {
+        try {
+          Object.defineProperty(Array.prototype, 'map', {
+            value: patchedArrayMap,
+            writable: true,
+            configurable: true,
+            enumerable: false
+          });
+        } catch (e) {}
+      }
+    };
     if (Array.isArray(window.__ag_cleanup_fns)) {
       window.__ag_cleanup_fns.push(restoreNativeArrayMap);
     }
@@ -3225,16 +3239,14 @@
     }
 
     scanBodyFn = scanAndTranslate;
-    if (document.body) {
-      scanAndTranslate(document.body);
-      i18nInitialScanDone = true;
-    }
 
     const dirtyRoots = new Set();
     let disposed = false;
     let pending = false;
     let rafId = null;
     let fallbackTimer = null;
+    let hasTranslatedDom = false;
+    let i18nDomRunning = false;
 
     function clearScheduledFlush() {
       pending = false;
@@ -3351,14 +3363,53 @@
       }
     });
 
-    if (document.body) {
-      window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
+    function applyI18nHostYieldState() {
+      if (disposed) return;
+      const hostZhNow = typeof isHostNativeZhLocale === 'function' ? isHostNativeZhLocale() : false;
+      window.__ag_host_i18n_active = hostZhNow;
+      if (hostZhNow) {
+        clearScheduledFlush();
+        dirtyRoots.clear();
+        if (window.__ag_i18n_observer) {
+          try {
+            window.__ag_i18n_observer.disconnect();
+          } catch (e) {}
+        }
+        restoreNativeArrayMap();
+        if (hasTranslatedDom && document.body) {
+          restoreAllTranslations(document.body);
+          hasTranslatedDom = false;
+        }
+        i18nDomRunning = false;
+        i18nInitialScanDone = true;
+        return;
+      }
+      if (!i18nDomRunning) {
+        installPatchedArrayMap();
+        if (document.body) {
+          scanAndTranslate(document.body);
+          hasTranslatedDom = true;
+          i18nInitialScanDone = true;
+          try {
+            window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
+          } catch (e) {}
+        }
+        i18nDomRunning = true;
+      }
     }
+
+    window.__ag_apply_i18n_yield = applyI18nHostYieldState;
+    applyI18nHostYieldState();
+
     if (Array.isArray(window.__ag_cleanup_fns)) {
       window.__ag_cleanup_fns.push(() => {
         disposed = true;
         clearScheduledFlush();
         dirtyRoots.clear();
+        i18nDomRunning = false;
+        if (window.__ag_apply_i18n_yield === applyI18nHostYieldState) {
+          window.__ag_apply_i18n_yield = null;
+        }
         if (window.__ag_i18n_observer) {
           try {
             window.__ag_i18n_observer.disconnect();
@@ -3371,7 +3422,55 @@
     restoreNativeArrayMap();
     if (document.body) {
       // 若用户在配置中关闭了 i18n 模块，实时将已翻译的文本与属性还原为原始英文
-      restoreAllTranslations(document.body);
+      // 若官方中文已在生效中，跳过无谓的整页还原扫描，保持零开销
+      if (!hostZhAtBoot) {
+        restoreAllTranslations(document.body);
+      }
       i18nInitialScanDone = true;
+    }
+  }
+
+  // 监听官方原生 <html lang> 变更（如 Antigravity 2.43.x 设置 → 外观 → 语言），自动休眠或恢复插件 DOM 汉化并通知自绘面板。
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    let lastObservedHostZh = Boolean(window.__ag_host_i18n_active);
+    let lastObservedDocLang = typeof getHostNativeLocale === 'function' ? getHostNativeLocale() : '';
+    window.__ag_doc_lang_observer = new MutationObserver(() => {
+      const nextDocLang = typeof getHostNativeLocale === 'function' ? getHostNativeLocale() : '';
+      const nextHostZh = typeof isHostNativeZhLocale === 'function' ? isHostNativeZhLocale() : false;
+      if (nextDocLang === lastObservedDocLang && nextHostZh === lastObservedHostZh) return;
+      lastObservedDocLang = nextDocLang;
+      lastObservedHostZh = nextHostZh;
+      window.__ag_host_i18n_active = nextHostZh;
+      if (typeof window.__ag_apply_i18n_yield === 'function') {
+        try {
+          window.__ag_apply_i18n_yield();
+        } catch (e) {}
+      }
+      const listeners = window.__ag_on_host_locale_change;
+      if (Array.isArray(listeners)) {
+        for (let i = 0; i < listeners.length; i++) {
+          try {
+            if (typeof listeners[i] === 'function') listeners[i](nextDocLang, nextHostZh);
+          } catch (e) {}
+        }
+      } else if (typeof listeners === 'function') {
+        try {
+          listeners(nextDocLang, nextHostZh);
+        } catch (e) {}
+      }
+    });
+    window.__ag_doc_lang_observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['lang']
+    });
+    if (Array.isArray(window.__ag_cleanup_fns)) {
+      window.__ag_cleanup_fns.push(() => {
+        if (window.__ag_doc_lang_observer) {
+          try {
+            window.__ag_doc_lang_observer.disconnect();
+          } catch (e) {}
+          window.__ag_doc_lang_observer = null;
+        }
+      });
     }
   }

@@ -66,6 +66,44 @@ test('Part 30 helpers normalize model labels, detect superseded step errors, and
     normalizeModelMatchKey('Gemini 4 Neon Extra High, Model cannot be changed while the agent is running'),
     normalizeModelMatchKey('Gemini 4 Neon (Extra High)')
   );
+  // Antigravity 2.43.x official zh-CN model labels & localized effort tiers
+  assert.equal(
+    cleanModelLabel('选择模型，当前：Orchestrator Gemini Neon 极高. 适用于 /btw 和此轮次之后发送的消息'),
+    'Orchestrator Gemini Neon 极高'
+  );
+  assert.equal(
+    normalizeModelMatchKey('Gemini 4 Neon 极高'),
+    normalizeModelMatchKey('Gemini 4 Neon (Extra High)')
+  );
+  assert.equal(
+    normalizeModelMatchKey('Claude Sonnet 5.5 高'),
+    normalizeModelMatchKey('Claude Sonnet 5.5 (High)')
+  );
+  assert.equal(
+    normalizeModelMatchKey('Gemini Helium 低'),
+    normalizeModelMatchKey('Gemini Helium (Low)')
+  );
+  const zhSnap = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'idle', lastModelLabel: 'Gemini 4 Neon (Extra High)' },
+    live: {
+      matched: true,
+      hasProvider: true,
+      aspStatus: 1,
+      effRunStatus: 1,
+      fullyIdle: true,
+      hasTrajectory: true,
+      execCase: '',
+      loadingText: '',
+      stopBtnActive: false
+    },
+    lastHb: NOW - 1000,
+    visibleSince: NOW - 10000,
+    curModel: 'Gemini 4 Neon 极高'
+  });
+  assert.equal(zhSnap.visualState, 'idle');
+  assert.equal(zhSnap.chipText, '');
+  assert.equal(zhSnap.dotTitle.includes('已切换模型'), false);
   assert.equal(
     isSupersededStepError({
       lastStepType: 15,

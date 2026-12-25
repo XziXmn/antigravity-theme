@@ -3476,3 +3476,290 @@ test('Antigravity 2.43.1 & langpack v1.14.0: Helium ls-client priority, dynamic 
     'Marketplace：Official'
   ]);
 });
+
+test('Official host Chinese i18n auto-yields plugin DOM translation, syncs self-owned UI locale, and updater preserves cause.code', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+  const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n', 'zh-CN.json'), 'utf8'));
+
+  const runWithHostLang = ({ htmlLang = '', chromeUiLang = '', modI18n = true, cfgLocale = 'zh-CN' }) => {
+    const origMap = Array.prototype.map;
+    const observers = [];
+    const docEl = {
+      lang: htmlLang,
+      style: { removeProperty() {} },
+      setAttribute() {},
+      getAttribute: () => null,
+      removeAttribute() {}
+    };
+    const textNode = {
+      nodeType: 3,
+      nodeValue: 'Customize Sidebar',
+      parentElement: {
+        nodeType: 1,
+        tagName: 'SPAN',
+        isConnected: true,
+        parentElement: null,
+        childNodes: [],
+        textContent: 'Customize Sidebar',
+        classList: { contains: () => false },
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        setAttribute() {},
+        removeAttribute() {},
+        matches: () => false,
+        closest: () => null,
+        querySelectorAll: () => []
+      }
+    };
+    let bodyScanned = 0;
+    const fakeDoc = {
+      head: { appendChild() {} },
+      body: {
+        nodeType: 1,
+        tagName: 'BODY',
+        classList: { contains: () => false },
+        style: { removeProperty() {} },
+        closest: () => null,
+        matches: () => false,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        querySelectorAll: () => []
+      },
+      hidden: false,
+      documentElement: docEl,
+      getElementById: () => null,
+      getElementsByTagName: (t) => (t === 'head' ? [fakeDoc.head] : []),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => textNode.parentElement,
+      createTreeWalker: (_root, _what, filter) => {
+        bodyScanned += 1;
+        let done = false;
+        return {
+          currentNode: null,
+          nextNode() {
+            if (done) return false;
+            done = true;
+            if (!filter || filter.acceptNode(textNode) === 1) {
+              this.currentNode = textNode;
+              return true;
+            }
+            return false;
+          }
+        };
+      },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const fakeArray = function ArrayCtor() {};
+    fakeArray.prototype = { map: function nativeMap(fn, thisArg) { return origMap.call(this, fn, thisArg); } };
+    const origArrMapRef = fakeArray.prototype.map;
+    const hostLocaleEvents = [];
+    const sandbox = {
+      location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
+      navigator: { platform: 'Win32', onLine: true },
+      history: { pushState() {}, replaceState() {} },
+      window: null,
+      top: null,
+      document: fakeDoc,
+      Array,
+      chrome: chromeUiLang ? { i18n: { getUILanguage: () => chromeUiLang } } : undefined,
+      Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+      NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+      MutationObserver: class {
+        constructor(cb) {
+          this.cb = cb;
+          this.observed = [];
+          this.disconnected = 0;
+          observers.push(this);
+        }
+        observe(target, opts) {
+          this.observed.push({ target, opts });
+        }
+        disconnect() {
+          this.disconnected += 1;
+        }
+      },
+      getComputedStyle: () => ({ fontFamily: '', color: '' }),
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      __ag_on_host_locale_change: [(lang, isZh) => hostLocaleEvents.push({ lang, isZh })],
+      __AG_BOOT_PAYLOAD__: {
+        version: '1.6.10-test',
+        platform: 'win32',
+        enabled: true,
+        i18nLocale: cfgLocale,
+        cssText: '',
+        customCss: '',
+        themeVars: {},
+        i18nDict: zhDict,
+        modules: { theme: false, i18n: modI18n, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+        selectors: {},
+        userConfig: { modules: { i18n: modI18n }, i18nLocale: cfgLocale },
+        customJs: ''
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.top = sandbox;
+    vm.createContext(sandbox);
+    // Keep track of whether Array.prototype.map was patched inside the sandbox
+    const beforeMap = Array.prototype.map;
+    vm.runInContext(`const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`, sandbox);
+    const mapPatched = Boolean(Array.prototype.map && Array.prototype.map.__agPatchedArrayMap);
+    // Restore host Array.prototype.map after run
+    if (Array.prototype.map !== beforeMap) {
+      Object.defineProperty(Array.prototype, 'map', { value: beforeMap, writable: true, configurable: true, enumerable: false });
+    }
+    return {
+      sandbox,
+      docEl,
+      textNode,
+      observers,
+      bodyScanned: () => bodyScanned,
+      mapPatched,
+      hostLocaleEvents,
+      triggerLangChange(nextLang) {
+        docEl.lang = nextLang;
+        const docObs = observers.find((o) => o.observed.some((x) => x.target === docEl));
+        if (docObs) docObs.cb([{ type: 'attributes', attributeName: 'lang', target: docEl }]);
+      },
+      cleanup() {
+        for (const fn of sandbox.__ag_cleanup_fns || []) {
+          try { fn(); } catch {}
+        }
+        if (Array.prototype.map !== origMap) {
+          Object.defineProperty(Array.prototype, 'map', { value: origMap, writable: true, configurable: true, enumerable: false });
+        }
+        void origArrMapRef;
+      }
+    };
+  };
+
+  // 1) Host already zh-CN at boot: zero DOM scan, zero map patch, observer not observing body
+  const zhBoot = runWithHostLang({ htmlLang: 'zh-CN', modI18n: true, cfgLocale: 'zh-CN' });
+  try {
+    assert.equal(zhBoot.sandbox.__ag_host_i18n_active, true);
+    assert.equal(zhBoot.bodyScanned(), 0, 'must not scan DOM when host official Chinese is active');
+    assert.equal(zhBoot.textNode.nodeValue, 'Customize Sidebar', 'must leave host Chinese text untouched');
+    assert.equal(zhBoot.mapPatched, false, 'must not patch Array.prototype.map when host Chinese is active');
+  } finally {
+    zhBoot.cleanup();
+  }
+
+  // 2) Host falls back to chrome.i18n.getUILanguage() when <html lang> is empty
+  const uiZhBoot = runWithHostLang({ htmlLang: '', chromeUiLang: 'zh-TW', modI18n: false, cfgLocale: 'en' });
+  try {
+    assert.equal(uiZhBoot.sandbox.__ag_host_i18n_active, true);
+    assert.equal(uiZhBoot.bodyScanned(), 0);
+  } finally {
+    uiZhBoot.cleanup();
+  }
+
+  // 3) Dynamic switch: en -> zh-CN yields & restores; zh-CN -> en resumes local dict translation
+  const dyn = runWithHostLang({ htmlLang: 'en', modI18n: true, cfgLocale: 'zh-CN' });
+  try {
+    assert.equal(dyn.sandbox.__ag_host_i18n_active, false);
+    assert.equal(dyn.textNode.nodeValue, '自定义侧边栏');
+    dyn.triggerLangChange('zh-CN');
+    assert.equal(dyn.sandbox.__ag_host_i18n_active, true);
+    assert.equal(dyn.textNode.nodeValue, 'Customize Sidebar', 'switching host to zh-CN must restore plugin edits');
+    assert.equal(dyn.hostLocaleEvents.at(-1)?.isZh, true);
+    dyn.triggerLangChange('en');
+    assert.equal(dyn.sandbox.__ag_host_i18n_active, false);
+    assert.equal(dyn.textNode.nodeValue, '自定义侧边栏', 'switching host back to en must resume plugin translation');
+    assert.equal(dyn.hostLocaleEvents.at(-1)?.isZh, false);
+  } finally {
+    dyn.cleanup();
+  }
+
+  // 4) Settings UI contains trilingual localeDescHostActive and updDescNetTimeout, and helper logic works
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '75-settings-ui.js'), 'utf8');
+  const fnStart = settingsSrc.indexOf('function getStrings()');
+  const fnEnd = settingsSrc.indexOf('function escHtml(s)', fnStart);
+  const dictRegion = settingsSrc.slice(fnStart, fnEnd);
+  for (const key of ['localeDescHostActive', 'updDescNetTimeout']) {
+    const hits = dictRegion.match(new RegExp(`\\b${key}\\s*:`, 'g')) || [];
+    assert.equal(hits.length, 3, `${key} must be defined in all 3 locales`);
+  }
+  assert.ok(settingsSrc.includes('function formatUpdateErrorText('));
+  assert.ok(settingsSrc.includes('resolvePluginUiLocale('));
+  assert.ok(settingsSrc.includes('window.__ag_on_host_locale_change'));
+
+  // 5) resolvePluginUiLocale helper behavior (extract from 00-head.js)
+  const headSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '00-head.js'), 'utf8');
+  const start = headSrc.indexOf('function getHostNativeLocale(');
+  const end = headSrc.indexOf('const DEFAULT_PRESET', start);
+  const helperCode = headSrc.slice(start, end);
+  const makeResolver = (docLang, uiLang = '') => {
+    const ctx = {
+      MODULES: { i18n: false },
+      I18N_LOCALE: 'en',
+      document: { documentElement: { lang: docLang } },
+      chrome: uiLang ? { i18n: { getUILanguage: () => uiLang } } : undefined,
+      window: {}
+    };
+    vm.createContext(ctx);
+    vm.runInContext(helperCode, ctx);
+    return ctx.resolvePluginUiLocale;
+  };
+  assert.equal(makeResolver('zh-CN')(false, 'en'), 'zh-CN');
+  assert.equal(makeResolver('zh-TW')(false, 'en'), 'zh-TW');
+  assert.equal(makeResolver('en')(false, 'en'), 'en');
+  assert.equal(makeResolver('en')(true, 'zh-SG'), 'zh-SG');
+
+  // 6) updater defaultFetchJson & defaultFetchBuffer retry transient errors, preserve cause.code, skip 404
+  const { defaultFetchJson, defaultFetchBuffer } = await import('../core/daemon/updater.mjs');
+  let jsonCalls = 0;
+  const delays = [];
+  const data = await defaultFetchJson('https://raw.githubusercontent.com/example/m.json', {
+    maxRetries: 2,
+    delays: [5, 10],
+    sleepImpl: async (ms) => { delays.push(ms); },
+    fetchImpl: async () => {
+      jsonCalls += 1;
+      if (jsonCalls === 1) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      if (jsonCalls === 2) return { ok: false, status: 502 };
+      return { ok: true, status: 200, json: async () => ({ version: '1.6.10' }) };
+    }
+  });
+  assert.deepEqual(data, { version: '1.6.10' });
+  assert.equal(jsonCalls, 3);
+  assert.deepEqual(delays, [5, 10]);
+
+  let missCalls = 0;
+  await assert.rejects(
+    () =>
+      defaultFetchJson('https://raw.githubusercontent.com/example/missing.json', {
+        maxRetries: 2,
+        sleepImpl: async () => {},
+        fetchImpl: async () => {
+          missCalls += 1;
+          return { ok: false, status: 404 };
+        }
+      }),
+    /HTTP 404/
+  );
+  assert.equal(missCalls, 1);
+
+  await assert.rejects(
+    () =>
+      defaultFetchBuffer('https://raw.githubusercontent.com/example/core.js', {
+        maxRetries: 1,
+        delays: [1],
+        sleepImpl: async () => {},
+        fetchImpl: async () => {
+          const err = new TypeError('fetch failed');
+          err.cause = { code: 'ETIMEDOUT' };
+          throw err;
+        }
+      }),
+    /fetch failed \(ETIMEDOUT\)/
+  );
+});

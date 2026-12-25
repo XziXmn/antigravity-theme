@@ -221,6 +221,8 @@ body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:focus-within > .
 
 /* Single-ring search input focus while preserving checkbox/radio/range accessibility */
 input[placeholder*="Search"],
+input[placeholder*="搜索"],
+input[placeholder*="搜尋"],
 input[data-ag-orig-placeholder*="Search"],
 [data-testid="new-tab-search-input"],
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[class*="focus:border-primary"],
@@ -229,6 +231,8 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[class*="foc
 }
 
 input[placeholder*="Search"]:is(:focus, :focus-visible),
+input[placeholder*="搜索"]:is(:focus, :focus-visible),
+input[placeholder*="搜尋"]:is(:focus, :focus-visible),
 input[data-ag-orig-placeholder*="Search"]:is(:focus, :focus-visible),
 [data-testid="new-tab-search-input"]:is(:focus, :focus-visible),
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[class*="focus:border-primary"]:is(:focus, :focus-visible),

@@ -135,7 +135,7 @@
       publishFlowStatusCache();
 
       function getLocale() {
-        const loc = I18N_LOCALE || 'zh-CN';
+        const loc = typeof resolvePluginUiLocale === 'function' ? resolvePluginUiLocale() : I18N_LOCALE || 'zh-CN';
         return loc === 'zh-TW' || loc === 'en' ? loc : 'zh-CN';
       }
 

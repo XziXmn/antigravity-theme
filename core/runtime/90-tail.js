@@ -48,7 +48,12 @@
       document.documentElement.removeAttribute('data-ag-preset');
       document.documentElement.removeAttribute('data-ag-theme-mode');
     }
-    if (MODULES.i18n && document.body && typeof scanBodyFn === 'function') {
+    if (
+      MODULES.i18n &&
+      !(typeof isHostNativeZhLocale === 'function' && isHostNativeZhLocale()) &&
+      document.body &&
+      typeof scanBodyFn === 'function'
+    ) {
       if (typeof i18nInitialScanDone === 'undefined' || !i18nInitialScanDone) {
         scanBodyFn(document.body);
         if (window.__ag_i18n_observer && typeof I18N_OBS_OPTS !== 'undefined') {

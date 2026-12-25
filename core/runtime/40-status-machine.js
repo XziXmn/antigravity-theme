@@ -47,10 +47,14 @@
     return String(raw || '')
       .trim()
       .replace(/^(?:Select model|Model(?:\s+selector)?)(?:,\s*current)?:\s*/i, '')
-      .replace(/^模型(?:选择器)?(?:[，,]\s*当前)?[：:]\s*/, '')
+      .replace(/^(?:选择|選擇)?模型(?:选择器|選擇器)?(?:[，,]\s*(?:当前|目前))?[：:]\s*/, '')
+      .replace(
+        /[。.]\s*(?:适用于|適用於|智能体(?:正在)?运行期间|智慧代理(?:正在)?執行期間|代理(?:正在)?執行期間|会话中途无法|對話進行中無法)[\s\S]*$/,
+        ''
+      )
       .replace(/,\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|Disabled|Locked)[\s\S]*$/i, '')
       .replace(
-        /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|智能体运行期间无法切换模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
+        /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|智能体(?:正在)?运行期间无法(?:切换|更改)模型|智慧代理(?:正在)?執行期間無法(?:切換|更改)模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
         ''
       )
       .trim();
@@ -62,6 +66,13 @@
       .replace(/\(\s*extra[\s_-]*high\s*\)|\bextra[\s_-]*high\b/g, 'extrahigh')
       .replace(/\(\s*x[\s_-]*high\s*\)|\bx[\s_-]*high\b/g, 'extrahigh')
       .replace(/\(\s*extra\s*\)|\bextra\b/g, 'extrahigh')
+      .replace(/[（(]\s*(?:极高|極高)\s*[）)]|(?:\s+|(?<=[a-z0-9]))(?:极高|極高)(?=\s|$)/g, 'extrahigh')
+      .replace(/[（(]\s*最大\s*[）)]|(?:\s+|(?<=[a-z0-9]))最大(?=\s|$)/g, 'max')
+      .replace(/[（(]\s*(?:最小|最低)\s*[）)]|(?:\s+|(?<=[a-z0-9]))(?:最小|最低)(?=\s|$)/g, 'minimal')
+      .replace(/[（(]\s*持久\s*[）)]|(?:\s+|(?<=[a-z0-9]))持久(?=\s|$)/g, 'persistent')
+      .replace(/[（(]\s*高\s*[）)]|(?:\s+|(?<=[a-z0-9]))高(?=\s|$)/g, 'high')
+      .replace(/[（(]\s*中\s*[）)]|(?:\s+|(?<=[a-z0-9]))中(?=\s|$)/g, 'medium')
+      .replace(/[（(]\s*低\s*[）)]|(?:\s+|(?<=[a-z0-9]))低(?=\s|$)/g, 'low')
       .replace(/[^a-z0-9]+/g, '');
   }
 
